@@ -23,7 +23,7 @@ Lokale Images für Docker Desktop, kein Host-SDK. [Qoder.Dockerfile](../../poc/Q
 | Native CLI 1.1.111 | Archiv gegen [SHA-256](https://download.qoder.com/qodercli/releases/1.1.111/qodercli-linux-x64.tar.gz.sha256) geprüft, --version nativ und emuliert erfolgreich. |
 | Installierte CLI SHA-256 | c9c4043b73cf5d36f9afa7d425b1647913564bfc1b6ac035d42ef9f74fb045ef |
 | Im Testimage erzeugtes package-lock.json SHA-256 | 80b5f192bbd936f5614646f1416583fc09f1036b88501873437cb9c61c042ae4 |
-| Testimage worker-poc:qoder-1062, Config-ID | sha256:e020795fccff2ded4732dc23e1ab10f074af06df48e08a78894d241879eb25a9 |
+| Testimage worker-poc:qoder-1062, lokal geprüfte Docker-Image-ID | sha256:77d2c34a681ba3b9d384437cf8c5594c69b7f61f004afcf9c110cea9bb83f010 |
 
 Keine Herausgebersignatur geprüft. Die transitive Auflösung erfolgt beim Testbuild. Ein späterer Neubau kann abweichen. Vor einem Live-Versuch dieselbe Image-ID bestätigen oder neu qualifizieren. Keine produktive Buildfreigabe.
 
@@ -84,7 +84,7 @@ PowerShell 7 aus dem Projektverzeichnis. Für den beaufsichtigten Versuch auf ei
 ```powershell
 $limits = @('--pull=never','--rm','--init','-i','--platform','linux/amd64','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=32m','--user','10001:10001','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','512m','--cpus','1','--log-driver','none')
 $q = Get-Content -Raw -Encoding UTF8 poc/qoder-once.mjs
-$qi = 'sha256:e020795fccff2ded4732dc23e1ab10f074af06df48e08a78894d241879eb25a9'
+$qi = 'sha256:77d2c34a681ba3b9d384437cf8c5594c69b7f61f004afcf9c110cea9bb83f010'
 Read-Host 'Test-PAT' -MaskInput | docker run @limits --network qoder-test-egress $qi node --input-type=module -e $q - catalog --approved-once-residual-risk
 ```
 
