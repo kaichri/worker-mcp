@@ -1,5 +1,7 @@
 # Roadmap mit Abnahmekriterien
 
+[0B.4 abgeschlossen](docs/poc/PHASE_0B4.md) · [Nächster Implementierungsplan](docs/V0_0_1.md). Keine Implementierung gestartet.
+
 Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vorschläge für Abnahmeschwellen. Live-Tests brauchen Freigabe. Frühere Tests bleiben verpflichtend.
 
 | Stufe | Lieferumfang | Nachweis für Abschluss |

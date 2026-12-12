@@ -1,0 +1,70 @@
+{
+  "test": "B",
+  "launched": true,
+  "exits": [
+    {
+      "pid": 35,
+      "code": 0,
+      "signal": null
+    },
+    {
+      "pid": 19,
+      "code": null,
+      "signal": "SIGKILL"
+    }
+  ],
+  "stage": "reconcile",
+  "before": {
+    "plan": {
+      "used": 0,
+      "remaining": 1000,
+      "unit": "credits"
+    },
+    "addon": {
+      "used": 1009,
+      "remaining": 91,
+      "unit": "credits"
+    },
+    "exceeded": false
+  },
+  "factor": 0.04,
+  "promo": true,
+  "model": "qfmodel",
+  "preMiB": 170.86,
+  "cliMs": 14839,
+  "status": 0,
+  "signal": null,
+  "after": {
+    "plan": {
+      "used": 0,
+      "remaining": 1000,
+      "unit": "credits"
+    },
+    "addon": {
+      "used": 1009,
+      "remaining": 91,
+      "unit": "credits"
+    },
+    "exceeded": false
+  },
+  "sessionCredits": 0.013192571428571427,
+  "sumOK": true,
+  "models": [
+    "qfmodel"
+  ],
+  "turns": 1,
+  "input": 0,
+  "output": 0,
+  "searches": 0,
+  "durationMs": 1304,
+  "sessions": 0,
+  "planDelta": 0,
+  "addonDelta": 0,
+  "shutdownMs": 4019,
+  "state": "stopped",
+  "peakMiB": 307.24,
+  "cpuMs": 2093,
+  "elapsedMs": 21173,
+  "children": false,
+  "oom": false
+}

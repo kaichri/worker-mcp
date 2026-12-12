@@ -1,6 +1,6 @@
 # Arbeitsregeln für Worker MCP
 
-Aktueller Stand ist [Live-Qualifikation A und C](docs/poc/LIVE_RESULTS.md) nach [Review-Konsolidierung](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md). Test B und weitere Inferenzaufrufe sind nicht freigegeben. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
+Aktueller Stand ist [Phase 0B.4](docs/poc/PHASE_0B4.md) nach [Review-Konsolidierung](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md). Die Freigaben für A, B und C sind verbraucht. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
 
 ## Zuständigkeiten
 

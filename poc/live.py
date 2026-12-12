@@ -6,6 +6,7 @@ from contextlib import contextmanager
 NODE='node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8'
 QODER='sha256:77d2c34a681ba3b9d384437cf8c5594c69b7f61f004afcf9c110cea9bb83f010'
 HOSTS={'A':['api.qoder.sh','api.qoder.com'],'C':['openrouter.ai']}
+HOSTS['B']=HOSTS['A']
 HOSTS['C-Usage']=HOSTS['C']
 limits=['--pull=never','--rm','--init','--platform','linux/amd64','--read-only',
         '--tmpfs','/tmp:rw,noexec,nosuid,size=32m','--user','10001:10001','--cap-drop','ALL',
@@ -40,11 +41,12 @@ for(const host of process.argv.slice(2)){
 }
 console.log('TLS OK');
 """
-def docker(*args,body=None,timeout=25):
+def docker(*args,body=None,timeout=25,with_status=False):
     p=subprocess.run(['docker',*args],input=body,capture_output=True,timeout=timeout)
     if p.returncode and body is None:
         raise RuntimeError(p.stderr.decode(errors='replace')[:320])
-    return p.stdout.decode(errors='replace').strip()
+    output=p.stdout.decode(errors='replace').strip()
+    return (output,p.returncode) if with_status else output
 
 @contextmanager
 def isolated(kind):
@@ -80,6 +82,8 @@ def ask(kind):
     root.attributes('-topmost',True)
     label=('A · Qoder Lite – nur Katalog und Kontingent\nTest-PAT, keine Zukäufe oder automatische Aufladung'
            if kind=='A' else 'C · OpenRouter – eine Inferenz über Azure, ZDR\nNeuer Test-Key, 0,08 USD ohne Reset, mit Ablauf\nKeine Aufladung, kein BYOK oder Produktionsschlüssel')
+    if kind=='B':
+        label='B · Qoder Lite – genau ein Qwen3.8-Flash-Auftrag\nTest-PAT nur bei deaktivierten Zusatzkäufen, Pay-as-you-go\nund automatischer Aufladung. Keine parallele Nutzung.'
     if kind=='C-Usage':
         label='Nur Kostenabgleich – keine Inferenz\nDenselben 0,08-USD-Schlüssel wie beim erfolgreichen Test C verwenden.'
     value=askstring('Worker MCP · Test '+kind,label+'\nBei fehlenden Voraussetzungen abbrechen.',show='*',parent=root)
@@ -96,6 +100,8 @@ if __name__=='__main__':
         if not token or any(x.isspace() for x in token): raise SystemExit('Cancelled')
         file,image,args=(('discovery.mjs',QODER,[]) if kind=='A' else
                          ('probe.mjs',NODE,['router','--approved-isolated-budget-verified','openai/gpt-4.1-nano','azure','Azure']))
+        if kind=='B':
+            file,image,args='qoder-once.mjs',QODER,['once','--approved-once-both-included-pools','qfmodel']
         code=Path(__file__).with_name(file).read_text(encoding='utf8')
         if kind=='C-Usage':
             args=[]
@@ -111,8 +117,9 @@ else {
      remaining:Number.isFinite(k.limit_remaining)?k.limit_remaining:null}));
 }"""
         with isolated(kind) as flags:
-            result=docker('run','-i',*limits,*flags,image,'node','--input-type=module','-e',code,'-',*args,
-                          body=token.encode(),timeout=85)
+            result,rc=docker('run','-i',*limits,*flags,image,'node','--input-type=module','-e',code,'-',*args,
+                          body=token.encode(),timeout=85,with_status=True)
             if not result or token in result: raise SystemExit('No safe result. Do not retry.')
             data=json.loads(result)
             print(json.dumps(data,ensure_ascii=True),flush=True)
+            if rc: raise SystemExit(rc)

@@ -1,6 +1,6 @@
 # Worker MCP
 
-**Live-Qualifikation · A und C gemessen, B ausstehend.** [Modellkatalog, Kontingente und Kostenabgleich](docs/poc/LIVE_RESULTS.md).
+**Phase 0B.4 abgeschlossen.** [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Plan für v0.0.1](docs/V0_0_1.md) · [Modellkatalog, Kontingente und Kostenabgleich](docs/poc/LIVE_RESULTS.md).
 
 Astra soll geeignete Aufgaben früh delegieren und bei gleicher Qualität weniger Premium-Kontingent verbrauchen. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
 

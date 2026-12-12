@@ -37,21 +37,27 @@ Qwen3.8-Max und Qwen3.8-Flash meldeten 60 % Off-Peak-Rabatt von 22 bis 08 Uhr in
 
 **CLI-Vergleich** — Der erste Aufruf --list-models mit JSON-Ausgabe endete ohne auswertbare JSON-Modellliste. Keine SDK-ID war im ersten stdout-Abgleich eindeutig erkennbar. Daraus folgt kein Ausschluss eines Modells in der CLI. Beim zweiten Abruf ohne JSON-Option ergab der normalisierte Textvergleich für alle 16 SDK-Einträge einen Treffer über Anzeigename oder ID. Das SDK lieferte unveränderte Modellfelder. Kein erkennbarer fehlender SDK-Eintrag, aber keine unabhängige Bestätigung der exakten CLI-IDs, zusätzlicher CLI-Modelle oder sämtlicher Reasoning-Stufen. Der zweite Durchlauf dauerte 14,719 s. Beide Vorher-/Nachherstände waren identisch. 2 von 2 Katalogabfragen erfolgreich. Keine Qoder-Inferenz.
 
-## B · Nur vorbereitet, Freigabe ausstehend
+## B · Ein beaufsichtigter Versuch am 12.12.2026
 
-Empfehlung für die erste **namentlich überprüfbare** Einzelinferenz ist Qwen3.8-Flash (qfmodel), sofern der Katalog unmittelbar davor weiterhin 0,04× und die aktive Aktion bestätigt. Das sind 60 % weniger als der MiMo-Faktor bei sonst identischer Bemessung. MiMo-V2.6-Pro (xmodel, 0,10×) bleibt bevorzugte Alternative nach der Aktion. Keine automatische Umschaltung. Efficient ist der günstigste Eintrag, aber keine belegte feste Modellidentität. Eine kostenlose Antwort würde zudem keine Credit-Abbuchung qualifizieren.
+**Fachlich richtig, Kostenabgleich nicht bestanden.** Die einmalige Freigabe umfasste beide vorhandenen Pools und das Risiko höherer Nutzung ohne Zusatzkäufe. Sie ist verbraucht. Keine Wiederholung. [Bereinigtes Messprotokoll](test-b.json) · [Providerentscheidung](PHASE_0B4.md).
 
-Der erste Test prüft eine kurze Addition. Kein Nachweis der Eignung für Codegenerierung. [Einzelprobe](../../poc/qoder-once.mjs) in einem frischen, isolierten Prozess mit --thinking disabled, leerer Toolliste, strikter leerer MCP-Konfiguration, keine Sitzungsfortsetzung oder Persistenz, null Modell-Retries, eine Runde, maximal 32 Ausgabetokens. CLI-Zeitlimit 15 s. Ergebnis, tatsächliche Modell-ID, Toolfreiheit und Abrechnung unabhängig prüfen. Der [bisherige Aufbau](PHASE_0B2_RESULTS.md) bleibt maßgeblich.
+Unmittelbar vor Versand lieferte der Live-Katalog Qwen3.8-Flash als aktiviertes Systemmodell qfmodel mit deaktivierbarem Thinking, aktiver Aktion und dem niedrigsten positiven Faktor der zugelassenen Kandidaten (0,04×). Kein hart codiertes Rabattfenster. Eine feste ID war gefordert, daher keine Auswahl von Auto oder Efficient. Kein automatischer Wechsel zu MiMo.
 
-Die bisherige Probe bricht bei Zusatzguthaben absichtlich ab. 91 Zusatzcredits sind vorhanden. Diese weder ausgeben, um die Prüfung zu umgehen, noch als Planverbrauch zählen. Für diesen einen Versuch ist eine gesondert zu genehmigende Option vorbereitet, die vorhandene Plan- **und** Zusatzcredits zulässt und beide Differenzen getrennt erfasst. [Qoder](https://docs.qoder.com/Credits) priorisiert das früher verfallende Guthaben. Ein reiner Add-on-Abzug belegt keine Nutzung des Planpools.
+Der [Starter](../../poc/live.py) verwendete den isolierten Qoder-Pfad aus Test A. TLS-Test, kein Default-Route-Eintrag, keine allgemeine externe DNS-Auflösung, keine Host-Mounts. SDK 1.0.62 las Katalog und Kontingente. Eine separate native CLI 1.1.111 erhielt genau einen synthetischen Auftrag zur Addition 2 + 3. Optionen der [Einzelprobe](../../poc/qoder-once.mjs) waren Thinking aus, 32 Output-Tokens, leere Tools, strikte leere MCP-Konfiguration, keine Sitzungspersistenz, keine Modell-Retries, eine Runde und 15 s CLI-Frist. Kein Fallback im Starter.
 
-Nur nach expliziter Freigabe für beide vorhandenen Pools, manuellem Ausschluss von Zusatzkosten und bestätigter Isolation lautet der Aufruf innerhalb des Testcontainers mit manuell über stdin zugeführtem PAT:
+| Beobachtung | Messwert |
+| --- | --- |
+| Ausgabe und Modell | Exakt `{"sum":5}` gemäß Strukturprüfung. modelUsage enthält ausschließlich qfmodel. |
+| Aktivität | Eine CLI-Ausführung, eine gemeldete Runde, null Websuchen. Keine weitere Inferenz gestartet. |
+| Input und Output | Beide ausgewerteten Modellfelder meldeten 0. Trotz sichtbarer Antwort keine belastbare Tokenzahl. Tatsächliche Einhaltung des 32er-Limits dadurch nicht separat nachweisbar. |
+| Planpool | Vorher 1.000 verfügbar und 0 genutzt. Nachher identisch. Beobachtetes Delta 0. |
+| Zusatzpool | Vorher 91 verfügbar und 1.009 genutzt. Nachher identisch. Beobachtetes Delta 0. |
+| Sitzung | 0,013192571428571427 Credits laut CLI. Nachträgliche oder gerundete Poolanzeige denkbar, Ursache unbekannt. Kein Nachweis, welcher Pool belastet wurde. |
+| Zeit | CLI-interne duration_ms 1.304 ms. Vom Start bis zum CLI-Prozessende 14.839 ms, nur 161 ms Reserve. Gesamte Node-Probe 21.173 ms einschließlich Vorprüfung und Daemon-Stopp. |
+| Ressourcen | Container vor CLI 170,86 MiB, Spitze 307,24 MiB von 512 MiB laut cgroup einschließlich Dateicache. CPU-Zeit 2.093 ms, kein OOM-Kill. Ohne Netzweiterleiter und Go-Core. |
+| Prozessende | CLI Exit 0, kein Signal. Nach dem Aufruf keine gelistete Sitzung. SDK-Daemon nach 4.019 ms per SIGKILL gestoppt, keine direkten Kinder übrig. |
 
-```sh
-node /opt/qoder-once.mjs once --approved-once-both-included-pools qfmodel
-```
-
-Der Befehl setzt die Bereitstellung des Skripts unter /opt im Wegwerfcontainer voraus. Der A/C-Starter bietet bewusst keinen B-Modus. Kein Test B durchgeführt. 6 Credits pro Einzelauftrag und 20 insgesamt sind Planwerte. Weder der Faktor noch das Tokenlimit deckeln den Verbrauch garantiert. Von rechnerisch 1.091 vorhandenen Credits könnten bei fehlender wirksamer Begrenzung bis zu 1.071 über dem 20er-Rahmen exponiert sein. Dies ist ein Risikoszenario, keine Verbrauchsprognose. Keine automatische Nachladung, keine Pay-as-you-go-Freigabe. Bei unbekannter Buchung stoppen.
+Die unmittelbar anschließende Usage-Abfrage ergab keine passende Differenz. Der Test stoppte deshalb in reconcile, vor der abschließenden verify-Stufe. Der Python-Starter meldete für die Ausgabe des Messprotokolls Exit 0 und übernahm den Fehlerstatus des inneren Prüfers nicht. Maßgeblich ist das gemeldete Stadium. Der Starter reicht den inneren Fehlerstatus seit der anschließenden Korrektur weiter. Diese Änderung wurde nur offline geprüft. Kein Beleg für kostenlose Nutzung, einen fehlerfreien Graceful Shutdown oder die Abwesenheit sämtlicher interner Modellaufrufe. Das schmale Protokoll erfasst keine vollständige Toolspur. Kein Nachkauf oder Upgrade durch den Test.
 
 ## C · Genau eine Inferenz, Abgleich offen
 

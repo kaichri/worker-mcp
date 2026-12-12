@@ -1,8 +1,8 @@
-# Übergabe · Live-Qualifikation A und C
+# Übergabe · Phase 0B.4 abgeschlossen
 
-**12.12.2026 · STOP vor Test B und vor jeder weiteren Inferenz.** [Vollständige Messwerte und Modellliste](docs/poc/LIVE_RESULTS.md). Keine Produktionsfreigabe. Frühere Testfreigaben gelten nicht für Wiederholungen.
+**12.12.2026 · STOP vor der Implementierung.** A, B und C abgeschlossen. Alle Einzelgenehmigungen verbraucht. Keine Wiederholung, keine weiteren Provideraufrufe, keine produktive Freigabe und kein Push.
 
-- **A** — 16 aktivierte SDK-Einträge, 16 Texttreffer in der CLI. Zwei Katalogmessungen, 1.000 Plancredits und 91 Zusatzcredits verbleibend, keine beobachtete Veränderung. Keine Qoder-Inferenz. Individuelle Paketabläufe unbekannt.
-- **B** — Separater Betreiberentscheid ausstehend. Die [Probe](poc/qoder-once.mjs) ist auf einen günstigen namentlichen Kandidaten vorbereitet. Qwen3.8-Flash nur bei weiterhin 0,04× und bestätigter Aktion. MiMo-V2.6-Pro 0,10× als Alternative. Efficient 0× ohne gesicherte feste Identität. Vorher ausdrücklich die Nutzung beider vorhandener Pools und das Restrisiko ohne garantierten Stopp klären. Keine Zukäufe.
-- **C** — Genau ein erfolgreicher Inferenz-POST über Azure. GPT-4.1 Nano lieferte die richtige Summe, 24 + 6 Tokens, 1.632 ms, usage.cost 0,0000048 USD. Der separate Schlüsselzähler zeigte zweimal 0. Kostenabgleich offen, keine Wiederholung. OpenRouter als erster technisch demonstrierter Pfad empfohlen.
-- **Sicherheit** — [Isolierter Starter](poc/live.py), [Discovery ohne Inferenz](poc/discovery.mjs), [OpenRouter-Prüfer](poc/probe.mjs). Nach Gebrauch Testzugänge manuell widerrufen. Kein Zugriff auf produktive CK-Konfiguration, keine NAS-Arbeiten, kein Worker-Core. [Runtime-Grenzen](docs/poc/PHASE_0B2_RESULTS.md) gelten weiter.
+1. [Live-Ergebnisse](docs/poc/LIVE_RESULTS.md) und [Test-B-Messwerte](docs/poc/test-b.json). Qwen3.8-Flash lieferte das richtige Ergebnis. Sitzung 0,01319257 Credits, beide Pool-Deltas 0, Tokenzahl unklar. Die Probe stoppte beim Abgleich. Der SDK-Daemon brauchte SIGKILL.
+2. [Entscheidung](docs/poc/PHASE_0B4.md). OpenRouter als erster realer Adapter für die Entwicklung. Qoder wirtschaftlich bevorzugt, nur beaufsichtigt unter Auflagen. Kein Anbieter für unbeaufsichtigten Betrieb freigegeben.
+3. [Plan für v0.0.1](docs/V0_0_1.md). Nach neuem Auftrag mit Go, einem lokalen Stub, dem offiziellen MCP Go SDK und SQLite beginnen. Live-Abnahme separat freigeben. Qoder-Fragen blockieren die Offline-Implementierung nicht.
+4. Testzugänge nach Gebrauch beim Betreiber widerrufen. Kein Zugriff auf produktives CK MCP. [NAS-Vorgaben](DEPLOYMENT.md) und [Sicherheitsregeln](SECURITY.md) gelten weiter.

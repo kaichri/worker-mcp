@@ -1,6 +1,6 @@
 # Phase 0B · Vier getrennte Prüfungen
 
-**Test A und ein Inferenzversuch C durchgeführt.** [Messwerte und offene Sperren](LIVE_RESULTS.md). Test B und weitere Inferenzaufrufe sind nicht freigegeben. Keine Ausnahme vom Budget ohne ausdrückliche Risikoannahme für den beaufsichtigten Einzelfall. Keine Produktionsausnahme. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
+**Phase 0B abgeschlossen.** [Messwerte A bis C](LIVE_RESULTS.md) und [Entscheidung](PHASE_0B4.md). Der folgende Prüfplan dokumentiert die ursprünglichen Ziele. Keine weiteren Inferenzaufrufe freigegeben. Keine Ausnahme vom Budget ohne ausdrückliche Risikoannahme für den beaufsichtigten Einzelfall. Keine Produktionsausnahme. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
 
 ## Budgetvorschlag für die gesamte Phase
 
