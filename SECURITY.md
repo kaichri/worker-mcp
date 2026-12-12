@@ -1,0 +1,39 @@
+# Sicherheitsgrenzen
+
+**Grundregel** — Jeder Auftrag braucht eine authentifizierte Identität, einen erlaubten Zweck, ein zulässiges Datenziel und eine belastbare Kostengrenze. Bei Unklarheit ablehnen.
+
+## Client → Worker
+
+- Zielbetrieb nach [MCP-Autorisierung](docs/QUELLEN.md) als OAuth-2.1-Ressourcenserver mit eigenem Resource Identifier, Protected Resource Metadata, passendem WWW-Authenticate und geprüftem Authorization Server. Aussteller, Signatur, Audience, Ablauf, Widerrufskonzept und Scopes prüfen. PKCE für interaktive Clients. Kein Token-Passthrough. Auswahl des Ausstellers offen.
+- Für isolierte frühe Tests explizit provisionierte, kurzlebige Test-Bearer je Client über TLS zulässig. Keine Annahme vollständiger OAuth-Kompatibilität. Getrennte Rechte worker:read für list/status und worker:execute für kostenwirksame Aufträge. Pro Client zusätzliche Limits. Session-ID ersetzt keine Authentifizierung.
+- Jede Methode schützen. Host-Allowlist, vorhandenen Origin strikt validieren, ungültigen Origin mit 403 abweisen. Forwarded-Header nur vom bekannten Proxy. Größen-, Raten- und Zeitlimits vor teurer Verarbeitung. Keine externen Debug- oder Health-Endpunkte.
+
+## Worker → Provider
+
+Cloud standardmäßig aus. Nur synthetische oder ausdrücklich je Datenklasse, Empfänger und Zweck genehmigte Daten senden. Dienstliche, vertrauliche und personenbezogene Inhalte standardmäßig gesperrt. Master minimiert Kontext und entfernt Secrets vor Übergabe. Filter sind zusätzliche Kontrolle. Keine automatische Ausweichroute mit schwächerem Datenschutz.
+
+Feste HTTPS-Ziele, Zertifikatsprüfung, keine beliebigen URLs oder Weiterleitungen, ausgehenden Verkehr begrenzen. Nur Adapter erhält eigene Zugangsdaten. Kein Zugriff des Qoder-Prozesses auf Core-DB, andere Secrets, Host-Dateien oder Docker. Sperren auf Betriebssystemebene nachweisen. Leeres Arbeitsverzeichnis allein reicht nicht. Keine Hooks, Plugins, MCP-Server, Shell, Workspace-Tools, Subagenten oder persistente Gesprächshistorie. Jede unerwartete Aktion sperrt den Adapter.
+
+Ergebnisse als fremde Daten behandeln. Schema und Größe prüfen. Anweisungen in Logs, Prompts und Ergebnissen verleihen keine Rechte. Keine Befehle, Dateiänderungen, weiteren Delegationen oder Käufe aus Worker-Ausgaben auslösen.
+
+## Nachvollziehbarkeit und Vorfälle
+
+Nur erlaubte Metadaten strukturiert protokollieren (zufällige ID, Profilcode, Route, Dauer, Verbrauch, Fehlerklasse). Keine Prompts, Antworten, Auth-Header, Umgebungswerte, Rohfehler oder CLI-Traces. Auch Proxy, Crash-Dumps und Backups berücksichtigen. Vorschlag 7 Tage rotierende Logs, 30 Tage Einzelmetriken, danach Aggregate. Offene Abrechnung und Deduplizierung vor Löschung klären.
+
+Bei Verdacht auf Leak, Fehlbuchung oder Toolzugriff Route sperren, laufende Aufträge abbrechen, Betreiber informieren, bereinigte Nachweise sichern. Zugang über Betreiber widerrufen oder rotieren, Verbrauch abgleichen und vor erneuter Freigabe Negativtests wiederholen. Entwicklungsagenten ändern keine produktiven Rechte.
+
+## Verbindliches Qoder-Profil nach Review
+
+Die [SDK-Dokumentation](docs/QUELLEN.md) beschreibt Optionen. Erst die Kombination aus geprüfter Laufzeit, beobachtetem Verhalten und erzwungenen Betriebssystemrechten qualifiziert einen Pfad.
+
+1. **Startprofil** — Gepinnte SDK-/CLI-Versionen und Prüfsummen. Erwartete TS-Optionen versionsgenau prüfen. tools=[], settingSources=[], skills=[], plugins=[], hooks={}, mcpServers={}, strictMcpConfig=true, persistSession=false, kein sessionStore. Restriktivster geeigneter permissionMode, canUseTool lehnt ab. Keine Vorabfreigaben. disallowedTools nur ergänzend. CLI-Entsprechungen separat nachweisen. Unbekannte oder ignorierte Pflichtoption sperrt den Pfad.
+2. **Einmalige Sitzung** — Neue Sitzung je Auftrag, kein Resume, Fork, Continue, Remote, Worktree, Hintergrundtask, Unteragent oder Nebenfrage. Keine Nutzer- oder Projektkonfiguration. maxTurns=1 begrenzt Runden. Feste ID, kein fallbackModel, Retryzahl effektiv null (CLI-Kandidat --max-model-request-retries 0), Output-Cap bis zur CLI nachweisen. Eine nicht kontrollierbare weitere Modellanforderung sperrt den Pfad.
+3. **Prozessrechte** — Getrennte wirksame Identität des Adapters, keine geerbte Core-Umgebung, unnötigen Dateideskriptoren schließen. Nur benötigte Binärdateien, Bibliotheken, Zertifikate und flüchtige Arbeitsbereiche. Leeres Arbeitsverzeichnis, HOME und XDG-Pfade auf begrenztem tmpfs. Nur der vorgesehene Authentifizierungspfad erhält den eigenen widerrufbaren Zugang. Keine fremden Secrets, Core-Prozessdaten, DB oder Host-Verzeichnisse. Nur erlaubte Variablennamen prüfen, nie Umgebungswerte ausgeben.
+4. **Netz** — Extern durchgesetzte Standardverweigerung, nur notwendige geprüfte Qoder-Ziele via HTTPS und kontrollierte Namensauflösung. Kein Zugriff auf Core-HTTP einschließlich Loopback, andere Container, LAN, NAS oder beliebige Internetziele. Bridge, Proxyvariable und zweite UID allein genügen nicht. Keine freigeschalteten Umgehungspfade über IPv6.
+5. **Negativbeleg** — In isolierter Testumgebung Attrappen für DB und fremde Secrets mit Zielrechten sowie präparierte Nutzer-/Projekteinstellungen mit inerten Hook-, MCP- und Skill-Markern. Mit gleicher Prozessidentität und realer CLI prüfen. Direkter Zugriff auf Attrappen und unerlaubte Testziele muss auch ohne Proxyvariablen scheitern. Erlaubten Kontrollpfad positiv testen. Null aktive Tools, Hooks, Skills, Plugins, unerlaubte Prozesse, persistierte Prompts oder Sitzungsreste. Prüfungen nach Updates wiederholen. Keine realen NAS-Ziele.
+
+## Nutzungsfreigabe und Testidentitäten
+
+Betreiber dokumentiert vor Qoder live Zweck, individuelle Nutzung, Empfänger einschließlich Drittmodellen, Regionen, Aufbewahrung, Share & Improve und wirksames Opt-out für CLI/SDK, PAT-Scope, Ablauf und Widerruf. Keine Weitergabe an Dritte. Automatisierte Check-ins und Gebührenumgehung ausgeschlossen. Ein persönlicher Einzeltest erlaubt keinen Rückschluss auf regelmäßigen Dienstbetrieb. Abgelaufener Zugang sperrt und alarmiert ohne interaktiven Login.
+
+Für v0.0.1 nur isolierter Testbetrieb mit kurzlebigen zufälligen Bearern über TLS, je Client getrennt, serverseitig nur als Hash, mit Ablauf, Scope, Rotation, Widerruf und Client-Limit. Kein Cookie-Login. Fehlender Origin bei zugelassenen Nichtbrowser-Clients erlaubt bei gültiger Authentifizierung. Falscher Origin oder Scope ergibt 403, ungültiges oder abgelaufenes Token 401. Vor v0.1 OAuth-Ziel anhand der Clientmatrix qualifizieren.

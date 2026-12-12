@@ -1,0 +1,60 @@
+# Architektur und Verträge
+
+Codex, Antigravity oder OpenClaw → HTTPS /mcp → Authentifizierung und Richtlinien → Router → Reservierung → Ausführung → Abrechnung → kompakte Antwort. Nur der Adapter kommuniziert mit dem freigegebenen Provider. Der Cloud-Pfad läuft vollständig auf der NAS.
+
+## Öffentliche Oberfläche
+
+Versionierte JSON-Schemata mit Größenlimits, strikter Feldprüfung und strukturierten Ergebnissen. Kein Streaming von ungeprüften Provider-Ereignissen. Kein frei wählbarer Zielhost, API-Key oder Shell-Befehl.
+
+| Tool | Eingabe | Ausgabe |
+| --- | --- | --- |
+| worker_execute | request_id, task, context, profile, min_quality, data_class, cloud_allowed, budget, timeout_ms, max_output_tokens, format | result, provider, actual_model, reason, duration_ms, usage, attempts, error, uncertainties |
+| worker_list | optional profile und capability | kompakte Liste zulässiger Modelle mit Fähigkeiten, Qualifikation und Stand |
+| worker_status | optional provider | aggregierte Zustände, Gründe, Reset, Aktualität und Verbrauch im eigenen Berechtigungsbereich |
+
+Zunächst nur execute. Kontext ist übermittelter Text. Format text oder schema-validiertes JSON. Spätere kleine Batches erhalten pro Element eine eindeutige ID, Einzelstatus und ein gemeinsames Gesamtlimit. Der Server bildet die Schnittmenge aus Nutzerwunsch und serverseitigen Grenzen. Fehlende Cloud-Freigabe sperrt Cloud. Budget enthält getrennte Maxima für USD und Credits, bei Bedarf auch Token. Keine implizite Umrechnung. Pro Messwert Wert, Einheit und Herkunft (gemessen, geschätzt, unbekannt). Unbekannt bleibt null. Angefordertes und bestätigtes Modell trennen. Fehlende Bestätigung kennzeichnen und Modell bei Identitätspflicht sperren. Kurze Fehlercodes statt Rohantworten.
+
+## Interne Grenzen im Monolithen
+
+- **Transport** prüft Identität, Scope, Schema, Frist und Abbruch. Keine Providerlogik.
+- **Katalog** vereinigt Discover(account) mit manuellen Profilen. Snapshot je Provider, Konto und Modell-ID enthält Revision, Kontext, Fähigkeiten, Preis je Einheit, Multiplikator, Quelle und Zeit. Jede Angabe darf unbekannt sein. Keine Modellnamen im Core.
+- **Qualifikation** bindet Modellrevision, Adapterversion und Aufgabenprofil an Qualitätsstufe, geprüfte Formate, Datenschutz und Testbeleg. Neue Modelle bleiben UNQUALIFIED. Relevante Änderungen entziehen Freigabe bis zur Nachprüfung. Preisänderungen erzwingen vor Versand eine Neuberechnung.
+- **Adapter** liefert optional Discover und Quota sowie obligatorisch Estimate und Infer mit Frist, festem Kandidaten und Caps. Estimate trennt Erwartungswert von garantierter Obergrenze. Infer meldet tatsächliche Identität, Usage, Fehlerklasse, betroffenen Bereich, Retry-After und Versandstatus. Fehlende Funktionen explizit melden. Keine internen Retries oder verdeckten Modellwechsel.
+- **Persistenz** hält versionierte Richtlinien, Katalog, Qualifikation, Limitfenster, Aufträge, Versuche, Reservierungen und aggregierte Metriken. Schlüssel und Inhalte bleiben draußen. Spätere lokale OpenAI-kompatible Adapter nutzen dieselben Verträge.
+
+## Entscheidung je Auftrag
+
+1. Profil, harte Mindestqualität, Berechtigung, Datenfreigabe je Anbieter und Subanbieter, Format, Kontext einschließlich Overhead und maximaler Antwort prüfen. Unbekannte Pflichtmerkmale schließen aus.
+2. Alle relevanten Limits und Fristen prüfen. Bei fehlender Eignung kurz mit NO_ELIGIBLE_MODEL und Gründen enden.
+3. Innerhalb der passenden Qualitätsklasse zuerst konfigurierbare Präferenz (anfangs nutzbare Inklusivcredits vor OpenRouter), dann niedrigste erwartete Kosten je akzeptiertem Ergebnis innerhalb vergleichbarer Einheiten, kürzere Gesamtdauer einschließlich Warteschlange und Nacharbeit, höhere Erfolgsquote, geringere Auslastung und stabile Provider-/Modell-ID. Innerhalb Qoder zuerst geringster erwarteter Creditbedarf bei gleicher Erfolgsannahme. Keine fiktiven Wechselkurse. Bei wenig Daten manuelle Profilwerte, unbekannte Rangwerte zuletzt. Langsame oder unzuverlässige Kandidaten über Profilgrenzen ausschließen.
+4. Unter Schreibsperre erneut prüfen und reservieren. Ohne erfolgreiche Buchung kein Versand. Nach Abschluss abrechnen, Ergebnis prüfen und knappe Auswahlbegründung liefern.
+
+## Verfügbarkeit und Reservierungen
+
+Jede Einschränkung besitzt Bereich (Provider, Konto, Schlüssel, Modell oder Kombination), Ursache, Beobachtungszeit, Ablauf und nächste Prüfung. Für jede Anfrage gilt die strengste aktive Sperre. Erreichbarkeit allein genügt nie.
+
+| Zustand | Verhalten |
+| --- | --- |
+| AVAILABLE / BUSY | Alle Nachweise frisch und Slot frei / Slot belegt, alternative Route prüfen |
+| RATE_LIMITED / OFFLINE | Retry-After respektieren, sonst begrenzt exponentiell mit Zufallsanteil warten, danach einmal Metadaten prüfen |
+| QUOTA_EXCEEDED / CREDITS_EXHAUSTED | Tages-, Monats- oder Poolgrenze am gemeldeten Bereich sperren. Gemeinsamer leerer Pool sperrt alle abhängigen Modelle. |
+| AUTH_REQUIRED / BUDGET_EXCEEDED | Betroffenen Zugang bis bestätigter Erneuerung bzw. Budget bis neuem Fenster sperren |
+| UNQUALIFIED / UNKNOWN / STALE | Profil fehlt, Daten fehlen oder sind abgelaufen. Betroffene Route bis belastbarem Nachweis aussetzen. |
+
+Startvorschlag für kostenlose Abfragen je Konto einmal gebündelt bei Bedarf, frühestens nach 60 s, nach 5 min ohne Bestätigung STALE. Katalog separat täglich. Reset löst Prüfung aus. Positive frische Kontingente entfernen automatisch nur die passende Sperre. Bei fehlender API befristete manuelle Bestätigung mit belegter harter Schranke zulassen. Keine unbegrenzte Nutzung. Externe Kontonutzung kann den Snapshot jederzeit überholen.
+
+**Buchungsregel** — Für jedes anwendbare Fenster muss Rest nach offenen Reservierungen mindestens die Obergrenze des nächsten Versuchs decken. Lokales Restbudget aus Limit minus gebuchten Kosten minus offenen Beträgen, Providerrest konservativ um seit dem Snapshot noch nicht berücksichtigte Last mindern. Den kleineren verfügbaren Betrag je Einheit anwenden. Ganzzahlige Untereinheiten aufrunden. Alle Fenster und Slots in einer kurzen SQLite-Schreibtransaktion gemeinsam prüfen und belegen. Netzwerk erst nach Commit.
+
+Eindeutiger Schlüssel aus Client und request_id, zusätzlich geschützter Eingabefingerabdruck gegen Wiederverwendung mit anderen Daten. Status reserviert → vor Versand als möglicherweise versendet markieren → abgerechnet oder ungeklärt. Doppelte IDs liefern Status ohne Neuversand. Nach Absturz nur sicher unversendete Reservierungen freigeben. Unklare Kosten bis zum Abgleich gebunden halten. Tatsächliche Nutzung genau einmal je Versuch buchen, Rest freigeben. Bei Überschreitung Route sperren und alarmieren.
+
+**Fallback ab v0.0.3** — höchstens ein weiterer Versuch insgesamt, innerhalb derselben Frist und des verbleibenden Budgets. Bei eindeutigem Limit oder sicherem Ausfall neu filtern, gesperrten Bereich aussparen. Bei unklarem Versand, Abbruch, ungültiger Eingabe oder Sicherheitsverstoß stoppen. Kein automatischer Neuversand nach Timeout mit unbekannter Abrechnung. Keine rekursive Delegation.
+
+## Verbindliche Präzisierungen nach Review
+
+**Kostenvertrag** — Der Adapter liefert Erwartungswert, beobachtetes Maximum und belegbare Obergrenze getrennt mit Einheit, Geltungsbereich, Quelle und Stand. Nur die letzte darf als garantierter Deckel dienen. Der lokale Monatsstopp kontrolliert die Annahme durch Worker. Er schützt allein weder gegen externe Kontonutzung noch gegen zusätzliche Provideraufrufe. Vor Live-Versand muss die gesamte mögliche Belastung einschließlich interner Anfragen, Retries, Rundung und Zuschlägen nachweisbar gedeckt sein. Sonst BUDGET_UNVERIFIED ohne Versand. Keine Wiederfreigabe durch unvollständige Snapshots. Ein Versuch im Core kann mehrere kostenpflichtige Modellanfragen umfassen.
+
+Tarif am Konto, Tier und Multiplikator am Modell mit Gültigkeitszeitraum sowie tatsächlich belasteten Pool am Versuch getrennt führen. Modell-Tier lite ist kein Beleg für das Lite-Abo oder kostenlose Nutzung. Normalen Verlängerungspreis gesondert bewerten. Aktionsguthaben erst nach bestätigter Gutschrift berücksichtigen.
+
+**Dauerhaftigkeit ab v0.0.1** — Lokales WAL, synchronous=FULL und begrenztes busy_timeout je Verbindung prüfen. BEGIN IMMEDIATE für kurze Buchungen. Bei Sperrfrist, I/O- oder Commit-Fehler kein Versand. Reservierung und vorgezogenes Versandkennzeichen müssen jeweils vor dem nächsten Schritt dauerhaft bestätigt sein. Fehlende Sicherheit über den Commit bedeutet ungeklärt. Kein Versprechen exakt einmaliger Ausführung beim Fremdanbieter.
+
+**Pflichttests** — Ausfall vor Reservierungscommit, nach Commit vor Versandmarker, nach Marker vor Versand und nach Versand vor Antwort simulieren. Nach Neustart identische ID und doppelte verspätete Usage einspielen. Höchstens ein Versand und genau eine Buchung je bestätigter Belastung, null Buchungen für nachweislich unversendete Aufträge. Offene Reservierungen und zugehörige Deduplizierung nie zeitbasiert löschen. Abgeschlossene Buchungen mindestens über das längste dokumentierte Nachmelde- und Wiederholungsfenster halten. Bei unbekannter Dauer bis zur Klärung keine automatische Löschung. Retention gegen offenen Fall testen.

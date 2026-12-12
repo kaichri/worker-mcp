@@ -1,0 +1,75 @@
+# Synology-Betriebsplan
+
+**Nur Planung.** Alle Schritte gelten für spätere, freigegebene Arbeiten. Keine Feststellung über den laufenden NAS-Zustand. Projektvorschlag auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`. Eigenes GitHub-Repository, eigener Compose-Projektname und Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
+
+## Abgleich mit CK MCP
+
+[Referenzdateien und Stand](docs/QUELLEN.md). Das Referenzverzeichnis auf der NAS bleibt unberührt. Die zwölf Update-Schritte unten übernehmen die Betreiberanforderung. Das CK-README selbst zeigt einen kombinierten Build und Start.
+
+| In CK geprüft | Folgerung für Worker |
+| --- | --- |
+| Python-Slim, explizite Kopierliste, CA-Zertifikate, UID/GID 10001, HOME in /tmp, separater Healthcheck | Kopierliste und Non-Root übernehmen, Go in mehreren Stufen bauen. Eigenen Benutzer und Schreibrechte isoliert prüfen. |
+| Compose mit config.env, zusätzlicher .env für Interpolation, Secret-Datei, benanntem /data-Volume, 512 MiB, alle Capabilities entfernt | Eigenes Volume und eigene Secrets. 512 MiB als Messhypothese. Konfiguration vereinfachen. |
+| Anonymer LAN-Listener 8000, authentifiziertes Proxy-Backend auf Loopback 8001, OAuth-Scopes, statische Alt-Tokens nur lesend | Beide Ports meiden. Ein authentifizierter Worker-Listener. Keine CK-Tokens, Datenbanken, OAuth-Schlüssel oder gemeinsam genutzten Mounts. |
+| .dockerignore, Offline-Suite einschließlich Transport, Schemaabgleich, reine Dokumentation ohne Redeployment | Vor Build Kontext prüfen und Offline-Suite übernehmen. Kein Deployment für Phase 0A. |
+
+## Build und Laufzeit
+
+Ab erster Implementierung Dockerfile, docker-compose.yml, .dockerignore, .gitignore, config.env.example ohne Zugangsdaten und Lockdateien versionieren. Builder mit festem Go-Patchstand, Basisimages per Digest, go.mod/go.sum und Modulprüfung. Tests in eigener Stufe, reproduzierbare Buildflags, Quell-SHA als Image-Label und unveränderlicher Release-Tag. Nur explizite Quellen kopieren. Produktionsstufe mit Binary, CA-Bundle, erforderlichen Laufzeitbibliotheken und ggf. Zeitzonendaten. Keine Compiler, Git-Historie, Testdaten oder Konfiguration. Zwei saubere Builds für AMD64 vergleichen und Abweichungen an Binary, Abhängigkeiten und Image-Metadaten erklären. Basisupdates nur per Review.
+
+Standardprofil ohne Qoder muss allein funktionieren. Qoder-Profil nur nach [PoC](docs/poc/PROVIDER.md) mit gepinnter CLI samt Prüfsumme, ggf. Node und SDK mit Lockdatei. Native Linux-x86_64-Bibliotheken, libc, Zertifikate, DNS, nicht interaktiven Start und Updateverhalten im finalen Image prüfen. Keine Downloads oder Selbstupdates beim Start. Kein Windows-Dienst oder PC-Token-Refresh. Keine Projektverzeichnisse einbinden. Sidecar nur nach gesondertem Entscheid, wenn erforderliche Isolation im Einzelcontainer nachweislich unmöglich ist und der Zusatzbetrieb begründet wurde. Bis dahin Qoder deaktivieren.
+
+Privilegien entziehen (cap_drop ALL, no-new-privileges, kein privileged, kein Docker-Socket, kein Host-Netz). Read-only Rootfs, begrenztes tmpfs für /tmp und flüchtiges HOME, eigener Bridge-Bereich, begrenzte Prozesszahl und rotierende Logs. DSM-Unterstützung und tatsächliche Wirksamkeit vor Betrieb prüfen.
+
+## Konfiguration und Persistenz
+
+- `config.env` lokal beim Betreiber, im Dienst über env_file. Nur Laufzeitoptionen wie Provider-Aktivierung, Fristen, Log-Level und Dateiverweise. Für Compose-Interpolation bei Bedarf explizit dieselbe Datei via --env-file bei jedem Compose-Aufruf angeben. env_file allein befüllt keine Compose-Platzhalter. Alternativ feste sichere Bindung ohne Interpolation. Keine Ausgabe aufgelöster Werte. Betreibergrenzen haben Vorrang vor SQLite-Profilen.
+- Eigene Secret-Dateien außerhalb des Build-Kontexts, restriktive ACL, read-only unter /run/secrets. Zugriff als Dienst-UID testen. Beispiele enthalten nur Platzhalter. Keine Geheimnisse in Build-Argumenten, Labels oder Kommandozeilen.
+- Eigenes benanntes lokales Volume `worker-mcp-data` an /data für worker.sqlite3 samt Journal, Schema, Reservierungen und Metriken. Keine SMB/NFS-Datenbank. Volume-Identität vor Update prüfen. Bei unerwartet leerem Bestand Start abbrechen. Erstanlage nur beim ausdrücklich freigegebenen Erststart.
+- Vor jedem Update und vorgeschlagen täglich konsistent sichern. Aufträge sperren und abschließen, SQLite Online Backup API oder nach sauberem Stop komplettes Datenverzeichnis sichern. Keine einzelne Live-Datei bei WAL kopieren. Konfiguration, Secret-Dateien getrennt verschlüsselt, ACL, SHA, Schema, Image-ID und Compose-Definition demselben Sicherungsstand zuordnen. Prüfsummen, zugriffsbeschränkte Kopie außerhalb der NAS, sieben Tagesstände und letzten qualifizierten Stand vorhalten. Aufbewahrung durch Betreiber bestätigen.
+- Rücksicherung vor Erstfreigabe und vor Schemawechsel in neues isoliertes Volume proben, integrity_check = ok, Schema, Zeilenzahlen und offene Reservierungen vergleichen. Ohne Providerzugriff starten. Wiederherstellungszeit messen. Bei verlorenem Buchungszeitraum Ausführung bis zum externen Kostenabgleich sperren.
+
+## LAN und HTTPS
+
+Vorschlag `https://worker.example.com/mcp` über einen separat freizugebenden DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080. LAN-DNS, gültige Zertifikatskette und explizite Quellnetzfreigabe. Kein WAN, keine Wildcard-Publikation. Vor Festlegung Host-Listener, Docker-Bindings, DSM-Regeln und reservierte Ports vergleichen. 18082 ist ungeprüft. Konflikt erfordert neue Zuordnung vor Start. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen. Direktzugriff aus zweitem LAN-Gerät sowie nicht erlaubtem Netz negativ testen, bei Erreichbarkeit Freigabe stoppen. Authentifizierung auch am Backend erzwingen.
+
+Proxy muss Host, Autorisierung, MCP-Header, Abbruch und ggf. SSE korrekt übertragen. Keine Pufferung langer Antworten, Proxy-Frist über Anwendungsfrist. Erst DNS, TLS und Pfad, danach [Authentifizierung](SECURITY.md) testen. Keine Änderung an DNS, Netzwerk, Zertifikaten, Firewall, Proxy oder Login ohne Freigabe.
+
+## Update in zwölf Schritten
+
+1. Im Worker-Verzeichnis Ist-Zustand mit Git-Status, Branch, HEAD, laufender Image-ID samt Revision, Compose-Version, Mounts, Schema und Health dokumentieren. Abweichungen oder lokale Änderungen klären. Beim Erststart fehlenden Vorgänger vermerken.
+2. Sicherung wie oben verifizieren. Altes Image lokal mit eindeutigem Tag erhalten. Bei längerer Entwicklungszeit unmittelbar vor Umschaltung erneut sichern und Änderungen seit Schritt 1 prüfen.
+3. Auf Windows entwickeln, Offline-, Integrations-, Transport-, Migrations-, Restore- und Linux-AMD64-Tests durchführen. Experimente unter separatem Projektnamen mit eigenen Ports, Volumes, Konfigurationen, Testidentitäten und Budgets.
+4. Diff, Abhängigkeiten, Tests und Rollback reviewen. Erst nach Freigabe auf GitHub veröffentlichen. Produktionsfreigabe getrennt dokumentieren, Ziel-SHA festhalten.
+5. Nur Worker-Repository auf NAS aktualisieren. Nach git fetch geprüften Ziel-Commit mit `git merge --ff-only <freigegebene-SHA>` übernehmen, HEAD vergleichen. Bei Divergenz stoppen.
+6. Bestehende config.env, Secrets, Rechte und Volume erhalten. Neue Pflichtfelder nur als geprüfte Ergänzung durch Betreiber. `docker compose config --quiet` und Release-Zuordnung prüfen.
+7. `docker compose build --pull` ausführen. Digest-Pins, freien Speicher und neue Image-ID prüfen. Bei Fehler Altbetrieb erhalten.
+8. Neue Aufträge sperren, laufende abwickeln, finalen Backupstand bestätigen. `docker compose up -d` nur für Worker. Versionierte Migrationen unter exklusiver Sperre. Keine automatische destruktive Migration.
+9. `docker compose ps`, Health, Restart-Zähler, Ressourcen und begrenzte bereinigte Logs prüfen. Mounts und Revision mit Soll vergleichen.
+10. MCP- und Provider-Smokes gemäß Tabelle durchführen. Kostenpflichtige Tests nur mit eigenem genehmigten Rahmen.
+11. Codex, Antigravity und OpenClaw einzeln prüfen. Bei Schemaänderung Discovery erneuern. Cloud-Pfad von unabhängigem Client bei ausgeschaltetem Windows-PC verifizieren. Erst nach Erfolg für normale Aufträge öffnen.
+12. Bei fehlerhafter Migration, Exposition, Datenabweichung, instabilem Health, beeinträchtigten Nachbardiensten oder fehlgeschlagener Pflichtprüfung zurückrollen. Ergebnis und Zeit dokumentieren.
+
+**Rollback** — Worker-Zulauf schließen, nur Worker stoppen, Fehlerstand und seit Backup entstandene Buchungen sichern. Bei kompatiblem Schema altes verifiziertes Image per vorab getesteter separater Compose-Definition mit gleichem Projektnamen, explizitem Image-Tag und --no-build --pull never starten. Image-ID prüfen. Bei Inkompatibilität zuvor Sicherung in neues Volume und passende Konfiguration in separaten Pfad wiederherstellen. Keine widerrufenen Secrets reaktivieren. Ledger und externe Nutzung abgleichen. Schritte 9–11 wiederholen. Git bleibt auf neuem Stand, Abweichung markieren und später per geprüftem Revert-Commit und Fast-forward angleichen. Ohne qualifizierten Vorgänger Worker abgeschaltet lassen.
+
+**Verboten** sind `docker compose down -v`, unkontrolliertes Löschen, Force-Pull, destruktiver Reset, Überschreiben der Konfiguration und Änderungen an CK, OpenClaw, Plex oder JDownloader.
+
+## Betriebsabnahme
+
+| Prüfung | Soll |
+| --- | --- |
+| Health | Interner Binary-Subcommand ohne curl, alle 30 s, 5 s Timeout, 20 s Anlauf, 3 Fehler. Lokales /live prüft Prozess, /ready zusätzlich Schema, DB-Lesezugriff und offene Annahme. Docker prüft /ready. Keine Inferenz, keine Detailausgabe. Provider-Ausfall als eingeschränkt melden. Unhealthy alarmieren, Neustart nicht voraussetzen. |
+| Shutdown | SIGTERM an PID 1, readiness aus, keine neuen Aufträge, bis 20 s abwickeln, dann Abbruch samt Kindprozessen, unklare Kosten sichern, DB schließen. Compose-Frist 30 s. Neustart ohne Doppelversand testen. |
+| MCP | TLS, Versionsaushandlung, tools/list und autorisierter Testaufruf pro Client. Ohne Token 401, falscher Scope oder ungültiger Origin 403, kein Provideraufruf. |
+| Provider | Lokaler Stub prüft Erfolg, Timeout, leere Quote und Fallback. Pro aktivem Provider zusätzlich genehmigter synthetischer Mini-Aufruf mit Modell- und Verbrauchsabgleich. Ausstehende Tests als offen markieren. |
+| Ressourcen | Startversuch 1 CPU, 512 MiB RAM, ein Auftrag. Keine zugesicherte Kapazität. Auf DS423+ vorab Basislast, dann 15 min Leerlauf, 30 min Stub-Last mit 1 und 2 Anfragen, anschließend 24 h Beobachtung. Docker stats und DSM für Peak-RAM, CPU, I/O, freien Speicher, P95-Latenz und Neustarts je Profil erfassen. |
+
+Vorläufige Grenze unter Last unter 80 % des RAM-Limits, keine OOMs, keine ungeplanten Neustarts, keine Störung anderer NAS-Dienste. Bei Engpässen Test beenden, Parallelität reduzieren oder Qoder sperren. Limits erst nach Review ändern. Messprotokoll mit SHA, Lastprofil, Start-/Endzeit und Vergleich zur Basislast hinterlegen.
+
+## Ergänzende Freigabeprüfungen nach Review
+
+- **Ab v0.0.1** — Compose stop_grace_period ausdrücklich 30s, pids_limit festlegen. PID 1 muss Signale weiterleiten und verwaiste Kinder einsammeln. Nach maximal 20 s Drain Adapter-Prozessgruppe abbrechen, binnen 5 s beenden und auf Nachfahren warten. Restzeit für Ledger und DB. Direktes SIGTERM und Compose-Stopp während eines Auftrags prüfen. Keine Zombies, verbliebenen DB-Sperren oder Wiederholung nach Neustart.
+- **Migration** — Vorher und nachher integrity_check, versionierte Änderungen in einer Transaktion. Fehler nach erster Änderung injizieren. Rollback und Restore in neues Testvolume mit Schema, Buchungen und Zeilenzahlen prüfen. [Crash-Matrix](ARCHITECTURE.md) vor Freigabe durchlaufen. Prozessabbruch ersetzt keinen Nachweis der Speicherdauerhaftigkeit bei Stromverlust.
+- **Qoder-Topologie** — Zuerst Einzelcontainer ohne Qoder qualifizieren. Für das optionale Profil getrennte Prozessrechte und erzwungenen Egress gemäß [Sicherheitsprofil](SECURITY.md) unter unveränderten Non-Root-Grenzen belegen. Falls das im PoC scheitert, konkrete Lücke, Zusatzkosten und Vergleichstest dokumentieren. Nur bei belegtem Vorteil separaten Adapter mit eigener UID, eigenem gefilterten Netzwerk, eigener Ressourcenbegrenzung und ausschließlich schmalem lokalem Socket ohne Core-Mounts oder veröffentlichten Port erwägen. Gleiche Negativtests erneut bestehen. Sonst Qoder auslassen.
+- **Speicher** — 512 MiB als Startwert für Core allein. Qoder separat mit 512, 768 und 1024 MiB in isolierter Umgebung vergleichen, nur soweit sicher und erforderlich. Stub-Last und freigegebenen echten Minimallauf getrennt ausweisen. OOM nur isoliert mit Stub simulieren, kein Live-Wiederholungsversuch. Vor Produktion 24 h auf der DS423+ mit Nachbarlast vergleichen. Keine automatische Anhebung.
+- **Netz** — DSM-, Engine-, Compose-Build und relevante Herstellerkorrekturen erfassen. IPv4 und IPv6 jeweils aus zweitem LAN-Gerät und gesperrtem Netz prüfen. Fehlende IPv6-Bindung dokumentieren. Unerlaubter Direktzugriff muss scheitern. SSE, lange Antworten, Abbruch und Wiederverbindung nach Neustart des isolierten Testproxys prüfen. Keine Störung bestehender Dienste. Bei ungeklärtem Schutz keine Freigabe.
