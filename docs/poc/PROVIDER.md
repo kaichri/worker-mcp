@@ -1,6 +1,6 @@
 # Phase 0B · Vier getrennte Prüfungen
 
-**Entwurf nach Review. Keiner dieser Schritte wurde gestartet.** Erst nach neuem Auftrag. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
+**0B.1 durchgeführt.** [Ergebnisse und verbleibende Sperren](PHASE_0B1_RESULTS.md). 0B.2 bis 0B.4 erst nach neuem Auftrag. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
 
 ## Budgetvorschlag für die gesamte Phase
 

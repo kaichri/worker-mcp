@@ -1,6 +1,6 @@
 # Arbeitsregeln für Worker MCP
 
-Aktueller Stand ist Phase 0A nach [Review-Konsolidierung](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md). Die Budgetvorschläge für Phase 0B sind keine Freigabe. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
+Aktueller Stand ist [Phase 0B.1](docs/poc/PHASE_0B1_RESULTS.md) nach [Review-Konsolidierung](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md). Die Budgetvorschläge für Phase 0B sind keine Freigabe. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
 
 ## Zuständigkeiten
 
