@@ -223,6 +223,17 @@ Der Auftrag, die Argumente, die Konfiguration, das Messblatt und die Abbruchrege
 
 **Befehle** stehen im Vorbereitungsdokument. Der vorgesehene Weg ist ein einzelner Codex-Aufruf, der nur Vertrag und Beispiel übergibt; der direkte Aufruf über `scripts/mcp_smoke.py` dient der Messung.
 
+## Lokale Testartefakte
+
+Die Qualifikation hat lokale Artefakte hinterlassen. Sie wurden nicht entfernt, weil jede Löschung von persistenten Daten eine Betreiberentscheidung ist.
+
+- Container `worker-mcp-local` und `worker-mcp-qual`, beide gestoppt
+- Volumes `worker-mcp-local_worker-mcp-local-data`, `worker-mcp-qual_worker-mcp-data`, `worker-mcp-qual-restore`
+- Images `worker-mcp:qual-a`, `worker-mcp:qual-b`, `worker-mcp:test`, `worker-mcp:race`, `worker-mcp:0.0.1-local`
+- `config.env` und `secrets/tokens` im Arbeitsverzeichnis, beide von Git ausgeschlossen
+
+Der Testtoken in `secrets/tokens` läuft am 13.12.2026 ab und ist nur für lokale Prüfungen gedacht.
+
 ## Verdikt
 
 **CONDITIONAL GO** für die weitere Entwicklung und für die Vorbereitung der ersten echten Delegation, unter diesen Bedingungen:
