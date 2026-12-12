@@ -1,0 +1,20 @@
+# Build context allowlist: only what the Go build and tests need.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+
+# Never send repository history, documents, PoC programs or local state.
+**/.git
+**/.gitignore
+**/*.md
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite3
+**/*.log
+**/config.env
+**/secrets
+**/poc
+**/docs
