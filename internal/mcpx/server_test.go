@@ -1,0 +1,334 @@
+package mcpx_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"worker-mcp/internal/auth"
+	"worker-mcp/internal/execute"
+	"worker-mcp/internal/httpx"
+	"worker-mcp/internal/ledger"
+	"worker-mcp/internal/mcpx"
+	"worker-mcp/internal/policy"
+	"worker-mcp/internal/provider"
+	"worker-mcp/internal/provider/mock"
+)
+
+const (
+	execToken = "exec-token"
+	readToken = "read-token"
+)
+
+type harness struct {
+	url  string
+	prov *mock.Provider
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	led, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = led.Close() })
+
+	remaining := int64(5_000_000)
+	prov := mock.New("mock", true, mock.Behavior{
+		Content: "draft result", Model: "mock-model", Subprovider: "local",
+		InputTokens: 120, OutputTokens: 80, CostNano: 200_000, HasUsage: true,
+		BoundNano: 1_000_000, Verified: true,
+		Quota: provider.QuotaState{Verified: true, RemainingNano: &remaining},
+	})
+	svc, err := execute.New(execute.Config{
+		Ledger:   led,
+		Provider: prov,
+		Profiles: map[string]policy.Profile{
+			"default": {Name: "default", Quality: policy.QualityStandard, Cloud: true,
+				Provider: "mock", Model: "mock-model", DefaultOutputTokens: 256},
+		},
+		DefaultProfile: "default",
+		Limits: policy.Limits{
+			MaxTaskBytes: 2000, MaxContextBytes: 4000, MaxOutputTokens: 2048,
+			DefaultTimeoutMS: 2000, MaxTimeoutMS: 10_000, RequestLimitNano: 5_000_000,
+		},
+		MonthLimitNano: 10_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore([]auth.Entry{
+		{Client: "codex", Hash: auth.HashToken(execToken), Scopes: []string{auth.ScopeExecute}},
+		{Client: "reader", Hash: auth.HashToken(readToken), Scopes: []string{auth.ScopeRead}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &httpx.Guard{
+		AllowedHosts:   map[string]bool{"127.0.0.1": true, "localhost": true},
+		AllowedOrigins: map[string]bool{"https://app.example": true},
+		Store:          store,
+		Scope:          auth.ScopeExecute,
+		Limiter:        httpx.NewLimiter(100, time.Minute),
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", guard.Wrap(mcpx.Handler(mcpx.Config{
+		Service:            svc,
+		Version:            "test",
+		SessionTimeout:     time.Minute,
+		MaxRequestBodyByte: 131_072,
+	})))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return &harness{url: srv.URL + "/mcp", prov: prov}
+}
+
+type authTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	if a.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	return a.base.RoundTrip(clone)
+}
+
+func connect(t *testing.T, h *harness, token string) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             h.url,
+		HTTPClient:           &http.Client{Transport: authTransport{base: http.DefaultTransport, token: token}, Timeout: 10 * time.Second},
+		DisableStandaloneSSE: true,
+	}
+	session, err := client.Connect(context.Background(), transport, nil)
+	if err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func decodeResponse(t *testing.T, res *mcp.CallToolResult) execute.Response {
+	t.Helper()
+	if len(res.Content) != 1 {
+		t.Fatalf("expected one content item, got %d", len(res.Content))
+	}
+	text, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected text content, got %T", res.Content[0])
+	}
+	var resp execute.Response
+	if err := json.Unmarshal([]byte(text.Text), &resp); err != nil {
+		t.Fatalf("tool answer is not JSON: %v (%q)", err, text.Text)
+	}
+	return resp
+}
+
+func TestToolsListAdvertisesOneCompactTool(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) != 1 {
+		t.Fatalf("tools = %d, want 1", len(tools.Tools))
+	}
+	tool := tools.Tools[0]
+	if tool.Name != mcpx.ToolName {
+		t.Errorf("tool name = %q", tool.Name)
+	}
+	if tool.Description == "" || len(tool.Description) > 900 {
+		t.Errorf("description length = %d", len(tool.Description))
+	}
+	if tool.OutputSchema != nil {
+		t.Error("an output schema would duplicate the answer and waste tokens")
+	}
+	schema, ok := tool.InputSchema.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected input schema type %T", tool.InputSchema)
+	}
+	if schema["type"] != "object" || schema["additionalProperties"] != false {
+		t.Errorf("unexpected schema: %v", schema)
+	}
+	required, ok := schema["required"].([]any)
+	if !ok || len(required) != 2 {
+		t.Errorf("required = %v", schema["required"])
+	}
+}
+
+func TestCallToolReturnsCompactResult(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: mcpx.ToolName,
+		Arguments: map[string]any{
+			"request_id":    "r-1",
+			"task":          "draft a table driven test for money.TokenCost",
+			"cloud_allowed": true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("tool reported an error: %+v", res.Content)
+	}
+	resp := decodeResponse(t, res)
+	if resp.Status != "ok" || resp.Result != "draft result" || resp.Model != "mock-model" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if resp.Usage == nil || resp.Usage.CostUSD != "0.0002" {
+		t.Errorf("unexpected usage: %+v", resp.Usage)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "money.TokenCost") {
+		t.Error("answer repeats the prompt")
+	}
+	if len(text) > 600 {
+		t.Errorf("answer is %d bytes and therefore not compact", len(text))
+	}
+	if h.prov.Calls() != 1 {
+		t.Errorf("provider calls = %d", h.prov.Calls())
+	}
+}
+
+func TestCallToolReportsValidationAsToolError(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      mcpx.ToolName,
+		Arguments: map[string]any{"request_id": "r-1", "cloud_allowed": true},
+	})
+	if err != nil {
+		t.Fatalf("validation must be a tool error, not a protocol error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected IsError")
+	}
+	resp := decodeResponse(t, res)
+	if resp.Error == nil || resp.Error.Code != policy.CodeValidation || resp.Error.Scope != "task" {
+		t.Fatalf("unexpected error: %+v", resp.Error)
+	}
+	if h.prov.Calls() != 0 {
+		t.Errorf("provider was contacted: %d", h.prov.Calls())
+	}
+}
+
+func TestCallToolReplaysDuplicateWithoutSecondSend(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	args := map[string]any{"request_id": "r-1", "task": "t", "cloud_allowed": true}
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: mcpx.ToolName, Arguments: args}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: mcpx.ToolName, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := decodeResponse(t, res)
+	if !resp.Duplicate || resp.Result != "draft result" {
+		t.Fatalf("duplicate was not replayed: %+v", resp)
+	}
+	if h.prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", h.prov.Calls())
+	}
+}
+
+func TestUnknownToolIsRejected(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "worker_spawn", Arguments: map[string]any{},
+	}); err == nil {
+		t.Fatal("unknown tool was accepted")
+	}
+}
+
+func rawPost(t *testing.T, h *harness, token, host, origin string) *http.Response {
+	t.Helper()
+	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":` +
+		`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}`)
+	req, err := http.NewRequest(http.MethodPost, h.url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+func TestEndpointRejectsUnauthenticatedAndUnauthorisedCallers(t *testing.T) {
+	h := newHarness(t)
+	cases := []struct {
+		name   string
+		token  string
+		host   string
+		origin string
+		status int
+	}{
+		{"no token", "", "", "", http.StatusUnauthorized},
+		{"wrong token", "nope", "", "", http.StatusUnauthorized},
+		{"read scope only", readToken, "", "", http.StatusForbidden},
+		{"foreign host", execToken, "evil.example", "", http.StatusForbidden},
+		{"foreign origin", execToken, "", "https://evil.example", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := rawPost(t, h, tc.token, tc.host, tc.origin)
+			if resp.StatusCode != tc.status {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tc.status)
+			}
+		})
+	}
+	if h.prov.Calls() != 0 {
+		t.Errorf("provider was contacted: %d", h.prov.Calls())
+	}
+}
+
+func TestEndpointRejectsNonPostMethods(t *testing.T) {
+	h := newHarness(t)
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		req, err := http.NewRequest(method, h.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+execToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("%s status = %d", method, resp.StatusCode)
+		}
+		if resp.Header.Get("Allow") != http.MethodPost {
+			t.Errorf("%s Allow = %q", method, resp.Header.Get("Allow"))
+		}
+	}
+}
