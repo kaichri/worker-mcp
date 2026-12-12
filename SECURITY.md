@@ -37,3 +37,20 @@ Die [SDK-Dokumentation](docs/QUELLEN.md) beschreibt Optionen. Erst die Kombinati
 Betreiber dokumentiert vor Qoder live Zweck, individuelle Nutzung, Empfänger einschließlich Drittmodellen, Regionen, Aufbewahrung, Share & Improve und wirksames Opt-out für CLI/SDK, PAT-Scope, Ablauf und Widerruf. Keine Weitergabe an Dritte. Automatisierte Check-ins und Gebührenumgehung ausgeschlossen. Ein persönlicher Einzeltest erlaubt keinen Rückschluss auf regelmäßigen Dienstbetrieb. Abgelaufener Zugang sperrt und alarmiert ohne interaktiven Login.
 
 Für v0.0.1 nur isolierter Testbetrieb mit kurzlebigen zufälligen Bearern über TLS, je Client getrennt, serverseitig nur als Hash, mit Ablauf, Scope, Rotation, Widerruf und Client-Limit. Kein Cookie-Login. Fehlender Origin bei zugelassenen Nichtbrowser-Clients erlaubt bei gültiger Authentifizierung. Falscher Origin oder Scope ergibt 403, ungültiges oder abgelaufenes Token 401. Vor v0.1 OAuth-Ziel anhand der Clientmatrix qualifizieren.
+
+## Umsetzung in v0.0.1
+
+| Vorgabe | Umsetzung |
+| --- | --- |
+| Authentifizierter Endpunkt, kurzlebige Test-Bearer | `internal/auth`, Token nur als SHA-256-Hex mit Scope und Ablauf, kein Cookie-Login |
+| Jede Methode geschützt | `internal/httpx`, nur POST, sonst 405 mit `Allow` |
+| Host-Allowlist und strikte Origin-Prüfung | `internal/httpx`, 403 bei fremdem Host oder falschem Origin, fehlender Origin bei gültiger Authentifizierung erlaubt |
+| Größen-, Raten- und Zeitlimits vor teurer Verarbeitung | Body 131 072 Byte mit 413, Ratenlimit je Client, Fristen je Auftrag |
+| Cloud standardmäßig aus | `internal/policy`, `cloud_allowed` ist falsch und für Cloud-Routen erforderlich |
+| Datenklassen | `business`, `confidential` und `personal` werden vor dem Auftrag abgelehnt |
+| Worker-Ergebnisse als fremde Daten | `internal/execute` und `internal/mcpx`, keine Befehle, Dateiänderungen oder Folgeaufträge aus Antworten |
+| Keine Secrets in Logs, Fehlermeldungen oder Git | `internal/config`, `internal/provider/openrouter`, `.gitignore`, `.dockerignore` |
+| Keine externen Debug- oder Health-Endpunkte | Health-Listener nur auf `127.0.0.1:8081` im Container, nicht veröffentlicht |
+| Containergrenzen | UID 10001, `cap_drop ALL`, `no-new-privileges`, schreibgeschütztes Rootfs, kein Docker-Socket, kein Host-Netz |
+
+Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und der Ratenlimitwert für Codex-Clients. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md).

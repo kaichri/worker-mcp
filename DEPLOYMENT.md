@@ -1,6 +1,18 @@
 # Synology-Betriebsplan
 
-**Nur Planung.** Alle Schritte gelten für spätere, freigegebene Arbeiten. Keine Feststellung über den laufenden NAS-Zustand. Projektvorschlag auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`. Eigenes GitHub-Repository, eigener Compose-Projektname und Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
+**Nur Planung für den NAS-Betrieb.** Alle Schritte gelten für spätere, freigegebene Arbeiten. Keine Feststellung über den laufenden NAS-Zustand. Projektvorschlag auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`. Eigenes GitHub-Repository, eigener Compose-Projektname und Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
+
+## Stand v0.0.1
+
+Die lokale Implementierung ist abgeschlossen und im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) mit tatsächlichen Werten dokumentiert. Sie ersetzt keine NAS-Prüfung.
+
+Vorhanden sind `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.gitignore` und `config.env.example`. Der Container läuft als UID 10001 mit schreibgeschütztem Rootfs, ohne Capabilities, mit `no-new-privileges`, 64 Prozessen, 512 MiB und 1 CPU. Der Port ist `127.0.0.1:18082` auf Container-Port 8080, das Volume `worker-mcp-data` liegt an `/data`, die Token-Datei wird schreibgeschützt unter `/run/secrets` eingebunden, `stop_grace_period` beträgt 30 s.
+
+Lokal geprüft sind Build, Compose-Konfiguration, Healthcheck, Nicht-Root-Betrieb, Persistenz, Neustart, geordnetes Ende mit laufendem Auftrag, Absturzwiederherstellung, Restore in ein neues Volume, Ressourcen im Leerlauf und im Auftrag sowie das MCP- und Codex-Protokoll.
+
+**Restore-Voraussetzung.** Ein wiederhergestelltes Datenverzeichnis muss dem Benutzer 10001 gehören, das Verzeichnis mit `0700` und die Datenbank mit `0600`. Ein von Hand angelegtes Volume mit `root`-Eigentümer führt beim Start zu `attempt to write a readonly database (1544)`; der Dienst bricht ab, statt fehlerhaft zu laufen.
+
+Offen für den NAS-Einsatz sind TLS- und Proxy-Pfad, Zugriff aus einem zweiten LAN-Gerät und aus einem gesperrten Netz, Restore-Probe auf der NAS mit Prüfsummen und Zeilenzahlen, Lastprofile mit einem und zwei Aufträgen, 24-Stunden-Beobachtung, Portkonfliktprüfung für 18082 sowie die Anhebung des Go-Patchstands nach Review.
 
 ## Abgleich mit CK MCP
 

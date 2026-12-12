@@ -1,6 +1,6 @@
 # Roadmap mit Abnahmekriterien
 
-[0B.4 abgeschlossen](docs/poc/PHASE_0B4.md) · [Nächster Implementierungsplan](docs/V0_0_1.md). Keine Implementierung gestartet.
+[v0.0.1 lokal qualifiziert](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) · [Qoder-Folgeplan](docs/V0_0_2.md) · [0B.4](docs/poc/PHASE_0B4.md).
 
 Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vorschläge für Abnahmeschwellen. Live-Tests brauchen Freigabe. Frühere Tests bleiben verpflichtend.
 
@@ -19,5 +19,23 @@ Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vo
 | v0.1 · Nutzen | [A/B](docs/benchmarks/AB.md) | Unveränderte Qualität und mindestens 20 % belegte Netto-Einsparung für Astra, Hauptziel 35 %. Ohne Nachweis keine wirtschaftliche Abnahme oder Ausweitung des Regelbetriebs. |
 
 Bei fehlender direkter Kontingentmessung bleibt der wirtschaftliche Nachweis offen. Token-Ergebnisse separat vorlegen. Bei fehlender Client-Kompatibilität Umfang offen ausweisen.
+
+## Stand v0.0.1
+
+| Kriterium | Stand |
+| --- | --- |
+| Nur `worker_execute`, ein serieller Versuch | erfüllt |
+| Kurzlebiger Client-Bearer mit Scope und Ablauf | erfüllt |
+| Zehn erfolgreiche Stub-Aufträge | erfüllt |
+| Fehlendes Recht, Cloud-Verbot, Duplikat und zu kleines Budget erzeugen null zusätzliche Aufrufe | erfüllt |
+| Neustart erhält Buchungen | erfüllt |
+| Crash-Test mit Wiederherstellung | erfüllt |
+| Shutdown-Test mit laufendem Auftrag | erfüllt |
+| Restore in neues Volume | lokal erfüllt, NAS offen |
+| Migrations-Test | offen, es existiert nur Schema 1 |
+| TLS | offen, Terminierung am Proxy ist ungeprüft |
+| Akzeptierter Testentwurf aus Codex | offen, der erste echte Aufruf ist [vorbereitet](docs/V0_0_1_FIRST_DELEGATION.md) und nicht freigegeben |
+
+Wirtschaftlich ist v0.0.1 nicht abgenommen. Ohne direkte Kontingentmessung bleibt der Nutzen offen.
 
 Später nach Bedarf lokale OpenAI-kompatible Inferenz auf RTX 5090, Mac Studio oder DGX, automatische Qualifikation und datenbasiertes Routing neu bewerten. Eigene Agent Runtime, Remote-Dateien, GPU-Steuerung, Worktrees zur Laufzeit, Session-Migration, verteilte Inferenz, OpenCode, Gateway, Dashboard, Redis, Kafka und Kubernetes bleiben außerhalb des MVP.

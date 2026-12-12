@@ -58,3 +58,21 @@ Tarif am Konto, Tier und Multiplikator am Modell mit Gültigkeitszeitraum sowie 
 **Dauerhaftigkeit ab v0.0.1** — Lokales WAL, synchronous=FULL und begrenztes busy_timeout je Verbindung prüfen. BEGIN IMMEDIATE für kurze Buchungen. Bei Sperrfrist, I/O- oder Commit-Fehler kein Versand. Reservierung und vorgezogenes Versandkennzeichen müssen jeweils vor dem nächsten Schritt dauerhaft bestätigt sein. Fehlende Sicherheit über den Commit bedeutet ungeklärt. Kein Versprechen exakt einmaliger Ausführung beim Fremdanbieter.
 
 **Pflichttests** — Ausfall vor Reservierungscommit, nach Commit vor Versandmarker, nach Marker vor Versand und nach Versand vor Antwort simulieren. Nach Neustart identische ID und doppelte verspätete Usage einspielen. Höchstens ein Versand und genau eine Buchung je bestätigter Belastung, null Buchungen für nachweislich unversendete Aufträge. Offene Reservierungen und zugehörige Deduplizierung nie zeitbasiert löschen. Abgeschlossene Buchungen mindestens über das längste dokumentierte Nachmelde- und Wiederholungsfenster halten. Bei unbekannter Dauer bis zur Klärung keine automatische Löschung. Retention gegen offenen Fall testen.
+
+## Umsetzung in v0.0.1
+
+Die Vorgaben oben sind in v0.0.1 wie folgt umgesetzt. Abweichungen und ihre Begründung stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md).
+
+| Vorgabe | Umsetzung |
+| --- | --- |
+| Transport prüft Identität, Scope, Schema, Frist und Abbruch | `internal/httpx`, `internal/policy`, `internal/mcpx` |
+| Adapter mit Estimate und Infer, keine internen Retries | `internal/provider`, `internal/provider/mock`, `internal/provider/openrouter` |
+| Persistenz mit Reservierung, Deduplizierung und Wiederherstellung | `internal/ledger` |
+| Buchungsregel mit Obergrenze vor Versand | `internal/execute` und `internal/ledger`, ganzzahlige Nano-USD, Aufrunden |
+| Zustände reserviert, versendet, gebucht, freigegeben, ungeklärt | `internal/ledger` |
+| Absturzwiederherstellung | `internal/ledger`, Freigabe nur bei nachweislich unversendetem Versuch |
+| Kostenvertrag mit Erwartungswert und belegbarer Obergrenze | `internal/provider` und `internal/execute`; ohne verifizierte Obergrenze `BUDGET_UNVERIFIED` ohne Versand |
+| Dauerhaftigkeit mit WAL, synchronous=FULL und BEGIN IMMEDIATE | `internal/ledger` |
+| Kompakte Antwort ohne Rohantworten, unbekannte Usage bleibt unbekannt | `internal/execute` |
+
+Nicht umgesetzt und für spätere Stufen vorgesehen: `worker_list` und `worker_status`, Katalog-Snapshots, Qualifikationsbindung, Fallback ab v0.0.3, parallele Aufträge, Streaming von Provider-Ereignissen, OAuth, automatische Bereinigung alter Ledger-Einträge.
