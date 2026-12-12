@@ -1,0 +1,350 @@
+// Package config reads and validates the server configuration from the environment.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"worker-mcp/internal/auth"
+	"worker-mcp/internal/money"
+	"worker-mcp/internal/policy"
+	"worker-mcp/internal/provider/openrouter"
+)
+
+// Config is the fully validated runtime configuration.
+type Config struct {
+	ListenAddr          string
+	HealthAddr          string
+	DBPath              string
+	LogLevel            string
+	ShutdownGrace       time.Duration
+	SessionTimeout      time.Duration
+	MaxRequestBodyBytes int64
+	AllowedHosts        []string
+	AllowedOrigins      []string
+	RateLimit           int
+	RateWindow          time.Duration
+	Tokens              []auth.Entry
+	Limits              policy.Limits
+	MonthLimitNano      int64
+	Profile             policy.Profile
+	Provider            Provider
+}
+
+// Provider selects and configures the single inference route.
+type Provider struct {
+	Kind        string
+	MockContent string
+	Mock        Mock
+	OpenRouter  openrouter.Config
+}
+
+// Mock is the deterministic local provider configuration.
+type Mock struct {
+	DelayMS        int
+	InputTokens    int64
+	OutputTokens   int64
+	CostNano       int64
+	BoundNano      int64
+	QuotaRemaining int64
+	Verified       bool
+}
+
+// FromEnv loads the configuration from the process environment.
+func FromEnv() (Config, error) { return Load(os.Getenv) }
+
+// Load reads the configuration from a getter and validates it.
+func Load(get func(string) string) (Config, error) {
+	var cfg Config
+	var errs []string
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+
+	cfg.ListenAddr = text(get, "WORKER_LISTEN_ADDR", "0.0.0.0:8080")
+	cfg.HealthAddr = text(get, "WORKER_HEALTH_ADDR", "127.0.0.1:8081")
+	cfg.DBPath = text(get, "WORKER_DB_PATH", "/data/worker.sqlite3")
+	cfg.LogLevel = strings.ToLower(text(get, "WORKER_LOG_LEVEL", "info"))
+	switch cfg.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		bad("WORKER_LOG_LEVEL must be debug, info, warn or error")
+	}
+	cfg.ShutdownGrace = duration(get, "WORKER_SHUTDOWN_GRACE_MS", 20_000, &errs)
+	cfg.SessionTimeout = duration(get, "WORKER_SESSION_TIMEOUT_MS", 600_000, &errs)
+	if v, ok := integer(get, "WORKER_MAX_REQUEST_BODY_BYTES", 131_072, &errs); ok {
+		if v < 4096 {
+			bad("WORKER_MAX_REQUEST_BODY_BYTES must be at least 4096")
+		}
+		cfg.MaxRequestBodyBytes = v
+	}
+	cfg.AllowedHosts = list(get, "WORKER_ALLOWED_HOSTS", []string{"localhost", "127.0.0.1", "[::1]"})
+	if len(cfg.AllowedHosts) == 0 {
+		bad("WORKER_ALLOWED_HOSTS must not be empty")
+	}
+	cfg.AllowedOrigins = list(get, "WORKER_ALLOWED_ORIGINS", nil)
+	if v, ok := integer(get, "WORKER_RATE_LIMIT", 30, &errs); ok {
+		if v < 1 {
+			bad("WORKER_RATE_LIMIT must be at least 1")
+		}
+		cfg.RateLimit = int(v)
+	}
+	cfg.RateWindow = duration(get, "WORKER_RATE_WINDOW_MS", 60_000, &errs)
+
+	tokens, err := loadTokens(get)
+	if err != nil {
+		bad("%v", err)
+	}
+	cfg.Tokens = tokens
+
+	lim := policy.Limits{}
+	if v, ok := integer(get, "WORKER_MAX_TASK_BYTES", 8000, &errs); ok {
+		lim.MaxTaskBytes = int(v)
+	}
+	if v, ok := integer(get, "WORKER_MAX_CONTEXT_BYTES", 16000, &errs); ok {
+		lim.MaxContextBytes = int(v)
+	}
+	if v, ok := integer(get, "WORKER_MAX_OUTPUT_TOKENS", 4096, &errs); ok {
+		lim.MaxOutputTokens = int(v)
+	}
+	if v, ok := integer(get, "WORKER_DEFAULT_TIMEOUT_MS", 60_000, &errs); ok {
+		lim.DefaultTimeoutMS = int(v)
+	}
+	if v, ok := integer(get, "WORKER_MAX_TIMEOUT_MS", 180_000, &errs); ok {
+		lim.MaxTimeoutMS = int(v)
+	}
+	if v, ok := usd(get, "WORKER_REQUEST_LIMIT_USD", "0.05", &errs); ok {
+		lim.RequestLimitNano = v
+	}
+	if lim.MaxTaskBytes < 1 || lim.MaxContextBytes < 1 || lim.MaxOutputTokens < 1 {
+		bad("task, context and output limits must be positive")
+	}
+	if lim.DefaultTimeoutMS < 1 || lim.MaxTimeoutMS < lim.DefaultTimeoutMS {
+		bad("timeout limits are inconsistent")
+	}
+	if lim.RequestLimitNano < 1 {
+		bad("WORKER_REQUEST_LIMIT_USD must be positive")
+	}
+	cfg.Limits = lim
+	if v, ok := usd(get, "WORKER_MONTH_LIMIT_USD", "5", &errs); ok {
+		if v < lim.RequestLimitNano {
+			bad("WORKER_MONTH_LIMIT_USD must be at least the request limit")
+		}
+		cfg.MonthLimitNano = v
+	}
+
+	profile := policy.Profile{
+		Name:    text(get, "WORKER_PROFILE_NAME", "default"),
+		Quality: strings.ToLower(text(get, "WORKER_PROFILE_QUALITY", policy.QualityStandard)),
+	}
+	if v, ok := integer(get, "WORKER_DEFAULT_OUTPUT_TOKENS", 1024, &errs); ok {
+		profile.DefaultOutputTokens = int(v)
+	}
+	switch profile.Quality {
+	case policy.QualityLow, policy.QualityStandard, policy.QualityHigh:
+	default:
+		bad("WORKER_PROFILE_QUALITY must be low, standard or high")
+	}
+	if profile.DefaultOutputTokens < 1 || profile.DefaultOutputTokens > lim.MaxOutputTokens {
+		bad("WORKER_DEFAULT_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
+	}
+
+	kind := strings.ToLower(text(get, "WORKER_PROVIDER", "mock"))
+	cfg.Provider.Kind = kind
+	cfg.Provider.MockContent = text(get, "WORKER_MOCK_CONTENT", "mock worker result")
+	switch kind {
+	case "mock":
+		mock := Mock{Verified: true}
+		if v, ok := integer(get, "WORKER_MOCK_INPUT_TOKENS", 120, &errs); ok {
+			mock.InputTokens = v
+		}
+		if v, ok := integer(get, "WORKER_MOCK_OUTPUT_TOKENS", 80, &errs); ok {
+			mock.OutputTokens = v
+		}
+		if v, ok := usd(get, "WORKER_MOCK_COST_USD", "0.0002", &errs); ok {
+			mock.CostNano = v
+		}
+		if v, ok := usd(get, "WORKER_MOCK_BOUND_USD", "0.01", &errs); ok {
+			mock.BoundNano = v
+		}
+		if v, ok := usd(get, "WORKER_MOCK_QUOTA_REMAINING_USD", "1", &errs); ok {
+			mock.QuotaRemaining = v
+		}
+		if v, ok := integer(get, "WORKER_MOCK_DELAY_MS", 0, &errs); ok {
+			if v < 0 || v > 60_000 {
+				bad("WORKER_MOCK_DELAY_MS must be between 0 and 60000")
+			} else {
+				mock.DelayMS = int(v)
+			}
+		}
+		if mock.BoundNano < mock.CostNano {
+			bad("WORKER_MOCK_BOUND_USD must be at least WORKER_MOCK_COST_USD")
+		}
+		if mock.QuotaRemaining < mock.BoundNano {
+			bad("WORKER_MOCK_QUOTA_REMAINING_USD must be at least the mock bound")
+		}
+		cfg.Provider.Mock = mock
+		profile.Provider = "mock"
+		profile.Model = text(get, "WORKER_MOCK_MODEL", "mock-model")
+	case "openrouter":
+		apiKey := strings.TrimSpace(get("WORKER_OR_API_KEY"))
+		if apiKey == "" {
+			if path := strings.TrimSpace(get("WORKER_OR_API_KEY_FILE")); path != "" {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					bad("WORKER_OR_API_KEY_FILE is not readable")
+				} else {
+					apiKey = strings.TrimSpace(string(raw))
+				}
+			}
+		}
+		or := openrouter.Config{
+			BaseURL:         text(get, "WORKER_OR_BASE_URL", ""),
+			APIKey:          apiKey,
+			Model:           strings.TrimSpace(get("WORKER_OR_MODEL")),
+			Subprovider:     strings.TrimSpace(get("WORKER_OR_SUBPROVIDER")),
+			ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_OR_REASONING_EFFORT"))),
+			AllowInsecure:   boolean(get, "WORKER_OR_ALLOW_INSECURE", false),
+		}
+		if v, ok := integer(get, "WORKER_OR_PRICE_INPUT_NANO_PER_MTOK", 0, &errs); ok {
+			or.PriceInputNanoPerMTok = v
+		}
+		if v, ok := integer(get, "WORKER_OR_PRICE_OUTPUT_NANO_PER_MTOK", 0, &errs); ok {
+			or.PriceOutputNanoPerMTok = v
+		}
+		if v, ok := integer(get, "WORKER_OR_PRICE_REQUEST_NANO", 0, &errs); ok {
+			or.PriceRequestNano = v
+		}
+		if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 0, &errs); ok {
+			or.InputOverheadTokens = int(v)
+		}
+		if v, ok := integer(get, "WORKER_OR_REASONING_OUTPUT_BOUND", 0, &errs); ok {
+			or.ReasoningOutputBound = int(v)
+		}
+		or.CallTimeout = duration(get, "WORKER_OR_CALL_TIMEOUT_MS", 30_000, &errs)
+		if or.APIKey == "" {
+			bad("WORKER_OR_API_KEY or WORKER_OR_API_KEY_FILE is required for the openrouter provider")
+		}
+		if or.Model == "" {
+			bad("WORKER_OR_MODEL is required for the openrouter provider")
+		}
+		if or.Subprovider == "" {
+			bad("WORKER_OR_SUBPROVIDER is required for the openrouter provider")
+		}
+		if or.PriceInputNanoPerMTok <= 0 || or.PriceOutputNanoPerMTok <= 0 {
+			bad("openrouter prices must be positive so that a cost bound is enforceable")
+		}
+		if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
+			bad("openrouter overhead values must not be negative")
+		}
+		cfg.Provider.OpenRouter = or
+		profile.Provider = "openrouter"
+		profile.Model = or.Model
+	default:
+		bad("WORKER_PROVIDER must be mock or openrouter")
+	}
+	cfg.Profile = profile
+
+	if len(errs) > 0 {
+		return Config{}, errors.New("config: " + strings.Join(errs, "; "))
+	}
+	return cfg, nil
+}
+
+func loadTokens(get func(string) string) ([]auth.Entry, error) {
+	if path := strings.TrimSpace(get("WORKER_TOKEN_FILE")); path != "" {
+		return auth.LoadFile(path)
+	}
+	inline := strings.TrimSpace(get("WORKER_TOKENS"))
+	if inline == "" {
+		return nil, errors.New("WORKER_TOKEN_FILE or WORKER_TOKENS is required")
+	}
+	var entries []auth.Entry
+	for _, line := range strings.Split(inline, ";") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		e, err := auth.ParseEntry(line)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("no token entries found")
+	}
+	return entries, nil
+}
+
+func text(get func(string) string, key, fallback string) string {
+	if v := strings.TrimSpace(get(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func list(get func(string) string, key string, fallback []string) []string {
+	raw := strings.TrimSpace(get(key))
+	if raw == "" {
+		return fallback
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func integer(get func(string) string, key string, fallback int64, errs *[]string) (int64, bool) {
+	raw := strings.TrimSpace(get(key))
+	if raw == "" {
+		return fallback, true
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("%s must be an integer", key))
+		return 0, false
+	}
+	return v, true
+}
+
+func duration(get func(string) string, key string, fallback int64, errs *[]string) time.Duration {
+	v, ok := integer(get, key, fallback, errs)
+	if !ok {
+		return 0
+	}
+	if v < 1 {
+		*errs = append(*errs, fmt.Sprintf("%s must be at least 1", key))
+		return 0
+	}
+	return time.Duration(v) * time.Millisecond
+}
+
+func usd(get func(string) string, key, fallback string, errs *[]string) (int64, bool) {
+	raw := strings.TrimSpace(get(key))
+	if raw == "" {
+		raw = fallback
+	}
+	v, err := money.ParseUSD(raw)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("%s must be a non-negative decimal", key))
+		return 0, false
+	}
+	return v, true
+}
+
+func boolean(get func(string) string, key string, fallback bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(get(key)))
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
