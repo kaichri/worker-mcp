@@ -5,7 +5,7 @@
 ## Client → Worker
 
 - Zielbetrieb nach [MCP-Autorisierung](docs/QUELLEN.md) als OAuth-2.1-Ressourcenserver mit eigenem Resource Identifier, Protected Resource Metadata, passendem WWW-Authenticate und geprüftem Authorization Server. Aussteller, Signatur, Audience, Ablauf, Widerrufskonzept und Scopes prüfen. PKCE für interaktive Clients. Kein Token-Passthrough. Auswahl des Ausstellers offen.
-- Für isolierte frühe Tests explizit provisionierte, kurzlebige Test-Bearer je Client über TLS zulässig. Keine Annahme vollständiger OAuth-Kompatibilität. Getrennte Rechte worker:read für list/status und worker:execute für kostenwirksame Aufträge. Pro Client zusätzliche Limits. Session-ID ersetzt keine Authentifizierung.
+- Für isolierte frühe Tests explizit provisionierte, kurzlebige Test-Bearer je Client über TLS zulässig. Keine Annahme vollständiger OAuth-Kompatibilität. Getrennte Rechte worker:read für list/status und worker:execute für kostenwirksame Aufträge. Pro Client zusätzliche Limits. Session-ID ersetzt keine Authentifizierung. Ein Ablauf ist in v0.0.1 Pflicht: ein Eintrag ohne Ablauf wird beim Start abgelehnt, ein abgelaufener Token ergibt 401. Tokens werden nur beim Start geladen; Widerruf und Rotation erfordern einen Neustart.
 - Jede Methode schützen. Host-Allowlist, vorhandenen Origin strikt validieren, ungültigen Origin mit 403 abweisen. Forwarded-Header nur vom bekannten Proxy. Größen-, Raten- und Zeitlimits vor teurer Verarbeitung. Keine externen Debug- oder Health-Endpunkte.
 
 ## Worker → Provider
@@ -19,6 +19,8 @@ Ergebnisse als fremde Daten behandeln. Schema und Größe prüfen. Anweisungen i
 ## Nachvollziehbarkeit und Vorfälle
 
 Nur erlaubte Metadaten strukturiert protokollieren (zufällige ID, Profilcode, Route, Dauer, Verbrauch, Fehlerklasse). Keine Prompts, Antworten, Auth-Header, Umgebungswerte, Rohfehler oder CLI-Traces. Auch Proxy, Crash-Dumps und Backups berücksichtigen. Vorschlag 7 Tage rotierende Logs, 30 Tage Einzelmetriken, danach Aggregate. Offene Abrechnung und Deduplizierung vor Löschung klären.
+
+**Aufbewahrung des Ergebnis-JSON.** `attempts.result_json` hält die kompakte Antwort für den Replay fest und kann Fragmente des Auftrags enthalten. Prompts selbst werden nicht gespeichert. Für synthetische und ausdrücklich freigegebene Daten gilt: Aufbewahrung zusammen mit dem Ledger, Löschung nur über den Betreiber nach abgeschlossener Abrechnung und Deduplizierung, kein automatisches Kürzen. Für andere Datenklassen bleibt die Regelung vor der ersten Nutzung offen; bis dahin sind sie gesperrt. Ein Löschpfad ist in v0.0.1 nicht automatisiert.
 
 Bei Verdacht auf Leak, Fehlbuchung oder Toolzugriff Route sperren, laufende Aufträge abbrechen, Betreiber informieren, bereinigte Nachweise sichern. Zugang über Betreiber widerrufen oder rotieren, Verbrauch abgleichen und vor erneuter Freigabe Negativtests wiederholen. Entwicklungsagenten ändern keine produktiven Rechte.
 
@@ -42,15 +44,16 @@ Für v0.0.1 nur isolierter Testbetrieb mit kurzlebigen zufälligen Bearern über
 
 | Vorgabe | Umsetzung |
 | --- | --- |
-| Authentifizierter Endpunkt, kurzlebige Test-Bearer | `internal/auth`, Token nur als SHA-256-Hex mit Scope und Ablauf, kein Cookie-Login |
+| Authentifizierter Endpunkt, kurzlebige Test-Bearer | `internal/auth`, Token nur als SHA-256-Hex mit Scope und Ablauf, kein Cookie-Login; Ablauf ist Pflicht, sonst Startabbruch |
 | Jede Methode geschützt | `internal/httpx`, nur POST, sonst 405 mit `Allow` |
-| Host-Allowlist und strikte Origin-Prüfung | `internal/httpx`, 403 bei fremdem Host oder falschem Origin, fehlender Origin bei gültiger Authentifizierung erlaubt |
-| Größen-, Raten- und Zeitlimits vor teurer Verarbeitung | Body 131 072 Byte mit 413, Ratenlimit je Client, Fristen je Auftrag |
+| Host-Allowlist und strikte Origin-Prüfung | `internal/httpx`, 403 bei fremdem Host oder falschem Origin, fehlender Origin bei gültiger Authentifizierung erlaubt; IPv6-Einträge matchen mit und ohne Port |
+| Größen-, Raten- und Zeitlimits vor teurer Verarbeitung | Body 131 072 Byte mit 413, zwei getrennte Ratenlimits je Client (Transport 120/60 s für alle POSTs, Aufträge 10/60 s nur für `worker_execute`), Fristen je Auftrag |
 | Cloud standardmäßig aus | `internal/policy`, `cloud_allowed` ist falsch und für Cloud-Routen erforderlich |
 | Datenklassen | `business`, `confidential` und `personal` werden vor dem Auftrag abgelehnt |
 | Worker-Ergebnisse als fremde Daten | `internal/execute` und `internal/mcpx`, keine Befehle, Dateiänderungen oder Folgeaufträge aus Antworten |
 | Keine Secrets in Logs, Fehlermeldungen oder Git | `internal/config`, `internal/provider/openrouter`, `.gitignore`, `.dockerignore` |
 | Keine externen Debug- oder Health-Endpunkte | Health-Listener nur auf `127.0.0.1:8081` im Container, nicht veröffentlicht |
 | Containergrenzen | UID 10001, `cap_drop ALL`, `no-new-privileges`, schreibgeschütztes Rootfs, kein Docker-Socket, kein Host-Netz |
+| Verwaltung ohne öffentlichen Endpunkt | Lokale Unterbefehle `backup`, `verify`, `blocks`, `unblock`; kein zusätzlicher MCP-Endpunkt, `unblock` verweigert bei ungeklärten Versuchen ohne `--force` und schreibt einen Audit-Eintrag |
 
-Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und der Ratenlimitwert für Codex-Clients. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md).
+Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und die Aufbewahrungsregel für andere Datenklassen. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und im [Remediation-Bericht](docs/reviews/V0_0_1_REMEDIATION_REPORT.md).

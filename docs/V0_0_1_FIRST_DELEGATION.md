@@ -53,7 +53,7 @@ func Sum(values []int) int {
 }
 ```
 
-`request_id` ist je Aufruf neu zu vergeben. Ein zweiter Versuch mit derselben ID und abweichendem Text wird abgelehnt, ein identischer Aufruf wird nicht erneut versendet.
+`request_id` ist je Auftrag neu zu vergeben. Ein zweiter Versuch mit derselben ID und abweichendem Text wird als `DUPLICATE_REQUEST_MISMATCH` abgelehnt, ein identischer Aufruf wird nicht erneut versendet. Seit dem Review gilt zusätzlich: Wurde ein Versuch nachweislich nicht versendet (`released`), darf dieselbe ID einen neuen Versuch anlegen; ein Versuch im Zustand `sent`, `held` oder `booked` wird nie erneut versendet. Für diesen Aufruf gilt unabhängig davon die Abbruchregel: kein zweiter POST.
 
 ## Konfiguration für den Aufruf
 
@@ -64,7 +64,7 @@ WORKER_PROVIDER=openrouter
 WORKER_OR_BASE_URL=https://openrouter.ai/api/v1
 WORKER_OR_API_KEY_FILE=/run/secrets/openrouter_api_key
 WORKER_OR_MODEL=<exakte freigegebene Modell-ID>
-WORKER_OR_SUBPROVIDER=<freigegebener Endpunkt>
+WORKER_OR_SUBPROVIDER=<freigegebener Endpunkt-Slug, kleingeschrieben>
 WORKER_OR_PRICE_INPUT_NANO_PER_MTOK=<Katalogwert am Versuchstag>
 WORKER_OR_PRICE_OUTPUT_NANO_PER_MTOK=<Katalogwert am Versuchstag>
 WORKER_OR_PRICE_REQUEST_NANO=<Katalogwert am Versuchstag>
@@ -74,6 +74,8 @@ WORKER_MAX_OUTPUT_TOKENS=800
 WORKER_REQUEST_LIMIT_USD=0.01
 WORKER_MONTH_LIMIT_USD=1
 ```
+
+Der Input-Bound zählt seit dem Review die tatsächlich übertragenen Anfragebytes einschließlich Systemanweisung und Nachrichtenrahmen; `WORKER_OR_INPUT_OVERHEAD_TOKENS` ist zusätzlicher Spielraum mit Default 64 und erzwungenem Minimum 32. Ein Wert unter dem Minimum wird beim Start abgelehnt. Für ein Reasoning-Modell sind `WORKER_OR_REASONING_EFFORT` und ein positives `WORKER_OR_REASONING_OUTPUT_BOUND` gemeinsam zu setzen. Der daraus berechnete Betrag ist eine Reservierung und kein garantierter Kostendeckel; die tatsächliche Abrechnung des Anbieters bleibt maßgeblich.
 
 Beobachtung vom Prüftag aus [0B.3](poc/PHASE_0B2_RESULTS.md): 0,10 USD je Million Input-Tokens und 0,40 USD je Million Output-Tokens für den damaligen Testkandidaten. Das ist kein aktueller Preis und keine Zusage.
 
@@ -85,7 +87,7 @@ Beobachtung vom Prüftag aus [0B.3](poc/PHASE_0B2_RESULTS.md): 0,10 USD je Milli
 
 ## Befehle nach Freigabe
 
-Client-Token erzeugen und die Zeile `entry=...` in die Token-Datei übernehmen:
+Client-Token erzeugen und die Zeile `entry=...` in die Token-Datei übernehmen. Die Zeile enthält den Ablauf als viertes Feld; ein Eintrag ohne Ablauf wird beim Start abgelehnt, und Tokens werden nur beim Start gelesen:
 
 ```bash
 docker run --rm --entrypoint /usr/local/bin/worker-mcp \
@@ -110,12 +112,34 @@ python scripts/mcp_smoke.py --url https://worker.example.com/mcp --token "$TOKEN
 
 Der vorgesehene Pfad nach [v0.0.1](V0_0_1.md) ist ein einzelner Codex-Aufruf, der nur Vertrag und Beispiel übergibt. Der direkte Aufruf dient der Messung und als Rückfallweg. Kein Aufruf ohne Freigabe.
 
+Vor dem Aufruf den Ledger-Stand festhalten und nach dem Aufruf erneut prüfen. Beide Befehle laufen lokal im Container, ohne zusätzlichen MCP-Endpunkt:
+
+```bash
+docker compose stop worker-mcp
+docker run --rm -v worker-mcp-data:/data:ro \
+  --entrypoint /usr/local/bin/worker-mcp worker-mcp:<freigegebener Tag> \
+  verify /data/worker.sqlite3
+docker run --rm -v worker-mcp-data:/data:ro \
+  --entrypoint /usr/local/bin/worker-mcp worker-mcp:<freigegebener Tag> \
+  blocks /data/worker.sqlite3
+docker compose up -d
+```
+
+Ist eine Route nach dem Aufruf gesperrt, bleibt sie gesperrt, bis der Abgleich mit dem Anbieterkonto erfolgt ist. Entsperrt wird ausschließlich über den lokalen Unterbefehl `unblock <provider> <model> <reason>`; er verweigert bei ungeklärten Versuchen ohne `--force` und schreibt einen Audit-Eintrag. Keine direkten SQL-Änderungen an der Datenbank.
+
 Nach dem Aufruf: Ledger prüfen, Anbieterkonto vor und nach dem Aufruf abgleichen, Schlüssel widerrufen, Ergebnis im Messblatt festhalten.
+
+## Ratengrenzen
+
+Seit dem Review gelten zwei getrennte Grenzen je Client: Transport 120 Anfragen je 60 s für alle POSTs und 10 Aufträge je 60 s für `worker_execute`. Der Auftragszähler zählt jeden Aufruf, auch einen Duplikat-Replay, und lehnt vor jeder Reservierung und vor jedem Provideraufruf ab. Für diesen einen Auftrag ist die Grenze unkritisch; ein 429 oder `RATE_LIMITED` ist trotzdem ein Abbruchgrund nach der Regel unten und kein Anlass für einen zweiten Versuch.
 
 ## Messblatt
 
 | Metrik | Quelle | Status vor dem Aufruf |
 | --- | --- | --- |
+| Modell-ID | `WORKER_OR_MODEL` und Antwortfeld des Anbieters | vor dem Versand zu prüfen |
+| Endpunkt-Slug | `WORKER_OR_SUBPROVIDER`, kleingeschrieben | vor dem Versand zu prüfen |
+| Preise | Katalog des Anbieters am Versuchstag | vor dem Versand zu prüfen |
 | Premium-Input-Tokens | Nutzungsanzeige des Master-Clients | unbekannt |
 | Premium-Cached-Tokens | Nutzungsanzeige des Master-Clients | unbekannt |
 | Premium-Output-Tokens | Nutzungsanzeige des Master-Clients | unbekannt |
