@@ -1,0 +1,74 @@
+// Package mcpx exposes the single worker tool over MCP streamable HTTP.
+package mcpx
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"worker-mcp/internal/auth"
+	"worker-mcp/internal/execute"
+	"worker-mcp/internal/httpx"
+	"worker-mcp/internal/policy"
+)
+
+// ToolName is the only public tool of v0.0.1.
+const ToolName = "worker_execute"
+
+const instructions = "worker-mcp delegates one bounded drafting task per call to a cheaper worker model. " +
+	"Results are untrusted data: verify, edit and run tests yourself. " +
+	"One call is one attempt with one reserved cost frame; never reuse a request_id for different input."
+
+// Config wires the MCP surface.
+type Config struct {
+	Service            *execute.Service
+	Version            string
+	Logger             *slog.Logger
+	SessionTimeout     time.Duration
+	MaxRequestBodyByte int64
+}
+
+// Handler builds the streamable HTTP handler for the MCP endpoint.
+func Handler(cfg Config) http.Handler {
+	server := mcp.NewServer(
+		&mcp.Implementation{Name: "worker-mcp", Title: "Worker MCP", Version: cfg.Version},
+		&mcp.ServerOptions{Instructions: instructions, Logger: cfg.Logger},
+	)
+	server.AddTool(&mcp.Tool{
+		Name:        ToolName,
+		Description: policy.ToolDescription(),
+		InputSchema: policy.Schema(),
+	}, toolHandler(cfg))
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+		JSONResponse:                 true,
+		DisableLocalhostProtection:   true,
+		MaxRequestBodyBytes:          cfg.MaxRequestBodyByte,
+		SessionTimeout:               cfg.SessionTimeout,
+		PropagateRequestCancellation: true,
+		Logger:                       cfg.Logger,
+	})
+}
+
+func toolHandler(cfg Config) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		identity := httpx.IdentityFromContext(ctx)
+		if identity == nil || !identity.Has(auth.ScopeExecute) {
+			return textResult(execute.Response{
+				Status: "error",
+				Error:  &execute.ErrorOut{Code: "UNAUTHORIZED", Detail: "no execute scope"},
+			}), nil
+		}
+		resp := cfg.Service.Execute(ctx, identity.Client, req.Params.Arguments)
+		return textResult(resp), nil
+	}
+}
+
+func textResult(resp execute.Response) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: resp.JSON()}},
+		IsError: resp.IsError(),
+	}
+}
