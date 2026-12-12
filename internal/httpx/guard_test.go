@@ -11,9 +11,10 @@ import (
 
 func newGuard(t *testing.T, limit int) *Guard {
 	t.Helper()
+	expires := time.Unix(1_800_000_000, 0)
 	store, err := auth.NewStore([]auth.Entry{
-		{Client: "codex", Hash: auth.HashToken("exec-token"), Scopes: []string{auth.ScopeExecute}},
-		{Client: "reader", Hash: auth.HashToken("read-token"), Scopes: []string{auth.ScopeRead}},
+		{Client: "codex", Hash: auth.HashToken("exec-token"), Scopes: []string{auth.ScopeExecute}, ExpiresAt: expires},
+		{Client: "reader", Hash: auth.HashToken("read-token"), Scopes: []string{auth.ScopeRead}, ExpiresAt: expires},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,11 +102,48 @@ func TestGuardRejectsHostWithPort(t *testing.T) {
 	}
 }
 
+func TestGuardMatchesIPv6WithAndWithoutPort(t *testing.T) {
+	g := newGuard(t, 10)
+	g.AllowedHosts = map[string]bool{"[::1]": true, "localhost": true}
+	cases := map[string]bool{
+		"[::1]":             true,
+		"[::1]:8080":        true,
+		"[::1]:18082":       true,
+		"localhost":         true,
+		"localhost:8080":    true,
+		"[::2]":             false,
+		"[::2]:8080":        false,
+		"evil.example:8080": false,
+		"":                  false,
+		"127.0.0.1:8080":    false,
+	}
+	for host, want := range cases {
+		if got := g.hostAllowed(host); got != want {
+			t.Errorf("hostAllowed(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
 func TestGuardUnauthorizedAdvertisesScheme(t *testing.T) {
 	h := guarded(t, newGuard(t, 10))
 	rec := do(t, h, http.MethodPost, "worker.example", "", "")
 	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer realm="worker-mcp"` {
 		t.Errorf("WWW-Authenticate = %q", got)
+	}
+}
+
+func TestGuardRejectsExpiredToken(t *testing.T) {
+	g := newGuard(t, 10)
+	store, err := auth.NewStore([]auth.Entry{{
+		Client: "codex", Hash: auth.HashToken("exec-token"), Scopes: []string{auth.ScopeExecute},
+		ExpiresAt: time.Unix(1_600_000_000, 0),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Store = store
+	if rec := do(t, guarded(t, g), http.MethodPost, "worker.example", "", "exec-token"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("expired token status = %d, want 401", rec.Code)
 	}
 }
 

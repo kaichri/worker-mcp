@@ -29,6 +29,8 @@ type Config struct {
 	Logger             *slog.Logger
 	SessionTimeout     time.Duration
 	MaxRequestBodyByte int64
+	OrderLimiter       *httpx.Limiter
+	Now                func() time.Time
 }
 
 // Handler builds the streamable HTTP handler for the MCP endpoint.
@@ -60,6 +62,20 @@ func toolHandler(cfg Config) mcp.ToolHandler {
 				Status: "error",
 				Error:  &execute.ErrorOut{Code: "UNAUTHORIZED", Detail: "no execute scope"},
 			}), nil
+		}
+		if cfg.OrderLimiter != nil {
+			now := time.Now
+			if cfg.Now != nil {
+				now = cfg.Now
+			}
+			if ok, retry := cfg.OrderLimiter.Allow(identity.Client, now()); !ok {
+				return textResult(execute.Response{
+					Status:       "error",
+					RetryAfterMS: retry.Milliseconds(),
+					Error: &execute.ErrorOut{Code: execute.CodeRateLimited, Scope: "client",
+						Detail: "order rate limit reached"},
+				}), nil
+			}
 		}
 		resp := cfg.Service.Execute(ctx, identity.Client, req.Params.Arguments)
 		return textResult(resp), nil

@@ -25,9 +25,13 @@ const (
 	CodeDuplicateMismatch = "DUPLICATE_REQUEST_MISMATCH"
 	CodeRouteBlocked      = "ROUTE_BLOCKED"
 	CodeUnresolved        = "UNRESOLVED_BILLING"
+	CodeRateLimited       = "RATE_LIMITED"
 	CodeInternal          = "INTERNAL"
 	CodeInProgress        = "IN_PROGRESS"
 )
+
+// defaultSettleTimeout bounds every ledger write that closes an order.
+const defaultSettleTimeout = 5 * time.Second
 
 // Usage is the compact consumption report. Absent fields are unknown, never zero.
 type Usage struct {
@@ -59,6 +63,7 @@ type Response struct {
 	Attempts      int       `json:"attempts"`
 	Reason        string    `json:"reason,omitempty"`
 	Duplicate     bool      `json:"duplicate,omitempty"`
+	RetryAfterMS  int64     `json:"retry_after_ms,omitempty"`
 	Error         *ErrorOut `json:"error,omitempty"`
 	Uncertainties []string  `json:"uncertainties,omitempty"`
 }
@@ -83,6 +88,7 @@ type Config struct {
 	DefaultProfile string
 	Limits         policy.Limits
 	MonthLimitNano int64
+	SettleTimeout  time.Duration
 	Logger         *slog.Logger
 	Now            func() time.Time
 }
@@ -108,6 +114,9 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.SettleTimeout <= 0 {
+		cfg.SettleTimeout = defaultSettleTimeout
+	}
 	s := &Service{cfg: cfg, slot: make(chan struct{}, 1)}
 	s.accepting.Store(true)
 	return s, nil
@@ -115,6 +124,9 @@ func New(cfg Config) (*Service, error) {
 
 // Accepting reports whether new orders are taken.
 func (s *Service) Accepting() bool { return s.accepting.Load() }
+
+// SettleTimeout is the upper bound of one closing ledger write.
+func (s *Service) SettleTimeout() time.Duration { return s.cfg.SettleTimeout }
 
 // BeginShutdown stops accepting new orders.
 func (s *Service) BeginShutdown() { s.accepting.Store(false) }
@@ -169,7 +181,8 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	orderCtx, cancel := context.WithTimeout(ctx, time.Duration(in.TimeoutMS)*time.Millisecond)
 	defer cancel()
 
-	outcome, err := s.cfg.Ledger.Reserve(orderCtx, ledger.ReserveInput{
+	reserveCtx, cancelReserve := s.settleCtx()
+	outcome, err := s.cfg.Ledger.Reserve(reserveCtx, ledger.ReserveInput{
 		Client:           client,
 		RequestID:        in.RequestID,
 		Fingerprint:      in.Fingerprint,
@@ -184,6 +197,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		MonthLimitNano:   s.cfg.MonthLimitNano,
 		Now:              started,
 	})
+	cancelReserve()
 	if err != nil {
 		return reject(in.RequestID, CodeInternal, "", "reservation failed", 0)
 	}
@@ -203,6 +217,10 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		return reject(in.RequestID, CodeBudgetExceeded, "month", "monthly limit reached", 0)
 	}
 
+	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
+		return s.logAndReturn(client, in, profile, resp, started, resp.Error.Code)
+	}
+
 	quota, qerr := prov.Quota(orderCtx)
 	if qerr != nil {
 		code, scope := CodeBudgetUnverified, "key"
@@ -210,7 +228,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		if errors.As(qerr, &perr) {
 			code, scope = perr.Code, perr.Scope
 		}
-		s.settle(orderCtx, outcome.AttemptPK, ledger.SettleInput{
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
 			State: ledger.StateReleased, ErrorCode: code, ErrorScope: scope,
 			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 			Response: reject(in.RequestID, code, scope, "key check failed", 1).JSON(),
@@ -218,7 +236,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		return s.logAndReturn(client, in, profile, reject(in.RequestID, code, scope, "key check failed", 1), started, code)
 	}
 	if !quota.Verified || quota.RemainingNano == nil {
-		s.settle(orderCtx, outcome.AttemptPK, ledger.SettleInput{
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
 			State: ledger.StateReleased, ErrorCode: CodeBudgetUnverified, ErrorScope: "key",
 			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 			Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
@@ -231,7 +249,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		available = *quota.BudgetNano
 	}
 	if available < bound {
-		s.settle(orderCtx, outcome.AttemptPK, ledger.SettleInput{
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
 			State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "key",
 			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 			Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
@@ -240,8 +258,15 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started, CodeBudgetExceeded)
 	}
 
-	if err := s.cfg.Ledger.MarkSent(orderCtx, outcome.AttemptPK, s.cfg.Now()); err != nil {
-		s.settle(orderCtx, outcome.AttemptPK, ledger.SettleInput{
+	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
+		return s.logAndReturn(client, in, profile, resp, started, resp.Error.Code)
+	}
+
+	sendCtx, cancelSend := s.settleCtx()
+	markErr := s.cfg.Ledger.MarkSent(sendCtx, outcome.AttemptPK, s.cfg.Now())
+	cancelSend()
+	if markErr != nil {
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
 			State: ledger.StateReleased, ErrorCode: CodeInternal, ErrorScope: "ledger",
 			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 			Response: reject(in.RequestID, CodeInternal, "", "send marker failed", 0).JSON(),
@@ -268,9 +293,15 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		if sent {
 			resp.Uncertainties = append(resp.Uncertainties, "cost: unknown, reservation stays bound")
 		}
-		s.settle(orderCtx, outcome.AttemptPK, ledger.SettleInput{
+		// An unresolved attempt keeps no stored answer, so that a replay reports
+		// UNRESOLVED_BILLING instead of repeating a transient provider error.
+		stored := ""
+		if state == ledger.StateReleased {
+			stored = resp.JSON()
+		}
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
 			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
-			Now: s.cfg.Now(), Response: resp.JSON(),
+			Now: s.cfg.Now(), Response: stored,
 		})
 		return s.logAndReturn(client, in, profile, resp, started, code)
 	}
@@ -302,6 +333,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if result.FinishReason == "length" {
 		resp.Uncertainties = append(resp.Uncertainties, "output truncated at max_output_tokens")
 	}
+	if in.Format == provider.FormatJSON && !json.Valid([]byte(result.Content)) {
+		resp.Uncertainties = append(resp.Uncertainties, "format: requested json, result is not valid JSON")
+	}
 
 	state := ledger.StateHeld
 	settle := ledger.SettleInput{
@@ -324,9 +358,13 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		if reported > bound {
 			settle.Overrun = true
 			resp.Uncertainties = append(resp.Uncertainties, "reported cost exceeded the reserved bound")
-			if err := s.cfg.Ledger.Block(orderCtx, prov.Name(), profile.Model,
-				"reported cost exceeded reserved bound", s.cfg.Now()); err != nil && s.cfg.Logger != nil {
-				s.cfg.Logger.Error("route block failed", "provider", prov.Name(), "model", profile.Model)
+			blockCtx, cancelBlock := s.settleCtx()
+			blockErr := s.cfg.Ledger.Block(blockCtx, prov.Name(), profile.Model,
+				"reported cost exceeded reserved bound", s.cfg.Now())
+			cancelBlock()
+			if blockErr != nil && s.cfg.Logger != nil {
+				s.cfg.Logger.Error("route block failed", "provider", prov.Name(), "model", profile.Model,
+					"error", blockErr)
 			}
 			if s.cfg.Logger != nil {
 				s.cfg.Logger.Error("cost overrun", "provider", prov.Name(), "model", profile.Model,
@@ -337,7 +375,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	resp.Usage = usage
 	settle.State = state
 	settle.Response = resp.JSON()
-	s.settle(orderCtx, outcome.AttemptPK, settle)
+	s.settle(outcome.AttemptPK, settle)
 	return s.logAndReturn(client, in, profile, resp, started, "")
 }
 
@@ -364,10 +402,38 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 	return resp
 }
 
-func (s *Service) settle(ctx context.Context, attemptPK int64, in ledger.SettleInput) {
+// settleCtx returns a context that is independent of the client request, so a
+// cancelled or timed out order still closes its attempt in the ledger.
+func (s *Service) settleCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), s.cfg.SettleTimeout)
+}
+
+// releaseUnsent closes a reserved attempt when the order context ended before
+// anything was transmitted. The attempt is provably unbilled and stays retryable.
+func (s *Service) releaseUnsent(ctx context.Context, in policy.Input, attemptPK int64,
+	started time.Time) (Response, bool) {
+	err := ctx.Err()
+	if err == nil {
+		return Response{}, false
+	}
+	code := provider.CodeCancelled
+	if errors.Is(err, context.DeadlineExceeded) {
+		code = provider.CodeTimeout
+	}
+	resp := reject(in.RequestID, code, "request", "not started", 1)
+	s.settle(attemptPK, ledger.SettleInput{
+		State: ledger.StateReleased, ErrorCode: code, ErrorScope: "request",
+		DurationMS: s.elapsed(started), Now: s.cfg.Now(), Response: resp.JSON(),
+	})
+	return resp, true
+}
+
+func (s *Service) settle(attemptPK int64, in ledger.SettleInput) {
 	in.AttemptPK = attemptPK
+	ctx, cancel := s.settleCtx()
+	defer cancel()
 	if err := s.cfg.Ledger.Settle(ctx, in); err != nil && s.cfg.Logger != nil {
-		s.cfg.Logger.Error("settlement failed", "attempt", attemptPK, "state", in.State)
+		s.cfg.Logger.Error("settlement failed", "attempt", attemptPK, "state", in.State, "error", err)
 	}
 }
 

@@ -245,9 +245,9 @@ func checkText(s string, maxBytes int) string {
 
 func fingerprint(in Input) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "v1\nprofile=%s\nquality=%s\nclass=%s\ncloud=%t\nformat=%s\nbudget=%d\ntimeout=%d\noutput=%d\ntask=%s\ncontext=%s",
+	fmt.Fprintf(h, "v2\nprofile=%s\nquality=%s\nclass=%s\ncloud=%t\nformat=%s\nbudget=%d\ntimeout=%d\noutput=%d\ntask_bytes=%d\ntask=%s\ncontext_bytes=%d\ncontext=%s",
 		in.Profile, in.MinQuality, in.DataClass, in.CloudAllowed, in.Format, in.BudgetNano,
-		in.TimeoutMS, in.MaxOutputTokens, in.Task, in.Context)
+		in.TimeoutMS, in.MaxOutputTokens, len(in.Task), in.Task, len(in.Context), in.Context)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -259,8 +259,8 @@ func Schema() json.RawMessage {
   "required": ["request_id", "task"],
   "properties": {
     "request_id": {"type": "string", "maxLength": 64, "description": "Unique id per order. Reuse only for an identical retry."},
-    "task": {"type": "string", "maxLength": 8000, "description": "Self-contained instruction. No secrets, no file paths the worker cannot access."},
-    "context": {"type": "string", "maxLength": 16000, "description": "Minimal needed excerpt. Omit if unnecessary."},
+    "task": {"type": "string", "maxLength": 8000, "description": "Self-contained instruction. No secrets, no file paths the worker cannot access. The server enforces a byte limit; multi-byte characters count per byte."},
+    "context": {"type": "string", "maxLength": 16000, "description": "Minimal needed excerpt. Omit if unnecessary. The server enforces a byte limit; multi-byte characters count per byte."},
     "profile": {"type": "string", "description": "Configured route name. Omit for the default profile."},
     "min_quality": {"type": "string", "enum": ["low", "standard", "high"]},
     "data_class": {"type": "string", "enum": ["synthetic", "approved", "business", "confidential", "personal"], "description": "Only synthetic or explicitly approved development data may leave the NAS."},

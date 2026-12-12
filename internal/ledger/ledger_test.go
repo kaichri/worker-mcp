@@ -186,8 +186,12 @@ func TestReserveRespectsRouteBlocks(t *testing.T) {
 	if out.BlockedReason != "cost overrun" || out.AttemptPK != 0 {
 		t.Fatalf("route block not enforced: %+v", out)
 	}
-	if err := l.ClearBlocks(ctx, "mock", "mock-model"); err != nil {
+	cleared, err := l.Unblock(ctx, "mock", "mock-model", "prices verified", now)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if cleared != 1 {
+		t.Fatalf("cleared blocks = %d, want 1", cleared)
 	}
 	out, err = l.Reserve(ctx, reserveInput("r-1", "fp-1"))
 	if err != nil {
@@ -195,6 +199,114 @@ func TestReserveRespectsRouteBlocks(t *testing.T) {
 	}
 	if out.BlockedReason != "" || out.AttemptPK == 0 {
 		t.Fatalf("cleared block still active: %+v", out)
+	}
+}
+
+func TestUnblockKeepsAttemptsAndRecordsTheReason(t *testing.T) {
+	l := open(t)
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	out, err := l.Reserve(ctx, reserveInput("r-1", "fp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkSent(ctx, out.AttemptPK, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Settle(ctx, SettleInput{AttemptPK: out.AttemptPK, State: StateHeld,
+		ErrorCode: "PROVIDER_TIMEOUT", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Block(ctx, "mock", "mock-model", "cost overrun", now); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := l.UnresolvedCount(ctx, "mock", "mock-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unresolved != 1 {
+		t.Fatalf("unresolved attempts = %d, want 1", unresolved)
+	}
+	blocks, err := l.ActiveBlocks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 || blocks[0].Reason != "cost overrun" {
+		t.Fatalf("unexpected active blocks: %+v", blocks)
+	}
+	if _, err := l.Unblock(ctx, "mock", "mock-model", "billing clarified", now); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := l.AttemptState(ctx, out.AttemptPK); state != StateHeld {
+		t.Errorf("unblock changed the attempt state to %q", state)
+	}
+	if booked, err := l.MonthBooked(ctx, testWindow); err != nil || booked != 1_000_000 {
+		t.Errorf("unblock changed the bound amount to %d, err %v", booked, err)
+	}
+	blocks, err = l.ActiveBlocks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 0 {
+		t.Fatalf("block still active: %+v", blocks)
+	}
+	var audit string
+	if err := l.db.QueryRowContext(ctx,
+		`SELECT reason FROM route_blocks WHERE active = 0 ORDER BY id DESC LIMIT 1`).Scan(&audit); err != nil {
+		t.Fatal(err)
+	}
+	if audit != "unblocked: billing clarified" {
+		t.Errorf("audit reason = %q", audit)
+	}
+}
+
+func TestBackupWritesAConsistentCopy(t *testing.T) {
+	l := open(t)
+	ctx := context.Background()
+	out, err := l.Reserve(ctx, reserveInput("r-1", "fp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkSent(ctx, out.AttemptPK, time.Unix(1_700_000_001, 0)); err != nil {
+		t.Fatal(err)
+	}
+	reported := int64(300_000)
+	if err := l.Settle(ctx, SettleInput{AttemptPK: out.AttemptPK, State: StateBooked, ReportedNano: &reported,
+		CostSource: "reported", Response: `{"status":"ok"}`, Now: time.Unix(1_700_000_002, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "backup.sqlite3")
+	if err := l.Backup(ctx, dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Backup(ctx, dest); err == nil {
+		t.Error("backup over an existing file was accepted")
+	}
+
+	restored, err := Open(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	summary, err := restored.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Integrity != "ok" || summary.SchemaVersion != SchemaVersion {
+		t.Fatalf("unexpected restored summary: %+v", summary)
+	}
+	if summary.Requests != 1 || summary.Attempts[StateBooked] != 1 || summary.Reservations["booked"] != 2 {
+		t.Fatalf("restored counts are wrong: %+v", summary)
+	}
+	if summary.BoundByWindow[testWindow] != reported {
+		t.Fatalf("restored booking = %d, want %d", summary.BoundByWindow[testWindow], reported)
+	}
+	dup, err := restored.Reserve(ctx, reserveInput("r-1", "fp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dup.Duplicate || dup.Stored == nil || dup.Stored.Response != `{"status":"ok"}` {
+		t.Fatalf("duplicate protection was lost by the restore: %+v", dup)
 	}
 }
 
@@ -332,7 +444,7 @@ func TestRecoverReleasesOnlyProvenUnsentAttempts(t *testing.T) {
 	}
 }
 
-func TestReserveAfterReleasedWithoutResponseAllowsRetry(t *testing.T) {
+func TestReserveAfterReleasedAttemptAllowsRetry(t *testing.T) {
 	l := open(t)
 	ctx := context.Background()
 	out, err := l.Reserve(ctx, reserveInput("r-1", "fp-1"))
@@ -349,6 +461,22 @@ func TestReserveAfterReleasedWithoutResponseAllowsRetry(t *testing.T) {
 	}
 	if retry.Duplicate || retry.AttemptNo != 2 {
 		t.Fatalf("retry not allowed: %+v", retry)
+	}
+
+	withResponse, err := l.Reserve(ctx, reserveInput("r-2", "fp-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Settle(ctx, SettleInput{AttemptPK: withResponse.AttemptPK, State: StateReleased,
+		ErrorCode: "PROVIDER_AUTH_FAILED", Response: `{"status":"error"}`, Now: time.Unix(1_700_000_002, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := l.Reserve(ctx, reserveInput("r-2", "fp-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Duplicate || again.AttemptNo != 2 {
+		t.Fatalf("a released attempt with a stored answer must stay retryable: %+v", again)
 	}
 }
 

@@ -81,13 +81,30 @@ func (g *Guard) hostAllowed(host string) bool {
 	if host == "" {
 		return false
 	}
-	if g.AllowedHosts[host] {
-		return true
+	candidates := []string{host}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		candidates = append(candidates, h)
 	}
-	if h, _, err := net.SplitHostPort(host); err == nil && g.AllowedHosts[strings.ToLower(h)] {
-		return true
+	for _, candidate := range candidates {
+		for _, form := range hostForms(candidate) {
+			if g.AllowedHosts[form] {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// hostForms returns the bracketed and the bare form of an IPv6 literal so that
+// an allowlist entry matches with and without a port.
+func hostForms(host string) []string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return []string{host, host[1 : len(host)-1]}
+	}
+	if strings.Contains(host, ":") {
+		return []string{host, "[" + host + "]"}
+	}
+	return []string{host}
 }
 
 func (g *Guard) originAllowed(origin string) bool {

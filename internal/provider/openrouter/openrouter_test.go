@@ -469,7 +469,14 @@ func TestEstimateProducesEnforceableBound(t *testing.T) {
 	if !est.Verified {
 		t.Fatal("estimate must be verified")
 	}
-	inputTokens := int64(len(req.Task)+len(req.Context)) + 32
+	encoded, err := json.Marshal(a.payload(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(encoded)) <= int64(len(req.Task)+len(req.Context)) {
+		t.Error("the bound must cover the system prompt and the message framing as well")
+	}
+	inputTokens := int64(len(encoded)) + 32
 	if est.BoundNanoUSD <= est.ExpectedNanoUSD {
 		t.Errorf("bound %d must exceed the expectation %d", est.BoundNanoUSD, est.ExpectedNanoUSD)
 	}
@@ -479,8 +486,22 @@ func TestEstimateProducesEnforceableBound(t *testing.T) {
 	if est.BoundNanoUSD != wantIn+wantOut+500 {
 		t.Errorf("bound = %d, want %d", est.BoundNanoUSD, wantIn+wantOut+500)
 	}
-	if est.Basis == "" {
-		t.Error("estimate needs a documented basis")
+	if !strings.Contains(est.Basis, "not a guaranteed cost cap") {
+		t.Errorf("the basis must not present the bound as a cost cap: %q", est.Basis)
+	}
+}
+
+func TestEstimateRefusesUnenforceableBound(t *testing.T) {
+	a := newAdapter(t, "https://openrouter.ai/api/v1", func(c *Config) { c.InputOverheadTokens = 0 })
+	est, err := a.Estimate(testRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if est.Verified {
+		t.Error("an estimate below the minimum input overhead must not be verified")
+	}
+	if !strings.Contains(est.Basis, "no enforceable cost bound") {
+		t.Errorf("unexpected basis: %q", est.Basis)
 	}
 }
 

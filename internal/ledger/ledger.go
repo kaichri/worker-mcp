@@ -237,6 +237,8 @@ type Outcome struct {
 }
 
 // Reserve atomically checks limits and books the attempt, or reports why not.
+// A released attempt was provably never transmitted, so the same request id may
+// be retried and creates the next attempt; every other state is replayed.
 func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) {
 	var out Outcome
 	if in.BoundNano < 0 || in.RequestLimitNano < 0 || in.MonthLimitNano < 0 {
@@ -270,7 +272,7 @@ func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) 
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return out, err
 		}
-		if err == nil && !(state == StateReleased && !response.Valid) {
+		if err == nil && state != StateReleased {
 			out.Duplicate = true
 			out.RequestPK = requestPK
 			out.AttemptPK = attemptPK
@@ -579,11 +581,158 @@ func (l *Ledger) Block(ctx context.Context, provider, model, reason string, now 
 	return err
 }
 
-// ClearBlocks deactivates all blocks for a provider and model combination.
-func (l *Ledger) ClearBlocks(ctx context.Context, provider, model string) error {
-	_, err := l.db.ExecContext(ctx,
-		`UPDATE route_blocks SET active = 0 WHERE provider = ? AND model = ?`, provider, model)
-	return err
+// RouteBlock is one active block of a provider and model combination.
+type RouteBlock struct {
+	Provider  string
+	Model     string
+	Reason    string
+	CreatedAt string
+}
+
+// ActiveBlocks lists the routes that are currently closed.
+func (l *Ledger) ActiveBlocks(ctx context.Context) ([]RouteBlock, error) {
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT provider, model, reason, created_at FROM route_blocks WHERE active = 1 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var blocks []RouteBlock
+	for rows.Next() {
+		var b RouteBlock
+		if err := rows.Scan(&b.Provider, &b.Model, &b.Reason, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, b)
+	}
+	return blocks, rows.Err()
+}
+
+// UnresolvedCount counts attempts of one route whose billing is still open.
+func (l *Ledger) UnresolvedCount(ctx context.Context, provider, model string) (int, error) {
+	var n int
+	err := l.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM attempts WHERE provider = ? AND requested_model = ? AND state = ?`,
+		provider, model, StateHeld).Scan(&n)
+	return n, err
+}
+
+// Unblock reopens one route and records the operator reason. Attempts and
+// reservations are never touched, so unresolved billing stays unresolved.
+func (l *Ledger) Unblock(ctx context.Context, provider, model, reason string, now time.Time) (int, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE route_blocks SET active = 0 WHERE provider = ? AND model = ? AND active = 1`, provider, model)
+	if err != nil {
+		return 0, err
+	}
+	cleared, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO route_blocks(provider, model, reason, active, created_at) VALUES (?, ?, ?, 0, ?)`,
+		provider, model, "unblocked: "+reason, stamp); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(cleared), nil
+}
+
+// Summary is the operational view used before and after a restore.
+type Summary struct {
+	SchemaVersion int
+	JournalMode   string
+	Integrity     string
+	Requests      int
+	Attempts      map[string]int
+	Reservations  map[string]int
+	BoundByWindow map[string]int64
+	ActiveBlocks  []RouteBlock
+}
+
+// Summary collects integrity, counts and bound amounts in one read pass.
+func (l *Ledger) Summary(ctx context.Context) (Summary, error) {
+	var s Summary
+	var err error
+	if s.SchemaVersion, err = l.SchemaVersion(ctx); err != nil {
+		return s, err
+	}
+	if s.JournalMode, err = l.JournalMode(ctx); err != nil {
+		return s, err
+	}
+	if s.Integrity, err = l.IntegrityCheck(ctx); err != nil {
+		return s, err
+	}
+	if s.Requests, err = l.CountRequests(ctx); err != nil {
+		return s, err
+	}
+	if s.Attempts, err = l.countByState(ctx, `SELECT state, COUNT(*) FROM attempts GROUP BY state`); err != nil {
+		return s, err
+	}
+	if s.Reservations, err = l.countByState(ctx, `SELECT state, COUNT(*) FROM reservations GROUP BY state`); err != nil {
+		return s, err
+	}
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT window, COALESCE(SUM(amount), 0) FROM reservations
+		 WHERE unit = ? AND state IN ('open', 'booked', 'held') GROUP BY window ORDER BY window`, unitNanoUSD)
+	if err != nil {
+		return s, err
+	}
+	defer rows.Close()
+	s.BoundByWindow = map[string]int64{}
+	for rows.Next() {
+		var window string
+		var amount int64
+		if err := rows.Scan(&window, &amount); err != nil {
+			return s, err
+		}
+		s.BoundByWindow[window] = amount
+	}
+	if err := rows.Err(); err != nil {
+		return s, err
+	}
+	if s.ActiveBlocks, err = l.ActiveBlocks(ctx); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+func (l *Ledger) countByState(ctx context.Context, query string) (map[string]int, error) {
+	rows, err := l.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			return nil, err
+		}
+		counts[state] = n
+	}
+	return counts, rows.Err()
+}
+
+// Backup writes a consistent copy of the database, including everything that
+// is still in the write-ahead log, to a new file. The destination must not exist.
+func (l *Ledger) Backup(ctx context.Context, dest string) error {
+	if strings.TrimSpace(dest) == "" {
+		return errors.New("ledger: empty backup destination")
+	}
+	if _, err := l.db.ExecContext(ctx, `VACUUM INTO ?`, dest); err != nil {
+		return fmt.Errorf("ledger: backup: %w", err)
+	}
+	return nil
 }
 
 // AttemptState reads the current state of an attempt.

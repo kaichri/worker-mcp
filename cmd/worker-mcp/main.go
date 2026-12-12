@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,11 +51,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return runHealthcheck(args[1:])
 		case "token":
 			return runToken(args[1:], stdout)
+		case "backup":
+			return runBackup(args[1:], stdout)
+		case "verify":
+			return runVerify(args[1:], stdout)
+		case "blocks":
+			return runBlocks(args[1:], stdout)
+		case "unblock":
+			return runUnblock(args[1:], stdout)
 		case "version":
 			fmt.Fprintln(stdout, versionString())
 			return nil
 		default:
-			return fmt.Errorf("unknown command %q (serve, healthcheck, token, version)", args[0])
+			return fmt.Errorf("unknown command %q (serve, healthcheck, token, backup, verify, blocks, unblock, version)", args[0])
 		}
 	}
 	if len(args) > 0 {
@@ -145,6 +154,7 @@ func serve(stderr io.Writer) error {
 		Logger:             logger,
 		SessionTimeout:     cfg.SessionTimeout,
 		MaxRequestBodyByte: cfg.MaxRequestBodyBytes,
+		OrderLimiter:       httpx.NewLimiter(cfg.OrderRateLimit, cfg.RateWindow),
 	})))
 
 	healthHandler := &health.Handler{
@@ -214,6 +224,11 @@ func serve(stderr io.Writer) error {
 	}
 	if !service.WaitIdle(shutdownCtx) {
 		logger.Warn("order still in flight at shutdown deadline")
+		settleCtx, cancelSettle := context.WithTimeout(context.Background(), service.SettleTimeout())
+		defer cancelSettle()
+		if !service.WaitIdle(settleCtx) {
+			logger.Warn("order still in flight after the settlement window; recovery closes it on the next start")
+		}
 	}
 	logger.Info("shutdown complete")
 	return nil
@@ -296,6 +311,170 @@ func runToken(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "token=%s\n", token)
 	fmt.Fprintf(stdout, "entry=%s|%s|%s|%s\n", client, auth.HashToken(token), scopes, expiry)
 	return nil
+}
+
+// dbPath returns the configured ledger location for the local admin commands.
+func dbPath() string {
+	if path := strings.TrimSpace(os.Getenv("WORKER_DB_PATH")); path != "" {
+		return path
+	}
+	return config.DefaultDBPath
+}
+
+func runBackup(args []string, stdout io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: worker-mcp backup <destination-file>")
+	}
+	dest := strings.TrimSpace(args[0])
+	if dest == "" {
+		return errors.New("destination must not be empty")
+	}
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("destination %s already exists", dest)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	db, err := ledger.Open(ctx, dbPath())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.Backup(ctx, dest); err != nil {
+		return err
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "backup=%s bytes=%d source=%s\n", dest, info.Size(), db.Path())
+	return nil
+}
+
+func runVerify(args []string, stdout io.Writer) error {
+	if len(args) > 1 {
+		return errors.New("usage: worker-mcp verify [db-path]")
+	}
+	path := dbPath()
+	if len(args) == 1 {
+		if path = strings.TrimSpace(args[0]); path == "" {
+			return errors.New("db path must not be empty")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := ledger.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	summary, err := db.Summary(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "db=%s\nschema_version=%d\njournal_mode=%s\nintegrity=%s\nrequests=%d\n",
+		path, summary.SchemaVersion, summary.JournalMode, summary.Integrity, summary.Requests)
+	for _, state := range sortedKeys(summary.Attempts) {
+		fmt.Fprintf(stdout, "attempts_%s=%d\n", state, summary.Attempts[state])
+	}
+	for _, state := range sortedKeys(summary.Reservations) {
+		fmt.Fprintf(stdout, "reservations_%s=%d\n", state, summary.Reservations[state])
+	}
+	for _, window := range sortedKeys(summary.BoundByWindow) {
+		fmt.Fprintf(stdout, "bound_%s_nano=%d\n", window, summary.BoundByWindow[window])
+	}
+	for _, block := range summary.ActiveBlocks {
+		fmt.Fprintf(stdout, "block=%s/%s reason=%q created=%s\n",
+			block.Provider, block.Model, block.Reason, block.CreatedAt)
+	}
+	if summary.Integrity != "ok" {
+		return fmt.Errorf("integrity check reported %q", summary.Integrity)
+	}
+	return nil
+}
+
+func runBlocks(args []string, stdout io.Writer) error {
+	if len(args) > 1 {
+		return errors.New("usage: worker-mcp blocks [db-path]")
+	}
+	path := dbPath()
+	if len(args) == 1 {
+		if path = strings.TrimSpace(args[0]); path == "" {
+			return errors.New("db path must not be empty")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := ledger.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	blocks, err := db.ActiveBlocks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, block := range blocks {
+		unresolved, err := db.UnresolvedCount(ctx, block.Provider, block.Model)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "block=%s/%s unresolved=%d reason=%q created=%s\n",
+			block.Provider, block.Model, unresolved, block.Reason, block.CreatedAt)
+	}
+	if len(blocks) == 0 {
+		fmt.Fprintln(stdout, "no active route blocks")
+	}
+	return nil
+}
+
+func runUnblock(args []string, stdout io.Writer) error {
+	force := false
+	var rest []string
+	for _, arg := range args {
+		if arg == "--force" {
+			force = true
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	if len(rest) != 3 {
+		return errors.New("usage: worker-mcp unblock <provider> <model> <reason> [--force]")
+	}
+	provider, model, reason := strings.TrimSpace(rest[0]), strings.TrimSpace(rest[1]), strings.TrimSpace(rest[2])
+	if provider == "" || model == "" || reason == "" {
+		return errors.New("provider, model and reason must not be empty")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := ledger.Open(ctx, dbPath())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	unresolved, err := db.UnresolvedCount(ctx, provider, model)
+	if err != nil {
+		return err
+	}
+	if unresolved > 0 && !force {
+		return fmt.Errorf("route %s/%s has %d unresolved attempts; verify the billing first and repeat with --force",
+			provider, model, unresolved)
+	}
+	cleared, err := db.Unblock(ctx, provider, model, reason, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "unblocked=%d provider=%s model=%s unresolved=%d reason=%q\n",
+		cleared, provider, model, unresolved, reason)
+	return nil
+}
+
+func sortedKeys[V any](values map[string]V) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func newLogger(w io.Writer, level string) *slog.Logger {

@@ -130,6 +130,33 @@ func TestFingerprintDistinguishesInputs(t *testing.T) {
 	}
 }
 
+func TestFingerprintSeparatesTaskFromContext(t *testing.T) {
+	first, v := parse(t, `{"request_id":"r","task":"x\ncontext=y","cloud_allowed":true}`)
+	if v != nil {
+		t.Fatalf("unexpected violation: %+v", v)
+	}
+	second, v := parse(t, `{"request_id":"r","task":"x","context":"y\ncontext=","cloud_allowed":true}`)
+	if v != nil {
+		t.Fatalf("unexpected violation: %+v", v)
+	}
+	if first.Fingerprint == second.Fingerprint {
+		t.Error("a shifted task and context boundary produced the same fingerprint")
+	}
+}
+
+func TestParseCountsBytesNotCharacters(t *testing.T) {
+	if _, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 50)+`","cloud_allowed":true}`); v != nil {
+		t.Errorf("task at the byte limit was rejected: %+v", v)
+	}
+	_, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 51)+`","cloud_allowed":true}`)
+	if v == nil || v.Field != "task" {
+		t.Fatalf("task above the byte limit was accepted: %+v", v)
+	}
+	if !strings.Contains(string(Schema()), "byte limit") {
+		t.Error("the schema must state that the server enforces a byte limit")
+	}
+}
+
 func TestSchemaIsCompactObject(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal(Schema(), &schema); err != nil {

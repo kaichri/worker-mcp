@@ -2,11 +2,14 @@ package execute_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"worker-mcp/internal/execute"
 	"worker-mcp/internal/ledger"
@@ -551,4 +554,310 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// hookProvider wraps the scripted provider so that tests can cancel a client
+// context at a defined point of an order.
+type hookProvider struct {
+	base       *mock.Provider
+	quota      func(ctx context.Context, base *mock.Provider) (provider.QuotaState, error)
+	inferHook  func(ctx context.Context)
+	afterInfer func()
+}
+
+func (h *hookProvider) Name() string { return h.base.Name() }
+func (h *hookProvider) Cloud() bool  { return h.base.Cloud() }
+
+func (h *hookProvider) Estimate(req provider.Request) (provider.Estimate, error) {
+	return h.base.Estimate(req)
+}
+
+func (h *hookProvider) Quota(ctx context.Context) (provider.QuotaState, error) {
+	if h.quota != nil {
+		return h.quota(ctx, h.base)
+	}
+	return h.base.Quota(ctx)
+}
+
+func (h *hookProvider) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
+	if h.inferHook != nil {
+		h.inferHook(ctx)
+	}
+	res, err := h.base.Infer(ctx, req)
+	if h.afterInfer != nil {
+		h.afterInfer()
+	}
+	return res, err
+}
+
+func (h *hookProvider) Calls() int64 { return h.base.Calls() }
+
+func newHookService(t *testing.T, prov *hookProvider) (*execute.Service, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "worker.db")
+	led, err := ledger.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = led.Close() })
+	svc, err := execute.New(execute.Config{
+		Ledger:         led,
+		Provider:       prov,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, path
+}
+
+type dbState struct {
+	attempt     string
+	reservation string
+	request     string
+}
+
+func readState(t *testing.T, path string) dbState {
+	t.Helper()
+	side, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	var s dbState
+	if err := side.QueryRow(`SELECT state FROM attempts ORDER BY id DESC LIMIT 1`).Scan(&s.attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.QueryRow(
+		`SELECT state FROM reservations WHERE window = 'request' ORDER BY id DESC LIMIT 1`).Scan(&s.reservation); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.QueryRow(`SELECT status FROM requests ORDER BY id DESC LIMIT 1`).Scan(&s.request); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Regression for H-1: a client that cancels after the send must still close the
+// attempt, without waiting for a restart.
+func TestExecuteCancelAfterSendSettlesWithoutRestart(t *testing.T) {
+	b := defaultBehavior()
+	b.Delay = 200 * time.Millisecond
+	started := make(chan struct{})
+	prov := &hookProvider{base: mock.New("mock", true, b), inferHook: func(context.Context) { close(started) }}
+	svc, path := newHookService(t, prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan execute.Response, 1)
+	go func() { done <- svc.Execute(ctx, testClient, order("cancel-1", "t")) }()
+	<-started
+	cancel()
+	resp := <-done
+
+	if !resp.IsError() || resp.Error.Code != provider.CodeCancelled {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	state := readState(t, path)
+	if state.attempt != ledger.StateHeld || state.reservation != "held" || state.request != ledger.RequestUnresolved {
+		t.Fatalf("attempt stayed open after the client cancelled: %+v", state)
+	}
+	dup := svc.Execute(context.Background(), testClient, order("cancel-1", "t"))
+	if !dup.IsError() || dup.Error.Code != execute.CodeUnresolved || !dup.Duplicate {
+		t.Fatalf("duplicate did not report unresolved billing: %s", dup.JSON())
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+func TestExecuteCancelBeforeSendReleasesAndAllowsRetry(t *testing.T) {
+	b := defaultBehavior()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prov := &hookProvider{base: mock.New("mock", true, b), quota: func(ctx context.Context,
+		base *mock.Provider) (provider.QuotaState, error) {
+		cancel()
+		return base.Quota(ctx)
+	}}
+	svc, path := newHookService(t, prov)
+
+	resp := svc.Execute(ctx, testClient, order("cancel-2", "t"))
+	if !resp.IsError() || resp.Error.Code != provider.CodeCancelled {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	state := readState(t, path)
+	if state.attempt != ledger.StateReleased || state.reservation != "released" || state.request != ledger.RequestFailed {
+		t.Fatalf("unsent attempt was not released: %+v", state)
+	}
+	if prov.Calls() != 0 {
+		t.Errorf("provider was called although the client cancelled first: %d", prov.Calls())
+	}
+
+	retry := svc.Execute(context.Background(), testClient, order("cancel-2", "t"))
+	if retry.Status != "ok" || retry.Duplicate {
+		t.Fatalf("retry after an unsent attempt failed: %s", retry.JSON())
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+func TestExecuteCancelAfterResultStillBooks(t *testing.T) {
+	b := defaultBehavior()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prov := &hookProvider{base: mock.New("mock", true, b), afterInfer: cancel}
+	svc, path := newHookService(t, prov)
+
+	resp := svc.Execute(ctx, testClient, order("cancel-3", "t"))
+	if resp.Status != "ok" {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	state := readState(t, path)
+	if state.attempt != ledger.StateBooked || state.reservation != "booked" || state.request != ledger.RequestCompleted {
+		t.Fatalf("a delivered result was not booked: %+v", state)
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+// Regression for H-1: a client that cancels while the closing ledger write is
+// waiting for the database lock must not lose the settlement.
+func TestExecuteCancelDuringSettlementStillClosesTheAttempt(t *testing.T) {
+	b := defaultBehavior()
+	prov := &hookProvider{base: mock.New("mock", true, b)}
+	svc, path := newHookService(t, prov)
+
+	blocker, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+
+	held := make(chan *sql.Tx, 1)
+	prov.afterInfer = func() {
+		tx, err := blocker.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE requests SET status = status`); err != nil {
+			t.Error(err)
+			_ = tx.Rollback()
+			return
+		}
+		held <- tx
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan execute.Response, 1)
+	go func() { done <- svc.Execute(ctx, testClient, order("settle-1", "t")) }()
+
+	tx := <-held
+	select {
+	case resp := <-done:
+		t.Fatalf("the order finished before the settlement could be blocked: %s", resp.JSON())
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case resp := <-done:
+		t.Fatalf("the settlement ended with the client context: %s", resp.JSON())
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := <-done
+	if resp.Status != "ok" {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	state := readState(t, path)
+	if state.attempt != ledger.StateBooked || state.reservation != "booked" || state.request != ledger.RequestCompleted {
+		t.Fatalf("settlement was lost: %+v", state)
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+func TestExecuteShutdownWithOrderInFlightSettles(t *testing.T) {
+	b := defaultBehavior()
+	b.Delay = 200 * time.Millisecond
+	started := make(chan struct{})
+	prov := &hookProvider{base: mock.New("mock", true, b), inferHook: func(context.Context) { close(started) }}
+	svc, path := newHookService(t, prov)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan execute.Response, 1)
+	go func() { done <- svc.Execute(ctx, testClient, order("shutdown-1", "t")) }()
+	<-started
+	svc.BeginShutdown()
+	cancel()
+	<-done
+
+	state := readState(t, path)
+	if state.attempt != ledger.StateHeld || state.reservation != "held" || state.request != ledger.RequestUnresolved {
+		t.Fatalf("order in flight at shutdown stayed open: %+v", state)
+	}
+	if !svc.WaitIdle(context.Background()) {
+		t.Error("order still in flight after shutdown")
+	}
+	next := svc.Execute(context.Background(), testClient, order("shutdown-2", "t"))
+	if !next.IsError() || next.Error.Code != execute.CodeShuttingDown {
+		t.Fatalf("new order accepted during shutdown: %s", next.JSON())
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+func TestExecuteRetryAfterReleasedRejection(t *testing.T) {
+	b := defaultBehavior()
+	failed := false
+	prov := &hookProvider{base: mock.New("mock", true, b), quota: func(ctx context.Context,
+		base *mock.Provider) (provider.QuotaState, error) {
+		if !failed {
+			failed = true
+			return provider.QuotaState{}, &provider.Error{Code: provider.CodeAuthFailed, Scope: "key"}
+		}
+		return base.Quota(ctx)
+	}}
+	svc, path := newHookService(t, prov)
+
+	first := svc.Execute(context.Background(), testClient, order("retry-1", "t"))
+	if !first.IsError() || first.Error.Code != provider.CodeAuthFailed {
+		t.Fatalf("unexpected first response: %s", first.JSON())
+	}
+	if state := readState(t, path); state.attempt != ledger.StateReleased {
+		t.Fatalf("rejected attempt was not released: %+v", state)
+	}
+
+	second := svc.Execute(context.Background(), testClient, order("retry-1", "t"))
+	if second.Status != "ok" || second.Duplicate {
+		t.Fatalf("retry after a released rejection failed: %s", second.JSON())
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+func TestExecuteFlagsResultThatIsNotJSON(t *testing.T) {
+	b := defaultBehavior()
+	b.Content = "not json at all"
+	f := newFixture(t, b)
+	raw := json.RawMessage(`{"request_id":"json-1","task":"t","cloud_allowed":true,"format":"json"}`)
+	resp := f.run(t, raw)
+	if resp.Status != "ok" {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	if !contains(resp.Uncertainties, "format: requested json, result is not valid JSON") {
+		t.Errorf("missing uncertainty for an invalid JSON result: %v", resp.Uncertainties)
+	}
 }

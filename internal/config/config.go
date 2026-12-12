@@ -15,6 +15,9 @@ import (
 	"worker-mcp/internal/provider/openrouter"
 )
 
+// DefaultDBPath is the ledger location inside the container.
+const DefaultDBPath = "/data/worker.sqlite3"
+
 // Config is the fully validated runtime configuration.
 type Config struct {
 	ListenAddr          string
@@ -27,6 +30,7 @@ type Config struct {
 	AllowedHosts        []string
 	AllowedOrigins      []string
 	RateLimit           int
+	OrderRateLimit      int
 	RateWindow          time.Duration
 	Tokens              []auth.Entry
 	Limits              policy.Limits
@@ -65,7 +69,7 @@ func Load(get func(string) string) (Config, error) {
 
 	cfg.ListenAddr = text(get, "WORKER_LISTEN_ADDR", "0.0.0.0:8080")
 	cfg.HealthAddr = text(get, "WORKER_HEALTH_ADDR", "127.0.0.1:8081")
-	cfg.DBPath = text(get, "WORKER_DB_PATH", "/data/worker.sqlite3")
+	cfg.DBPath = text(get, "WORKER_DB_PATH", DefaultDBPath)
 	cfg.LogLevel = strings.ToLower(text(get, "WORKER_LOG_LEVEL", "info"))
 	switch cfg.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -85,11 +89,17 @@ func Load(get func(string) string) (Config, error) {
 		bad("WORKER_ALLOWED_HOSTS must not be empty")
 	}
 	cfg.AllowedOrigins = list(get, "WORKER_ALLOWED_ORIGINS", nil)
-	if v, ok := integer(get, "WORKER_RATE_LIMIT", 30, &errs); ok {
+	if v, ok := integer(get, "WORKER_RATE_LIMIT", 120, &errs); ok {
 		if v < 1 {
 			bad("WORKER_RATE_LIMIT must be at least 1")
 		}
 		cfg.RateLimit = int(v)
+	}
+	if v, ok := integer(get, "WORKER_ORDER_RATE_LIMIT", 10, &errs); ok {
+		if v < 1 {
+			bad("WORKER_ORDER_RATE_LIMIT must be at least 1")
+		}
+		cfg.OrderRateLimit = int(v)
 	}
 	cfg.RateWindow = duration(get, "WORKER_RATE_WINDOW_MS", 60_000, &errs)
 
@@ -217,7 +227,7 @@ func Load(get func(string) string) (Config, error) {
 		if v, ok := integer(get, "WORKER_OR_PRICE_REQUEST_NANO", 0, &errs); ok {
 			or.PriceRequestNano = v
 		}
-		if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 0, &errs); ok {
+		if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 64, &errs); ok {
 			or.InputOverheadTokens = int(v)
 		}
 		if v, ok := integer(get, "WORKER_OR_REASONING_OUTPUT_BOUND", 0, &errs); ok {
@@ -238,6 +248,13 @@ func Load(get func(string) string) (Config, error) {
 		}
 		if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
 			bad("openrouter overhead values must not be negative")
+		}
+		if or.InputOverheadTokens < openrouter.MinInputOverheadTokens {
+			bad("WORKER_OR_INPUT_OVERHEAD_TOKENS must be at least %d so that a cost bound is enforceable",
+				openrouter.MinInputOverheadTokens)
+		}
+		if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
+			bad("WORKER_OR_REASONING_EFFORT needs a positive WORKER_OR_REASONING_OUTPUT_BOUND")
 		}
 		cfg.Provider.OpenRouter = or
 		profile.Provider = "openrouter"

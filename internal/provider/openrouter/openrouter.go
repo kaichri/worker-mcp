@@ -23,7 +23,10 @@ import (
 const (
 	defaultBaseURL  = "https://openrouter.ai/api/v1"
 	maxResponseByte = 1 << 20
-	systemPrompt    = "You are a bounded inference worker. Answer the task directly and return only the requested result. " +
+	// MinInputOverheadTokens covers the provider chat template and tokenizer
+	// slack beyond the serialized request. Below it no bound is claimed.
+	MinInputOverheadTokens = 32
+	systemPrompt           = "You are a bounded inference worker. Answer the task directly and return only the requested result. " +
 		"Do not ask questions, do not call tools and do not describe your reasoning."
 	jsonSuffix = " Return one valid JSON value and nothing else."
 )
@@ -116,7 +119,11 @@ func (a *Adapter) KeyChecks() int64 { return a.keyChecks.Load() }
 
 // Estimate returns the rough expectation and the enforced upper bound.
 func (a *Adapter) Estimate(req provider.Request) (provider.Estimate, error) {
-	boundInput := int64(len(req.Task)+len(req.Context)) + int64(a.cfg.InputOverheadTokens)
+	encoded, err := json.Marshal(a.payload(req))
+	if err != nil {
+		return provider.Estimate{}, &provider.Error{Code: provider.CodeInternal, Scope: "request", Detail: "bound"}
+	}
+	boundInput := int64(len(encoded)) + int64(a.cfg.InputOverheadTokens)
 	boundOutput := int64(req.MaxOutputTokens) + int64(a.cfg.ReasoningOutputBound)
 	in, err := money.TokenCost(boundInput, a.cfg.PriceInputNanoPerMTok)
 	if err != nil {
@@ -142,12 +149,18 @@ func (a *Adapter) Estimate(req provider.Request) (provider.Estimate, error) {
 	if err != nil {
 		return provider.Estimate{}, &provider.Error{Code: provider.CodeInternal, Scope: "request", Detail: "estimate"}
 	}
+	verified := a.cfg.InputOverheadTokens >= MinInputOverheadTokens
+	basis := "one POST, no retry, no fallback, max_completion_tokens and max_price enforce the configured prices; " +
+		"input tokens are bounded by the serialized request bytes plus the configured overhead, which is a " +
+		"reservation and not a guaranteed cost cap"
+	if !verified {
+		basis = "input overhead below the required minimum: no enforceable cost bound"
+	}
 	return provider.Estimate{
 		ExpectedNanoUSD: expected,
 		BoundNanoUSD:    bound,
-		Verified:        true,
-		Basis: "one POST, no retry, no fallback, max_completion_tokens and max_price enforce the configured prices; " +
-			"input tokens are bounded by payload bytes plus configured overhead",
+		Verified:        verified,
+		Basis:           basis,
 	}, nil
 }
 
@@ -273,12 +286,9 @@ type chatResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-// Infer performs exactly one non-streaming request without retry or fallback.
-func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
-	if err := ctx.Err(); err != nil {
-		return provider.Result{}, contextError(err)
-	}
-	a.posts.Add(1)
+// payload builds the exact request body, so that the cost bound can be derived
+// from the bytes that are actually transmitted.
+func (a *Adapter) payload(req provider.Request) chatPayload {
 	payload := chatPayload{
 		Model: a.cfg.Model,
 		Messages: []chatMessage{
@@ -303,6 +313,16 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if a.cfg.ReasoningEffort != "" {
 		payload.Reasoning = &reasoningPayload{Effort: a.cfg.ReasoningEffort}
 	}
+	return payload
+}
+
+// Infer performs exactly one non-streaming request without retry or fallback.
+func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return provider.Result{}, contextError(err)
+	}
+	a.posts.Add(1)
+	payload := a.payload(req)
 
 	status, header, body, perr := a.call(ctx, http.MethodPost, "chat/completions", payload)
 	if perr != nil {

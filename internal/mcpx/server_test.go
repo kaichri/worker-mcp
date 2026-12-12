@@ -3,6 +3,7 @@ package mcpx_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -30,9 +31,12 @@ const (
 type harness struct {
 	url  string
 	prov *mock.Provider
+	led  *ledger.Ledger
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return newHarnessWith(t, 100, 10) }
+
+func newHarnessWith(t *testing.T, transportLimit, orderLimit int) *harness {
 	t.Helper()
 	led, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
 	if err != nil {
@@ -64,9 +68,10 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	expires := time.Now().UTC().Add(time.Hour)
 	store, err := auth.NewStore([]auth.Entry{
-		{Client: "codex", Hash: auth.HashToken(execToken), Scopes: []string{auth.ScopeExecute}},
-		{Client: "reader", Hash: auth.HashToken(readToken), Scopes: []string{auth.ScopeRead}},
+		{Client: "codex", Hash: auth.HashToken(execToken), Scopes: []string{auth.ScopeExecute}, ExpiresAt: expires},
+		{Client: "reader", Hash: auth.HashToken(readToken), Scopes: []string{auth.ScopeRead}, ExpiresAt: expires},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +81,7 @@ func newHarness(t *testing.T) *harness {
 		AllowedOrigins: map[string]bool{"https://app.example": true},
 		Store:          store,
 		Scope:          auth.ScopeExecute,
-		Limiter:        httpx.NewLimiter(100, time.Minute),
+		Limiter:        httpx.NewLimiter(transportLimit, time.Minute),
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", guard.Wrap(mcpx.Handler(mcpx.Config{
@@ -84,10 +89,11 @@ func newHarness(t *testing.T) *harness {
 		Version:            "test",
 		SessionTimeout:     time.Minute,
 		MaxRequestBodyByte: 131_072,
+		OrderLimiter:       httpx.NewLimiter(orderLimit, time.Minute),
 	})))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return &harness{url: srv.URL + "/mcp", prov: prov}
+	return &harness{url: srv.URL + "/mcp", prov: prov, led: led}
 }
 
 type authTransport struct {
@@ -105,6 +111,13 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func connect(t *testing.T, h *harness, token string) *mcp.ClientSession {
 	t.Helper()
+	session := openSession(t, h, token)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func openSession(t *testing.T, h *harness, token string) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:             h.url,
@@ -115,7 +128,6 @@ func connect(t *testing.T, h *harness, token string) *mcp.ClientSession {
 	if err != nil {
 		t.Fatalf("connect failed: %v", err)
 	}
-	t.Cleanup(func() { _ = session.Close() })
 	return session
 }
 
@@ -330,5 +342,129 @@ func TestEndpointRejectsNonPostMethods(t *testing.T) {
 		if resp.Header.Get("Allow") != http.MethodPost {
 			t.Errorf("%s Allow = %q", method, resp.Header.Get("Allow"))
 		}
+	}
+}
+
+func TestTenConsecutiveSessionsEachRunAnOrder(t *testing.T) {
+	h := newHarnessWith(t, 100, 10)
+	for i := 0; i < 10; i++ {
+		session := openSession(t, h, execToken)
+		if _, err := session.ListTools(context.Background(), nil); err != nil {
+			t.Fatalf("session %d: tools/list failed: %v", i, err)
+		}
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: mcpx.ToolName,
+			Arguments: map[string]any{
+				"request_id":    fmt.Sprintf("r-%d", i),
+				"task":          "draft a table driven test",
+				"cloud_allowed": true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("session %d: tools/call failed: %v", i, err)
+		}
+		if res.IsError {
+			t.Fatalf("session %d: tool error: %+v", i, res.Content)
+		}
+		if err := session.Close(); err != nil {
+			t.Fatalf("session %d: close failed: %v", i, err)
+		}
+	}
+	if h.prov.Calls() != 10 {
+		t.Errorf("provider calls = %d, want 10", h.prov.Calls())
+	}
+	if n, err := h.led.CountRequests(context.Background()); err != nil || n != 10 {
+		t.Errorf("requests = %d, err %v, want 10", n, err)
+	}
+}
+
+func TestOrderLimitRejectsFurtherOrdersWithoutBilling(t *testing.T) {
+	h := newHarnessWith(t, 100, 2)
+	session := connect(t, h, execToken)
+	for i := 0; i < 2; i++ {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: mcpx.ToolName,
+			Arguments: map[string]any{
+				"request_id":    fmt.Sprintf("r-%d", i),
+				"task":          "t",
+				"cloud_allowed": true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("order %d failed: %v", i, err)
+		}
+		if res.IsError {
+			t.Fatalf("order %d was rejected: %+v", i, res.Content)
+		}
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      mcpx.ToolName,
+		Arguments: map[string]any{"request_id": "r-3", "task": "t", "cloud_allowed": true},
+	})
+	if err != nil {
+		t.Fatalf("the order limit must be a tool error, not a protocol error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected IsError")
+	}
+	resp := decodeResponse(t, res)
+	if resp.Error == nil || resp.Error.Code != execute.CodeRateLimited {
+		t.Fatalf("unexpected error: %+v", resp.Error)
+	}
+	if resp.RetryAfterMS <= 0 {
+		t.Error("missing retry_after_ms")
+	}
+	if h.prov.Calls() != 2 {
+		t.Errorf("provider calls = %d, want 2", h.prov.Calls())
+	}
+	if n, err := h.led.CountRequests(context.Background()); err != nil || n != 2 {
+		t.Errorf("a rejected order must not reserve: requests = %d, err %v, want 2", n, err)
+	}
+}
+
+func TestTransportLimitReturns429WithRetryAfter(t *testing.T) {
+	h := newHarnessWith(t, 2, 10)
+	for i := 0; i < 2; i++ {
+		if resp := rawPost(t, h, execToken, "", ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d: status %d", i, resp.StatusCode)
+		}
+	}
+	resp := rawPost(t, h, execToken, "", "")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", resp.StatusCode)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Error("missing Retry-After header")
+	}
+	if h.prov.Calls() != 0 {
+		t.Errorf("provider was contacted: %d", h.prov.Calls())
+	}
+}
+
+func TestEndpointRejectsOversizedBody(t *testing.T) {
+	h := newHarness(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",` +
+		`"capabilities":{},"clientInfo":{"name":"raw","version":"1"},"padding":"` +
+		strings.Repeat("a", 131_073) + `"}}`
+	if len(body) <= 131_072 {
+		t.Fatalf("test body is only %d bytes", len(body))
+	}
+	req, err := http.NewRequest(http.MethodPost, h.url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+execToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	if h.prov.Calls() != 0 {
+		t.Errorf("provider was contacted: %d", h.prov.Calls())
 	}
 }

@@ -65,6 +65,9 @@ func NewStore(entries []Entry) (*Store, error) {
 		if len(e.Scopes) == 0 {
 			return nil, fmt.Errorf("auth: client %s has no scope", e.Client)
 		}
+		if e.ExpiresAt.IsZero() {
+			return nil, fmt.Errorf("auth: client %s has no expiry", e.Client)
+		}
 		key := strings.ToLower(e.Hash)
 		if seen[key] {
 			return nil, errors.New("auth: duplicate token hash")
@@ -81,7 +84,7 @@ func HashToken(token string) string {
 }
 
 // ParseEntry reads one line of the token file:
-// client|sha256hex|scope1,scope2|expiry RFC3339 or empty.
+// client|sha256hex|scope1,scope2|RFC3339 expiry. The expiry is mandatory.
 func ParseEntry(line string) (Entry, error) {
 	var e Entry
 	parts := strings.Split(strings.TrimSpace(line), "|")
@@ -101,13 +104,15 @@ func ParseEntry(line string) (Entry, error) {
 			e.Scopes = append(e.Scopes, s)
 		}
 	}
-	if expiry := strings.TrimSpace(parts[3]); expiry != "" {
-		t, err := time.Parse(time.RFC3339, expiry)
-		if err != nil {
-			return e, fmt.Errorf("auth: invalid expiry for client %s", e.Client)
-		}
-		e.ExpiresAt = t.UTC()
+	expiry := strings.TrimSpace(parts[3])
+	if expiry == "" {
+		return e, fmt.Errorf("auth: client %s needs an expiry", e.Client)
 	}
+	t, err := time.Parse(time.RFC3339, expiry)
+	if err != nil {
+		return e, fmt.Errorf("auth: invalid expiry for client %s", e.Client)
+	}
+	e.ExpiresAt = t.UTC()
 	return e, nil
 }
 
@@ -153,7 +158,7 @@ func (s *Store) Authenticate(header string, now time.Time) (*Identity, error) {
 	if match == nil {
 		return nil, ErrUnauthorized
 	}
-	if !match.ExpiresAt.IsZero() && !now.Before(match.ExpiresAt) {
+	if !now.Before(match.ExpiresAt) {
 		return nil, ErrUnauthorized
 	}
 	scopes := make(map[string]bool, len(match.Scopes))
