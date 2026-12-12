@@ -1,0 +1,22 @@
+# Local build output
+/worker-mcp
+/dist/
+*.exe
+
+# Operator configuration and secrets, never versioned
+config.env
+/secrets/
+*.key
+*.token
+
+# Local test artefacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+/testdata/
+__pycache__/
+*.pyc
