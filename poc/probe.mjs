@@ -10,9 +10,9 @@ const errorName=n=>({401:'AUTH_REQUIRED',402:'BILLING_BLOCKED',403:'DENIED',
 
 function checkKey(k){
   assert(k.is_management_key===false && k.limit_reset===null);
-  assert(price(k.limit) && k.limit<=0.25 && k.limit>=0.08);
+  assert(price(k.limit) && k.limit===0.08);
   assert(price(k.limit_remaining) && k.limit_remaining>=0.08 && k.limit_remaining<=k.limit);
-  assert(price(k.usage) && k.usage<=0.17 && Date.parse(k.expires_at)>Date.now()+60000);
+  assert(k.usage===0 && Date.parse(k.expires_at)>Date.now()+60000);
   if(k.effective_budget!=null){
     const r=k.effective_budget.remaining_usd;
     assert(price(r) && r>=0.08);
@@ -36,21 +36,23 @@ async function router(secret,model,slug,display,http=fetch){
   const key=(await call('key')).data;
   checkKey(key);
   const m=(await call('models')).data.find(x=>x.id===model);
-  assert(m?.supported_parameters.includes('max_tokens'));
+  assert(m?.supported_parameters.includes('max_completion_tokens'));
   for(const [field,cap] of [['prompt',1e-6],['completion',2e-6]]){
     const v=m.pricing[field];
     assert(typeof v==='string' && v.trim() && price(+v) && +v<=cap);
   }
   assert(+(m.pricing.request??0)===0 && !Object.keys(m.pricing.overrides??{}).length);
   const r=await call('chat/completions',{model,messages:[{role:'user',content:prompt}],
-    max_tokens:32,stream:false,provider:{only:[slug],allow_fallbacks:false,require_parameters:true,
+    max_completion_tokens:32,stream:false,provider:{only:[slug],allow_fallbacks:false,require_parameters:true,
       data_collection:'deny',zdr:true,max_price:{prompt:1,completion:2,request:0}}});
   const u=r.usage;
   assert(r.model===model && r.provider===display && price(u.cost) && u.cost<=0.08);
   assert(price(u.prompt_tokens) && u.prompt_tokens<=4096 && price(u.completion_tokens) && u.completion_tokens<=32);
   assert(r.choices.length===1 && r.choices[0].finish_reason==='stop');
   assert(!r.choices[0].message.tool_calls && ok(r.choices[0].message.content));
-  const delta=(await call('key')).data.usage-key.usage;
+  const updated=(await call('key')).data;
+  assert(price(updated.usage));
+  const delta=updated.usage-key.usage;
   if(http===fetch) console.log({model,provider:display,input:u.prompt_tokens,output:u.completion_tokens,cost:u.cost,delta});
   assert(price(delta) && Math.abs(delta-u.cost)<1e-8);
 }
@@ -76,66 +78,27 @@ function snapshot(s){
   return {plan:bucket(s.userQuota),addon:bucket(s.addOnQuota),
     exceeded:typeof s.isQuotaExceeded==='boolean'?s.isQuotaExceeded:null};
 }
-async function qoder(secret,model){
+// Reproduce daemon validation without sending a prompt or reading credentials.
+async function offlineInit(){
   const sdk=await import('@qoder-ai/qoder-agent-sdk');
   const ctrl=new AbortController();
-  const timer=setTimeout(()=>ctrl.abort(),20000);
-  const hard=setTimeout(()=>process.exit(3),25000);
-  let release;
-  const permit=new Promise(r=>{release=r});
-  async function* input(){
-    if(await permit) yield {type:'user',message:{role:'user',content:prompt},parent_tool_use_id:null};
-  }
+  const hard=setTimeout(()=>process.exit(3),20000);
   try{
-    const daemon=await sdk.startDaemon({launchMode:'process',auth:sdk.accessToken(secret),
-      pathToQoderCLIExecutable:'/opt/qodercli',stderr:()=>{},env:{HOME:'/tmp',PATH:'/usr/bin:/bin'}});
-    const q=sdk.query({prompt:input(),options:{daemon,...policy(model,ctrl),cwd:'/tmp'}});
-    const init=await q.initializationResult();
-    assert(init.permissionMode==='dontAsk' && init.asyncUserInteraction===false);
-    assert(init.agents.length===0 && init.skills?.length===0 && init.commands.length===0);
-    assert.equal((await q.mcpServerStatus()).length,0);
-    const before=snapshot(await q.getUsageInfo());
-    const models=await q.getAvailableModels({fetchStrategy:'live'});
-    const eligible=models.filter(x=>valid(x.value) && x.isEnabled===true && x.source==='system');
-    console.log({before,eligible:eligible.map(x=>x.value),excluded:models.length-eligible.length});
-    if(!model){
-      console.log({afterDiscovery:snapshot(await q.getUsageInfo())});
-      return;
-    }
-    assert(before.addon.remaining===0);
-    assert(before.exceeded===false && before.plan.remaining>=6 && eligible.some(x=>x.value===model));
-    release(true);
-    let clean=false,replies=0;
-    for await(const e of q){
-      if(e.type==='system' && e.subtype==='init'){
-        assert(e.tools.length===0 && e.mcp_servers.length===0 && !e.agents?.length);
-        clean=true;
-      }else if(e.type==='assistant'){
-        assert(clean && ++replies===1 && e.message.model===model);
-        assert(e.message.content.every(b=>b.type==='text'));
-        const c=e.message.usage?.credits;
-        console.log({requestCredits:price(c)?c:null});
-      }else if(e.type==='result'){
-        assert(clean && replies===1 && e.subtype==='success' && !e.is_error && ok(e.result));
-        assert.deepEqual(Object.keys(e.modelUsage),[model]);
-        assert(price(e.total_credits) && e.total_credits>0 && e.total_credits<=6);
-        assert(e.num_turns===1 && e.modelUsage[model].outputTokens<=32);
-        console.log({model,sessionCredits:e.total_credits,after:snapshot(await daemon.getUsageInfo())});
-        return;
-      }else throw Error();
-    }
-    throw Error();
+    const daemon=await sdk.startDaemon({launchMode:'process',pathToQoderCLIExecutable:'/opt/qodercli',stderr:()=>{}});
+    assert.equal((await daemon.listSessions()).length,0);
+    async function* empty(){}
+    const q=sdk.query({prompt:empty(),options:{daemon,...policy(null,ctrl),cwd:'/tmp'}});
+    await q.initializationResult();
+    console.log('Initialization succeeded, recheck effective permissions');
   }finally{
-    release(false);
     ctrl.abort();
-    clearTimeout(timer);
     await sdk.shutdownDaemon();
     clearTimeout(hard);
   }
 }
 
 async function selftest(){
-  const key={limit:0.25,limit_remaining:0.25,usage:0,is_management_key:false,limit_reset:null,
+  const key={limit:0.08,limit_remaining:0.08,usage:0,is_management_key:false,limit_reset:null,
     expires_at:new Date(Date.now()+3600000).toISOString(),budgets:[]};
   checkKey(key);
   for(const patch of [{limit:null},{limit_remaining:null},{limit_reset:'daily'},{is_management_key:true},
@@ -155,10 +118,13 @@ async function selftest(){
   let posts=0;
   await router('synthetic','test/one','one','One',async (url,options)=>{
     if(url.endsWith('/key')) return Response.json({data:{...key,usage:posts*0.001}});
-    if(url.endsWith('/models')) return Response.json({data:[{id:'test/one',supported_parameters:['max_tokens'],
+    if(url.endsWith('/models')) return Response.json({data:[{id:'test/one',supported_parameters:['max_completion_tokens'],
       pricing:{prompt:'0.000001',completion:'0.000002'}}]});
     posts++;
     const b=JSON.parse(options.body);
+    assert.equal(b.max_completion_tokens,32);
+    assert.deepEqual(b.provider.only,['one']);
+    assert.equal(b.provider.zdr,true);
     assert.equal(b.provider.allow_fallbacks,false);
     assert.equal(b.provider.data_collection,'deny');
     return Response.json({model:b.model,provider:'One',usage:{cost:0.001,prompt_tokens:22,completion_tokens:6},
@@ -176,7 +142,7 @@ async function selftest(){
   let attempted=0;
   await assert.rejects(router('fixture','test/one','one','One',async(url)=>{
     if(url.endsWith('/key')) return Response.json({data:key});
-    if(url.endsWith('/models')) return Response.json({data:[{id:'test/one',supported_parameters:['max_tokens'],
+    if(url.endsWith('/models')) return Response.json({data:[{id:'test/one',supported_parameters:['max_completion_tokens'],
       pricing:{prompt:'0.000001',completion:'0.000002'}}]});
     attempted++;
     throw new DOMException('simulated','TimeoutError');
@@ -186,17 +152,22 @@ async function selftest(){
 }
 
 const [mode,gate,model,slug,display]=process.argv.slice(2);
-if(!mode || mode==='selftest') await selftest();
+if(mode==='offline-init'){
+  assert(process.platform==='linux' && process.getuid()===10001);
+  const {networkInterfaces}=await import('node:os');
+  assert.deepEqual(Object.keys(networkInterfaces()),['lo']);
+  try{await offlineInit()}catch(e){console.error('offline-init:',String(e.message).slice(0,200));process.exitCode=2}
+}
+else if(!mode || mode==='selftest') await selftest();
 else{
   try{
-    assert(['catalog','qoder','router'].includes(mode) && gate==='--approved-isolated-budget-verified');
+    assert(mode==='router' && gate==='--approved-isolated-budget-verified');
     assert(process.platform==='linux' && process.arch==='x64' && process.getuid()!==0);
-    assert(mode==='catalog'?!model:valid(model) && !model.includes('auto'));
-    assert(!process.stdin.isTTY && process.argv.length===(mode==='catalog'?4:mode==='qoder'?5:7));
+    assert(model==='openai/gpt-4.1-nano' && slug==='azure' && display==='Azure');
+    assert(!process.stdin.isTTY && process.argv.length===7);
     const secret=readFileSync(0,'utf8').trim();
     assert(secret && !/\s/.test(secret));
-    if(mode==='router') await router(secret,model,slug,display);
-    else await qoder(secret,model);
+    await router(secret,model,slug,display);
   }catch{
     console.error('STOP: precondition, failed request or unresolved usage. Do not retry.');
     process.exitCode=2;
