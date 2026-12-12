@@ -41,9 +41,34 @@ def main():
     parser.add_argument("--token", default="")
     parser.add_argument("--request-id", default="smoke-1")
     parser.add_argument("--task", default="Return the word ok.")
+    parser.add_argument("--context", default=None)
+    parser.add_argument("--profile", default=None)
+    parser.add_argument("--min-quality", default=None)
+    parser.add_argument("--data-class", default=None)
+    parser.add_argument("--cloud", action="store_true",
+                        help="approve a cloud route for this call")
+    parser.add_argument("--budget-usd", default=None)
+    parser.add_argument("--timeout-ms", type=int, default=None)
+    parser.add_argument("--max-output-tokens", type=int, default=None)
+    parser.add_argument("--format", default=None)
     parser.add_argument("--negative", action="store_true",
                         help="expect the call to be rejected before any tool runs")
     args = parser.parse_args()
+
+    arguments = {"request_id": args.request_id, "task": args.task,
+                 "cloud_allowed": args.cloud}
+    optional = {
+        "context": args.context,
+        "profile": args.profile,
+        "min_quality": args.min_quality,
+        "data_class": args.data_class,
+        "timeout_ms": args.timeout_ms,
+        "max_output_tokens": args.max_output_tokens,
+        "format": args.format,
+    }
+    arguments.update({key: value for key, value in optional.items() if value is not None})
+    if args.budget_usd is not None:
+        arguments["budget"] = {"usd": args.budget_usd}
 
     status, headers, body = post(args.url, args.token, {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -71,15 +96,24 @@ def main():
 
     status, _, body = post(args.url, args.token, {
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "worker_execute", "arguments": {
-            "request_id": args.request_id, "task": args.task, "cloud_allowed": True}},
+        "params": {"name": "worker_execute", "arguments": arguments},
     }, session_id=session_id)
     result = body["result"]
     answer = json.loads(result["content"][0]["text"])
+    usage = answer.get("usage", {})
     print(f"tools/call status={status} is_error={result.get('isError', False)} "
           f"answer_status={answer['status']} result={answer.get('result', '')!r} "
-          f"cost_usd={answer.get('usage', {}).get('cost_usd')} "
+          f"cost_usd={usage.get('cost_usd')} "
           f"duplicate={answer.get('duplicate', False)}")
+    print(f"usage input_tokens={usage.get('input_tokens')} "
+          f"output_tokens={usage.get('output_tokens')} "
+          f"cost_source={usage.get('cost_source')} "
+          f"reserved_usd={usage.get('reserved_usd')} "
+          f"duration_ms={answer.get('duration_ms')} "
+          f"provider={answer.get('provider')} model={answer.get('model')} "
+          f"subprovider={answer.get('subprovider')} attempts={answer.get('attempts')}")
+    if answer.get("uncertainties"):
+        print("uncertainties=" + json.dumps(answer["uncertainties"], separators=(",", ":")))
     if answer["status"] != "ok":
         print(json.dumps(answer, separators=(",", ":")))
         return 1
