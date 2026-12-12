@@ -8,6 +8,7 @@ const ok=x=>/^\s*\{\s*"sum"\s*:\s*5\s*\}\s*$/.test(x);
 const errorName=n=>({401:'AUTH_REQUIRED',402:'BILLING_BLOCKED',403:'DENIED',
   429:'RATE_LIMITED'}[n] ?? (n>=500?'OFFLINE':'REQUEST_FAILED'));
 
+const report={test:'C',submitted:false};
 function checkKey(k){
   assert(k.is_management_key===false && k.limit_reset===null);
   assert(price(k.limit) && k.limit===0.08);
@@ -21,12 +22,13 @@ function checkKey(k){
 async function router(secret,model,slug,display,http=fetch){
   assert(valid(slug) && display);
   async function call(path,body){
+    if(http===fetch) report.stage=path;
     const r=await http('https://openrouter.ai/api/v1/'+path,{
       method:body?'POST':'GET',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},
       redirect:'error',signal:AbortSignal.timeout(15000),body:body && JSON.stringify(body)});
     if(!r.ok){
       const wait=r.headers.get('retry-after');
-      console.log(errorName(r.status),'retry seconds',/^\d+$/.test(wait)?Number(wait):null);
+      Object.assign(report,{error:errorName(r.status),status:r.status,retrySeconds:/^\d+$/.test(wait)?Number(wait):null});
       throw Error();
     }
     const data=await r.json();
@@ -34,6 +36,19 @@ async function router(secret,model,slug,display,http=fetch){
     return data;
   }
   const key=(await call('key')).data;
+  if(http===fetch){
+    report.stage='limit';
+    report.checks={
+      inferenceKey:key.is_management_key===false,
+      limitUSD:price(key.limit)?key.limit:null,
+      remainingUSD:price(key.limit_remaining)?key.limit_remaining:null,
+      unused:key.usage===0,
+      reset:key.limit_reset===undefined?'missing':key.limit_reset===null?'none':'enabled',
+      expiry:key.expires_at==null?'missing':Date.parse(key.expires_at)>Date.now()+60000?'valid':'too soon',
+      budgets:Array.isArray(key.budgets)?key.budgets.length:null,
+      effective:key.effective_budget==null?'absent':price(key.effective_budget.remaining_usd)&&key.effective_budget.remaining_usd>=0.08?'valid':'unclear or insufficient'
+    };
+  }
   checkKey(key);
   const m=(await call('models')).data.find(x=>x.id===model);
   assert(m?.supported_parameters.includes('max_completion_tokens'));
@@ -42,18 +57,35 @@ async function router(secret,model,slug,display,http=fetch){
     assert(typeof v==='string' && v.trim() && price(+v) && +v<=cap);
   }
   assert(+(m.pricing.request??0)===0 && !Object.keys(m.pricing.overrides??{}).length);
+  if(http===fetch){
+    const choices=(await call('endpoints/zdr')).data.filter(x=>x.model_id===model && x.tag===slug);
+    assert.equal(choices.length,1);
+    const x=choices[0];
+    assert(x.provider_name===display && x.safety_retention===false && x.status===0);
+    assert(x.supported_parameters.includes('max_completion_tokens'));
+    assert(+x.pricing.prompt===1e-7 && +x.pricing.completion===4e-7);
+    report.submitted=true;
+  }
+  const start=performance.now();
   const r=await call('chat/completions',{model,messages:[{role:'user',content:prompt}],
     max_completion_tokens:32,stream:false,provider:{only:[slug],allow_fallbacks:false,require_parameters:true,
       data_collection:'deny',zdr:true,max_price:{prompt:1,completion:2,request:0}}});
   const u=r.usage;
+  if(http===fetch){
+    report.inferenceMs=Math.round(performance.now()-start);
+    if(price(u?.cost)) report.cost=u.cost;
+    if(price(u?.prompt_tokens)) report.input=u.prompt_tokens;
+    if(price(u?.completion_tokens)) report.output=u.completion_tokens;
+  }
   assert(r.model===model && r.provider===display && price(u.cost) && u.cost<=0.08);
   assert(price(u.prompt_tokens) && u.prompt_tokens<=4096 && price(u.completion_tokens) && u.completion_tokens<=32);
   assert(r.choices.length===1 && r.choices[0].finish_reason==='stop');
   assert(!r.choices[0].message.tool_calls && ok(r.choices[0].message.content));
+  if(http===fetch) Object.assign(report,{model,provider:display,sum:5});
   const updated=(await call('key')).data;
   assert(price(updated.usage));
   const delta=updated.usage-key.usage;
-  if(http===fetch) console.log({model,provider:display,input:u.prompt_tokens,output:u.completion_tokens,cost:u.cost,delta});
+  if(http===fetch) report.delta=delta;
   assert(price(delta) && Math.abs(delta-u.cost)<1e-8);
 }
 
@@ -168,8 +200,9 @@ else{
     const secret=readFileSync(0,'utf8').trim();
     assert(secret && !/\s/.test(secret));
     await router(secret,model,slug,display);
+    console.log(JSON.stringify({...report,ok:true}));
   }catch{
-    console.error('STOP: precondition, failed request or unresolved usage. Do not retry.');
+    console.log(JSON.stringify({...report,ok:false}));
     process.exitCode=2;
   }
 }

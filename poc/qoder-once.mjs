@@ -7,6 +7,7 @@ import {accessToken,startDaemon,shutdownDaemon} from '@qoder-ai/qoder-agent-sdk'
 
 const [mode,gate,id]=process.argv.slice(2);
 const offline=mode==='offline';
+const both=gate==='--approved-once-both-included-pools';
 const bin='/opt/qodercli';
 const number=x=>Number.isFinite(x) && x>=0;
 const valid=x=>typeof x==='string' && /^[a-zA-Z0-9._/-]{1,100}$/.test(x);
@@ -19,7 +20,7 @@ async function usage(d){
   return {plan:bucket(u?.userQuota),addon:bucket(u?.addOnQuota),exceeded:u?.isQuotaExceeded??null};
 }
 function once(secret,model){
-  const args=['--model',model,'--permission-mode','dont_ask','--tools','',
+  const args=['--model',model,...(model==='qfmodel'?['--thinking','disabled']:[]),'--permission-mode','dont_ask','--tools','',
     '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--setting-sources','',
     '--no-session-persistence','--max-model-request-retries','0','--max-output-tokens','32',
     '--max-turns','1','--output-format','json','-p','Return exactly {"sum":5} for 2+3. Use no tools.'];
@@ -62,7 +63,7 @@ async function main(){
     console.log(await once(null,'offline-fixture'));
     return;
   }
-  assert(gate==='--approved-once-residual-risk' && !process.stdin.isTTY);
+  assert((gate==='--approved-once-residual-risk' || (both && mode==='once' && id==='qfmodel')) && !process.stdin.isTTY);
   assert(mode==='catalog'?process.argv.length===4:
     mode==='once' && process.argv.length===5 && valid(id) && !/auto/i.test(id));
   const secret=readFileSync(0,'utf8').trim();
@@ -78,8 +79,15 @@ async function main(){
     console.log({start,before,eligible:eligible.map(m=>m.value),other:models.length-eligible.length});
     if(mode==='catalog')return;
     assert.deepEqual(start,before);
-    assert(eligible.some(m=>m.value===id));
-    assert(before.exceeded===false && before.addon.remaining===0 && before.plan.remaining>=6);
+    const selected=eligible.find(m=>m.value===id);
+    assert(selected);
+    if(id==='qfmodel'){
+      assert(selected.supportsDisabled===true && selected.displayName==='Qwen3.8-Flash');
+      assert(selected.promotion?.active===true && selected.priceFactor===0.04);
+    }
+    assert(before.exceeded===false && before.plan.remaining>=6);
+    if(both) assert(number(before.addon.remaining) && /^credits?$/i.test(before.addon.unit));
+    else assert(before.addon.remaining===0);
     assert(/^credits?$/i.test(before.plan.unit));
     let r;
     try{r=await once(secret,id)}
@@ -87,12 +95,17 @@ async function main(){
       const after=await usage(d);
       console.log({after,sessionCredits:number(r?.total_credits)?r.total_credits:null});
       assert(number(after.plan.remaining) && after.plan.unit===before.plan.unit);
-      assert.deepEqual(before.addon,after.addon);
-      assert(Math.abs(before.plan.remaining-after.plan.remaining-r?.total_credits)<1e-6);
+      assert(number(after.addon.remaining) && after.addon.unit===before.addon.unit);
+      const planDelta=before.plan.remaining-after.plan.remaining;
+      const addonDelta=before.addon.remaining-after.addon.remaining;
+      assert(planDelta>=0 && addonDelta>=0);
+      if(!both) assert.deepEqual(before.addon,after.addon);
+      assert(Math.abs(planDelta+addonDelta-r?.total_credits)<1e-6);
+      console.log({planDelta,addonDelta});
     }
     verify(r,id);
     assert.equal((await d.listSessions()).length,0);
-    console.log('Result and plan delta match. Independent tool and request checks still required.');
+    console.log('Result and pool deltas match. Independent tool and request checks still required.');
   }finally{await shutdownDaemon()}
 }
 const deadline=setTimeout(()=>process.exit(3),45000);

@@ -1,6 +1,6 @@
 # Phase 0B · Vier getrennte Prüfungen
 
-**0B.2 offline durchgeführt, 0B.3 vorbereitet.** [Aktuelle Ergebnisse, Einzelbefehle und Sperren](PHASE_0B2_RESULTS.md). Keine Ausnahme vom Budget ohne ausdrückliche Risikoannahme für den beaufsichtigten Einzelfall. Keine Produktionsausnahme. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
+**Test A und ein Inferenzversuch C durchgeführt.** [Messwerte und offene Sperren](LIVE_RESULTS.md). Test B und weitere Inferenzaufrufe sind nicht freigegeben. Keine Ausnahme vom Budget ohne ausdrückliche Risikoannahme für den beaufsichtigten Einzelfall. Keine Produktionsausnahme. Testzugänge, Live-Kosten und NAS-Arbeiten separat freigeben. Ein blockierter Pfad hält den anderen nicht auf. [Quellen](../QUELLEN.md) · [Entscheidungen](../reviews/PHASE_0A_REVIEW_RESOLUTION.md).
 
 ## Budgetvorschlag für die gesamte Phase
 
@@ -10,7 +10,7 @@
 | 0B.2 Qoder | 20 vorhandene Lite-Credits, 0 USD Zusatzkosten | Bis 2 für Start und Discovery, bis 18 für höchstens drei serielle Inferenzaufträge mit je höchstens 6 Credits |
 | 0B.3 OpenRouter | 0,25 USD | Kostenlose Metadaten, höchstens drei serielle Inferenzaufträge zu je maximal 0,08 USD, 0,01 USD bleibt ungenutzt |
 
-Das sind vorgeschlagene Freigabegrenzen, keine Preisprognosen oder Zusagen des Anbieters. **Derzeit freigegeben sind null.** Keine Umbuchung, Nachkäufe, Overage, automatische Aufladung oder stillen Wiederholungen. Vorab technisch belegte Begrenzung je Schritt und für die Gesamtexposition einschließlich Nebenaufrufen, verzögerter Abrechnung und Reset verlangen. Fehlt diese, nur offline prüfen und die Lücke dokumentieren. Lokaler Zähler, vergangene Messwerte und ein nachträglicher Abbruch allein genügen nicht. Keine Abhängigkeit von schon bezahltem größeren Restpool als vermeintlichem Testlimit.
+Das sind vorgeschlagene Freigabegrenzen, keine Preisprognosen oder Zusagen des Anbieters. **Keine weiteren Aufrufe freigegeben.** Keine Umbuchung, Nachkäufe, Overage, automatische Aufladung oder stillen Wiederholungen. Vorab technisch belegte Begrenzung je Schritt und für die Gesamtexposition einschließlich Nebenaufrufen, verzögerter Abrechnung und Reset verlangen. Fehlt diese, nur offline prüfen und die Lücke dokumentieren. Lokaler Zähler, vergangene Messwerte und ein nachträglicher Abbruch allein genügen nicht. Keine Abhängigkeit von schon bezahltem größeren Restpool als vermeintlichem Testlimit.
 
 Jeder Versuch reserviert vor Versand, genau ein Auftrag gleichzeitig. Vor dem nächsten Versuch Verbrauch abgleichen. Bei unbekannter Buchung, Modellwechsel, Zusatzanfrage, unerwartetem Zugriff oder Fristablauf sofort stoppen, offene Reservierung halten und Betreiber informieren. Fehler, Parallelität und Grenzüberschreitung mit Attrappen testen. Keine realen Quoten leeren.
 
