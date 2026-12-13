@@ -42,6 +42,18 @@ Messschritt 3 lief auf linux/amd64 des Entwicklungsrechners mit `--cpus 1`, nich
 
 **Ressourcengrenzen.** Messschritt 3 verwendete `--tmpfs /tmp:rw,noexec,nosuid,size=128m`, `--memory 1024m`, `--pids-limit 128`. Die Compose-Definition setzt für den Core 16 MiB `/tmp`, 512 MiB Speicher und 64 Prozesse, für den Adapter 256 MiB `/tmp` ohne Ausführbarkeit, 768 MiB Speicher, 128 Prozesse und je 1 CPU. Ob 256 MiB für ein Auftragsverzeichnis mit Arbeits-, Home-, Konfigurations- und Diagnoseverzeichnis genügen und ob 768 MiB die Laufzeit tragen, ist nicht gemessen; 768 MiB sind eine Annahme. Die Werte werden hier nicht geändert; die Prüfung gehört zur Freigabe des Qoder-Profils.
 
+## Stand v0.0.3
+
+Die lokale Inferenzroute ist implementiert und qualifiziert; Messwerte und Grenzen stehen im [Implementierungsbericht](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md). Kein NAS-Zugriff, keine Netzwerk-, Firewall- oder Routeränderung, kein Push.
+
+**Ein Endpunkt je Instanz.** `WORKER_PROVIDER=local` bindet genau einen OpenAI-kompatiblen Endpunkt und genau eine Modellidentität. Betreiben zwei Engines denselben URL und Port abwechselnd, bleibt das eine Instanz; zwei gleichzeitige Engines brauchen zwei Instanzen mit eigenen Ports, eigenen Profilen und eigenen Tokens. Eine automatische Modellumschaltung gibt es nicht.
+
+**Qualifikation nativ unter Windows.** Für die einzelne synthetische Delegation läuft der Core als native Binärdatei, weil die Engines auf dem Entwicklungsrechner liegen. Die geprüfte Folge ist: Binärdatei bauen, Token anlegen, mit `WORKER_PROVIDER=local` starten, Health-Prüfung, ein Auftrag über `worker_execute`, Ledger prüfen. Der Behälterpfad bleibt die Auslieferung; die native Ausführung ist ein Qualifikationsschritt, kein Betriebsmodell.
+
+**Reichweite im Container.** `127.0.0.1:8080` ist die Engine auf dem eigenen Rechner, nicht die Engine des Wirts. Ein Container erreicht den lokalen Rechenbetrieb nur über eine ausdrücklich freigegebene Adresse des Wirts oder des LAN, und diese Adresse gehört als CIDR in `WORKER_LOCAL_ALLOWED_NETS`. Die Entscheidung über die konkrete Abbildung fällt mit dem ersten NAS-Deployment; bis dahin bleibt die Container-Reichweite ungeprüft.
+
+**Vorbereitung auf die DS423+.** Für v0.0.4 gilt: Worker MCP als eigenständiger Container, lokale Inferenzserver über abgesicherte LAN-Verbindungen, Qoder bleibt deaktiviert. Sämtliche bestehenden CK-MCP-Regeln bleiben verbindlich — HTTPS über den bestehenden Port 443, Reverse Proxy, Authentifizierung auch im LAN, Backup, Rollback und konfliktfreie MCP-URL. Eine Engine auf dem Windows-PC ist im NAS-Betrieb nur über das LAN erreichbar; ob sie dort überhaupt laufen soll, entscheidet der Betreiber vor der Umsetzung.
+
 ## Abgleich mit CK MCP
 
 [Referenzdateien und Stand](docs/QUELLEN.md). Das Referenzverzeichnis auf der NAS bleibt unberührt. Die zwölf Update-Schritte unten übernehmen die Betreiberanforderung. Das CK-README selbst zeigt einen kombinierten Build und Start.

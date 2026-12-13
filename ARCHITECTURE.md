@@ -66,7 +66,7 @@ Die Vorgaben oben sind in v0.0.1 wie folgt umgesetzt. Abweichungen und ihre Begr
 | Vorgabe | Umsetzung |
 | --- | --- |
 | Transport prüft Identität, Scope, Schema, Frist und Abbruch | `internal/httpx`, `internal/policy`, `internal/mcpx` |
-| Adapter mit Estimate und Infer, keine internen Retries | `internal/provider`, `internal/provider/mock`, `internal/provider/openrouter` |
+| Adapter mit Estimate und Infer, keine internen Retries | `internal/provider`, `internal/provider/mock`, `internal/provider/openrouter`, `internal/provider/local` |
 | Persistenz mit Reservierung, Deduplizierung und Wiederherstellung | `internal/ledger` |
 | Buchungsregel mit Obergrenze vor Versand | `internal/execute` und `internal/ledger`, ganzzahlige Nano-USD, Aufrunden |
 | Zustände reserviert, versendet, gebucht, freigegeben, ungeklärt | `internal/ledger` |
@@ -74,6 +74,7 @@ Die Vorgaben oben sind in v0.0.1 wie folgt umgesetzt. Abweichungen und ihre Begr
 | Kostenvertrag mit Erwartungswert und belegbarer Obergrenze | `internal/provider` und `internal/execute`; ohne verifizierte Obergrenze `BUDGET_UNVERIFIED` ohne Versand |
 | Dauerhaftigkeit mit WAL, synchronous=FULL und BEGIN IMMEDIATE | `internal/ledger` |
 | Kompakte Antwort ohne Rohantworten, unbekannte Usage bleibt unbekannt | `internal/execute` |
+| Route ohne Providermessung | `internal/provider/local` meldet `QuotaState.NoMetering`, schätzt null und bucht eine deklarierte Null mit Quelle `local`; der Endpunkt ist auf den konfigurierten Ursprung gepinnt, ein zweiter Endpunkt braucht eine eigene Instanz |
 
 Nicht umgesetzt und für spätere Stufen vorgesehen: `worker_list` und `worker_status`, Katalog-Snapshots, Qualifikationsbindung, Fallback ab v0.0.3, parallele Aufträge, Streaming von Provider-Ereignissen, OAuth, automatische Bereinigung alter Ledger-Einträge.
 

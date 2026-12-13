@@ -1,4 +1,18 @@
-# Übergabe · v0.0.1 und v0.0.2 nach der Adapterqualifikation
+# Übergabe · v0.0.3 nach der lokalen Modellintegration
+
+**13.12.2026 · STOP nach Qualifikation von v0.0.3.** Stand: `86f85b7` (unabhängige Nachprüfung zu v0.0.2, unverändert gesichert) und dieser Commit (lokale Modellintegration, Berichte und Dokumentation). Umfang, Messstände und Grenzen im [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md).
+
+| Merkmal | Wert |
+| --- | --- |
+| Umfang | Neuer Provider `local` mit `/v1/models` und `/v1/chat/completions`, ein statischer Endpunkt je Instanz, Konfiguration über `WORKER_LOCAL_*`, Verdrahtung in `cmd/worker-mcp`. Qoder-Route unverändert deaktiviert, OpenRouter unverändert |
+| Abrechnung | Keine Providermessung (`QuotaState.NoMetering`), deklarierte Null mit Quelle `local`, keine Reservierungszeile, Monatsbindung unberührt, Unsicherheit mit jedem Auftrag |
+| Sicherheit | Endpunktursprung gepinnt, keine Weiterleitung, kein Proxy, Adressprüfung vor dem Verbindungsaufbau, Metadaten-Range in jeder Konfiguration gesperrt, Weigerung gilt als nachweislich unversendet |
+| Offline | gofmt und vet ohne Befund; Windows: 19 Pakete, 648 bestandene Prüfungen, 5 übersprungen (nur Unix); Linux-Container: 655 bestanden, 0 übersprungen; Race-Stufe ohne Warnung |
+| Live | Eine synthetische Delegation über `worker_execute` an Basalt, nativ unter Windows: `bereit`, 1508 ms, 96 Eingabe- und 41 Ausgabetoken, `cost_usd=0`, Ledger `requests=1`, `attempts_booked=1`, `integrity=ok` |
+| Gefunden | Reasoning-Engine antwortet mit `content: null` bei erschöpftem Ausgabebudget (jetzt als Abschneiden gemeldet); Absicherungsweigerung meldete `Sent: true` und ließ die Reservierung ungeklärt (jetzt `Sent: false`); ein zusätzlicher Diagnose-`POST` mit zwei Token war dafür nötig |
+| Offen | Maya-Qualifikation einschließlich `reasoning_effort`, Container-Reichweite auf den Wirt, zweite gleichzeitige Engine, Empfehlung für Ausgabetoken bei Reasoning-Modellen, unabhängige Nachprüfung |
+
+Seit diesem Stand: kein abrechenbarer Aufruf, kein Lesen von Zugangsdaten, kein produktives Deployment, kein Git-Push, keine NAS-, Firewall- oder Routeränderung, keine GPU-Verwaltung, keine automatische Modellumschaltung. Die Qoder-Route bleibt deaktiviert; die dort offenen Punkte unverändert. Die nachstehende Übergabe zu v0.0.1 und v0.0.2 bleibt als Stand dieser Stufen gültig.
 
 **13.12.2026 · STOP nach abgeschlossener Offline-Qualifikation der Container-Isolation.** Stand: `ee1a40b` (unabhängiger DeepSeek-Review, unverändert), `71ed02e` (Review-Remediation), `5851c37` (Adapter über internen UDS-Kontrollkanal), `d42dbfc` (Adaptercontainer, Compose-Isolation, Qualifikationsskript), `e40780d` (Abbruchprüfung gehärtet, Qualifikation zu Ende geführt), `aef78cf` (Datenrennen im Adapter und unbeständige Abschaltprüfung) und dieser Commit (Berichte und Übergabe). Die Offline-Qualifikation ist abgeschlossen: 193 von 193 Prüfungen bestanden. Seit Messschritt 3 kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine NAS- oder Netzwerkänderung, keine Implementierung von v0.0.3. Die Qoder-Route bleibt deaktiviert. Berichte: [Remediation](docs/reviews/V0_0_2_REMEDIATION_REPORT.md) und [Isolation](docs/reviews/V0_0_2_ISOLATION_REPORT.md). Die offenen Punkte stehen im Abschnitt „Offen“.
 

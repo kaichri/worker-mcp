@@ -1,6 +1,6 @@
 # Worker MCP
 
-**v0.0.1 implementiert und lokal qualifiziert.** [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) · [Übergabe](HANDOFF.md) · [Auftrag für den unabhängigen Review](docs/reviews/V0_0_1_DEEPSEEK_HANDOFF.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Plan für v0.0.1](docs/V0_0_1.md) · [Modellkatalog, Kontingente und Kostenabgleich](docs/poc/LIVE_RESULTS.md).
+**v0.0.3 implementiert und qualifiziert: lokale Modelle über einen statischen Endpunkt.** [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) · [Übergabe](HANDOFF.md) · [Nachprüfung v0.0.2](docs/reviews/V0_0_2_LOCAL_FOLLOWUP_REVIEW.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
 
 Astra soll geeignete Aufgaben früh delegieren und bei gleicher Qualität weniger Premium-Kontingent verbrauchen. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
 
@@ -14,11 +14,14 @@ Ein Go-Prozess stellt genau ein MCP-Tool bereit: `worker_execute`. Der Endpunkt 
 
 Kein abrechenbarer Aufruf, kein Deployment, kein Push. Der OpenRouter-Adapter ist nur gegen lokale Testserver geprüft.
 
+**Route in v0.0.3** — Gebaut sind `mock`, `local`, `openrouter` und `qoder`. `local` spricht genau einen statischen OpenAI-kompatiblen Endpunkt an, prüft die Modellidentität aus der Antwort, rechnet weder in USD noch in Credits ab und fällt nicht auf eine Cloud-Route zurück. Qoder bleibt deaktiviert, OpenRouter unverändert.
+
 | Prüfung | Befehl |
 | --- | --- |
 | Format, Analyse, Tests | `gofmt -l .`, `go vet ./...`, `go test ./...` |
 | Race | `docker build --target race .` |
 | Container | `docker compose up -d --build` |
+| Lokale Route nativ | `WORKER_PROVIDER=local worker-mcp serve`, danach `python scripts/mcp_smoke.py --url http://127.0.0.1:18083/mcp --token "$TOKEN" --data-class synthetic --max-output-tokens 512` |
 | Protokoll | `python scripts/mcp_smoke.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
 | Codex-Protokoll | `python scripts/codex_mcp_check.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
 
