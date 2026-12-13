@@ -1,0 +1,65 @@
+{
+  "general": {
+    "enableAutoUpdate": false,
+    "enableNotifications": false,
+    "defaultPermissionMode": "dont_ask",
+    "maxAttempts": 1,
+    "retryFetchErrors": false,
+    "fileCheckpointing": {
+      "enabled": false
+    },
+    "plan": {
+      "enabled": false
+    },
+    "sessionRetention": {
+      "enabled": false
+    }
+  },
+  "output": {
+    "format": "json"
+  },
+  "mcpServers": {},
+  "hooks": {},
+  "enabledPlugins": {},
+  "autoMemoryEnabled": false,
+  "context": {
+    "fileName": [],
+    "loadMemoryFromIncludeDirectories": false
+  },
+  "mcp": {
+    "allowed": [],
+    "excluded": [],
+    "enableAllProjectMcpServers": false,
+    "enabledProjectMcpServers": [],
+    "lazyLoad": false
+  },
+  "security": {
+    "folderTrust": {
+      "enabled": true
+    },
+    "disableYoloMode": true,
+    "blockGitExtensions": true,
+    "allowedExtensions": [],
+    "environmentVariableRedaction": {
+      "enabled": true
+    }
+  },
+  "permissions": {
+    "allow": [],
+    "ask": [],
+    "deny": [
+      "*"
+    ],
+    "additionalDirectories": [],
+    "trustDirectories": []
+  },
+  "privacy": {
+    "usageStatisticsEnabled": false
+  },
+  "aiCodeStatistics": {
+    "enabled": false
+  },
+  "advanced": {
+    "autoConfigureMemory": false
+  }
+}

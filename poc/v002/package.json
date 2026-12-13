@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@qoder-ai/qoder-agent-sdk": "1.0.62",
+    "zod": "4.1.12"
+  }
+}

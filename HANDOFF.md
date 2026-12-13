@@ -1,6 +1,6 @@
-# Übergabe · v0.0.1 nach erster echter Delegation
+# Übergabe · v0.0.1 und v0.0.2 nach Messschritt 2
 
-**13.12.2026 · STOP nach Abschluss der ersten echten Delegation.** Genau ein abrechenbarer Aufruf ist erfolgt und ausgewertet. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung von v0.0.2, kein Qoder-Adapter. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
+**13.12.2026 · STOP nach Messschritt 2 von v0.0.2.** Genau ein abrechenbarer Aufruf ist erfolgt und ausgewertet. Messschritt 1 und Messschritt 2 von v0.0.2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung eines Qoder-Adapters, keine Änderung am v0.0.1-Core. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
 
 ## Stand
 
@@ -28,6 +28,20 @@ Der Aufruf belegt die erste der drei Nachweise: erfolgreiche MCP-Inferenzdelegat
 
 **Einschränkung Kostenabgleich.** Der Zähler des Testschlüssels und der Kontozähler zeigten nach dem Aufruf keine Veränderung, obwohl der Anbieter 0,00007721 USD gemeldet hat und das Ledger den Betrag gebucht hat. Der externe Abgleich ist damit über den Zähler nicht eindeutig; es wurde kein weiterer abrechenbarer Aufruf zur Klärung durchgeführt. Die Buchung bleibt als `booked` gebunden.
 
+## Messschritt 2 von v0.0.2 in Kürze
+
+Vollständig in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md). Messschritt 1 ist unverändert in Commit `d41bab2` gesichert.
+
+| Merkmal | Wert |
+| --- | --- |
+| Gepinnt | SDK 1.0.62, CLI 1.1.111, Basis-Image per Digest, Lockdatei und Tarball per sha256 |
+| Testumgebung | `worker-poc:qoder-1062-v002`; zwei Builds mit identischem `/opt`-Baum (sha256 `4417a40f…`, 3579 Dateien) |
+| Läufe | ausschließlich offline, `--network none`, Platzhalter-Token, kein Login, kein abrechenbarer Aufruf |
+| Sicherheit | 13 Umgebungsnamen per `env -i`, keine verbotenen Namen, keine Sitzungsreste, Köder-MCP-Server nicht gestartet, Root-Dateisystem schreibgeschützt |
+| Overhead | gehärtetes Flag-Set ohne messbaren Aufpreis (279 ms gegenüber 275 ms); rund 340 ms pro Lauf entfallen auf die SHA-256-Pinprüfung |
+| SDK-Pfad | daemonbasiert, lehnt `dontAsk` ab, `close()` beendet den Daemon nicht; für Isolation pro Auftrag nicht geeignet |
+| Empfehlung | CONDITIONAL GO für Messschritt 3, beschränkt auf den CLI-Pfad; NO-GO für SDK-Daemon-Pfad, NAS- und Netzwerkänderungen |
+
 ## Offen
 
 1. **Testschlüssel.** Der Schlüssel ist im OpenRouter-Dashboard zu widerrufen; die lokale Schlüsseldatei unter `D:\tmp\live\secrets` ist danach zu entfernen. Der Schlüssel läuft am 2026-12-14T00:10:00Z ohnehin ab und ist auf 0,10 USD begrenzt.
@@ -37,6 +51,9 @@ Der Aufruf belegt die erste der drei Nachweise: erfolgreiche MCP-Inferenzdelegat
 5. **Sicherheitszielbetrieb.** OAuth-Zielbetrieb, Qoder-Profil mit Negativbeleg und die Retention für andere Datenklassen sind offen.
 6. **Go-Patchstand.** 1.27.5 ist eingespielt und im Image gepinnt. Vor dem NAS-Einsatz ist `govulncheck` erneut auszuführen.
 7. **Migrations-Test.** Offen, es existiert nur Schema 1.
+8. **Qoder-Zugang.** In Messschritt 2 wurde nichts angemeldet. Für Messschritt 3 ist der Zugang manuell durch den Betreiber bereitzustellen; er bleibt außerhalb von Git, Protokollen und Berichten.
+9. **Herstellerklärung.** Sieben konkrete Fragen zu automatisiertem PAT-Betrieb, Zusatz-Credits, Ausgabeverarbeitung, Headless-Authentifizierung, Daemon-Lebenszyklus, Zielhardware und Kontingentgrenzen stehen in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8. Ohne Antwort ist die Zulässigkeit nicht eindeutig festgestellt.
+10. **Zielhardware.** Für 1.1.111 existiert kein Artefakt ohne AVX2; die DS423+ mit Intel J4125 ist ungeprüft. Gemessen wurde ausschließlich auf linux/amd64 mit AVX2.
 
 ## Nächste Schritte nach Freigabe
 
@@ -45,7 +62,7 @@ Der Aufruf belegt die erste der drei Nachweise: erfolgreiche MCP-Inferenzdelegat
 3. TLS- und Proxy-Pfad, zweites LAN-Gerät und gesperrtes Netz prüfen.
 4. Vor einem NAS-Einsatz die Schritte aus [Deployment](DEPLOYMENT.md) abarbeiten, einschließlich Restore-Probe nach [Runbook](docs/runbooks/RESTORE.md) und 24-Stunden-Beobachtung.
 5. Vor der Netzkonfiguration die CK-MCP-Konfiguration analysieren und die [Netzabnahme](DEPLOYMENT.md) vollständig bestehen.
-6. Für v0.0.2 die Messschritte 1 bis 3 aus [v0.0.2](docs/V0_0_2.md) einzeln freigeben, ohne Implementierung.
+6. Für v0.0.2 sind die Messschritte 1 und 2 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen. Messschritt 3 (ein authentifizierter, eng begrenzter CLI-Lauf) und Messschritt 4 (Negativbeleg) sind einzeln freizugeben, ohne Implementierung.
 
 ## Betreiberentscheidungen
 
@@ -54,5 +71,7 @@ Der Aufruf belegt die erste der drei Nachweise: erfolgreiche MCP-Inferenzdelegat
 - Externe MCP-URL (Hostname und Pfad), OAuth-Aussteller und Audience-Konzept sowie Reverse-Proxy-Regel für Worker MCP, konfliktfrei zum bestehenden CK MCP
 - Umgang mit Retention und Löschpfad für andere Datenklassen
 - Start der Qoder-Anbindung nach [v0.0.2](docs/V0_0_2.md), je Messschritt einzeln
+- Freigabe von Messschritt 3 und Art der Bereitstellung des Qoder-Zugangs
+- Zeitpunkt und Inhalt der Herstelleranfrage aus [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8
 
 Keine Entscheidung wird durch diesen Stand vorweggenommen. Testzugänge sind nach Gebrauch beim Betreiber zu widerrufen. Kein Zugriff auf produktives CK MCP. Die Regeln aus [Sicherheit](SECURITY.md) und [Arbeitsregeln](AGENTS.md) gelten unverändert.
