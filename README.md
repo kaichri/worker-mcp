@@ -43,3 +43,10 @@ Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` u
 | Was wird übergeben? | [Übergabe](HANDOFF.md) und [Quellen](docs/QUELLEN.md) |
 
 Dieses lokale Repository enthält die Implementierung bis v0.0.3, die gesicherte Planung und isolierte Testprogramme für Phase 0B. Kein Remote eingerichtet, kein Release, keine NAS-Installation und keine Netzwerkänderung; die Erstinstallation liegt zur Freigabe vor. Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne die Freigaben aus [Deployment](DEPLOYMENT.md) endet die Arbeit hier.
+### Ergebnisvertrag ab v0.0.5 Phase 1
+
+`status: ok` setzt `result_status: complete` und einen bestätigten Abschluss (`finish_reason: stop`) voraus. Bei `format: json` muss `result` außerdem genau einen syntaktisch gültigen JSON-Wert enthalten. Das Feld bleibt ein String.
+
+`result_status` ist bei einem unbrauchbaren Modellergebnis `truncated` (Limit erreicht), `invalid` (leerer Inhalt oder ungültiges JSON) oder `unconfirmed` (Abschlussgrund fehlt oder bestätigt keinen vollständigen Abschluss). Diese Ergebnisse haben `status: error` und enthalten keinen Teiltext. Ein Provider- oder Validierungsfehler kann ohne `result_status` vorliegen.
+
+`provider_dispatch` bezieht sich auf die Zustellung an den Provider. `not_sent` bedeutet, dass kein Inferenzauftrag zugestellt wurde. `possibly_sent` kennzeichnet unbestätigte Zustellung nach einem Versandversuch. `sent` kennzeichnet einen bestätigten Versand. Für Altaufträge oder laufende Duplikate kann der Status `unknown` sein. Berichteter Verbrauch bleibt von der Ergebnisqualität getrennt. Bei einem Duplikat beziehen sich Verbrauch und Versand auf den ursprünglichen Auftrag.

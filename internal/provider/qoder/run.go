@@ -219,6 +219,10 @@ loop:
 	}
 	if err := a.validate(out, rawText); err != nil {
 		err.Usage = out.usage()
+		err.ResponseReceived = true
+		if err.Scope != "secret" {
+			err.FinishReason = out.st.finishReason()
+		}
 		return out, err
 	}
 	return out, nil
@@ -250,10 +254,6 @@ func (a *Adapter) validate(out *runOutcome, rawText string) *provider.Error {
 	}
 	if err := a.checkIdentity(st); err != nil {
 		return err
-	}
-	if strings.TrimSpace(st.resultText()) == "" {
-		return &provider.Error{Code: provider.CodeInvalidResponse, Scope: "result",
-			Sent: true, Detail: "empty result"}
 	}
 	if len(st.resultText()) > a.cfg.MaxResultBytes {
 		return &provider.Error{Code: provider.CodeInvalidResponse, Scope: "result",

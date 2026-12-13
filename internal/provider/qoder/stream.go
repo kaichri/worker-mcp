@@ -264,8 +264,10 @@ func (s *stream) finishReason() string {
 	switch strings.ToLower(strings.TrimSpace(s.resultStopReason())) {
 	case "max_tokens", "length":
 		return "length"
-	default:
+	case "end_turn", "stop", "stop_sequence":
 		return "stop"
+	default:
+		return strings.TrimSpace(s.resultStopReason())
 	}
 }
 

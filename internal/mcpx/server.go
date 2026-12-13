@@ -59,8 +59,8 @@ func toolHandler(cfg Config) mcp.ToolHandler {
 		identity := httpx.IdentityFromContext(ctx)
 		if identity == nil || !identity.Has(auth.ScopeExecute) {
 			return textResult(execute.Response{
-				Status: "error",
-				Error:  &execute.ErrorOut{Code: "UNAUTHORIZED", Detail: "no execute scope"},
+				Status: "error", ProviderDispatch: "not_sent",
+				Error: &execute.ErrorOut{Code: "UNAUTHORIZED", Detail: "no execute scope"},
 			}), nil
 		}
 		if cfg.OrderLimiter != nil {
@@ -70,8 +70,9 @@ func toolHandler(cfg Config) mcp.ToolHandler {
 			}
 			if ok, retry := cfg.OrderLimiter.Allow(identity.Client, now()); !ok {
 				return textResult(execute.Response{
-					Status:       "error",
-					RetryAfterMS: retry.Milliseconds(),
+					Status:           "error",
+					ProviderDispatch: "not_sent",
+					RetryAfterMS:     retry.Milliseconds(),
 					Error: &execute.ErrorOut{Code: execute.CodeRateLimited, Scope: "client",
 						Detail: "order rate limit reached"},
 				}), nil

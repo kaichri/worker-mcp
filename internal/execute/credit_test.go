@@ -551,3 +551,16 @@ func TestCreditRouteRejectsAnExplicitUSDBudget(t *testing.T) {
 		t.Fatalf("a credit cap on the credit route was refused: %s", ok.JSON())
 	}
 }
+func TestInvalidJSONBooksCreditsOnlyOnce(t *testing.T) {
+	f := newCreditFixture(t, creditBehavior(), testCreditMonth)
+	raw := json.RawMessage(`{"request_id":"credit-json","task":"t","cloud_allowed":true,"format":"json"}`)
+	first, duplicate := f.run(t, raw), f.run(t, raw)
+	if first.ResultStatus != "invalid" || !first.IsError() || first.Usage == nil ||
+		first.Usage.Credits == nil || first.Usage.Credits.Amount != "0.12" {
+		t.Fatalf("unexpected result: %s", first.JSON())
+	}
+	if !duplicate.Duplicate || duplicate.ResultStatus != "invalid" ||
+		f.monthBookedCredits(t) != testCreditCost || f.monthBooked(t) != 0 || f.prov.Calls() != 1 {
+		t.Fatalf("invalid result was not settled exactly once: %s", duplicate.JSON())
+	}
+}

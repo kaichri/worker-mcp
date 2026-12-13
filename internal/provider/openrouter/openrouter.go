@@ -330,50 +330,43 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	}
 	switch {
 	case status == http.StatusUnauthorized:
-		return provider.Result{}, &provider.Error{Code: provider.CodeAuthFailed, Scope: "key", Detail: "key rejected"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeAuthFailed, Scope: "key", ResponseReceived: true, Detail: "key rejected"}
 	case status == http.StatusPaymentRequired:
-		return provider.Result{}, &provider.Error{Code: provider.CodeBudgetBlocked, Scope: "key", Detail: "key budget exhausted"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeBudgetBlocked, Scope: "key", ResponseReceived: true, Detail: "key budget exhausted"}
 	case status == http.StatusForbidden:
-		return provider.Result{}, &provider.Error{Code: provider.CodeDenied, Scope: "model", Detail: "request denied"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeDenied, Scope: "model", ResponseReceived: true, Detail: "request denied"}
 	case status == http.StatusTooManyRequests:
 		return provider.Result{}, &provider.Error{Code: provider.CodeRateLimited, Scope: "model",
-			RetryAfter: retryAfter(header), Detail: "rate limited"}
+			ResponseReceived: true, RetryAfter: retryAfter(header), Detail: "rate limited"}
 	case status >= 500:
 		return provider.Result{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "provider", Sent: true,
-			Detail: "server error after send"}
+			ResponseReceived: true, Detail: "server error after send"}
 	case status != http.StatusOK:
-		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider",
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", ResponseReceived: true,
 			Detail: fmt.Sprintf("unexpected status %d", status)}
 	}
 
 	var parsed chatResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", Sent: true,
-			Detail: "unreadable body"}
-	}
-	if len(parsed.Error) > 0 && string(parsed.Error) != "null" {
-		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", Sent: true,
-			Detail: "error object in body"}
-	}
-	if len(parsed.Choices) != 1 || parsed.Choices[0].Message.Content == nil {
-		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", Sent: true,
-			Detail: "missing choice content"}
-	}
-	if len(parsed.Choices[0].Message.ToolCalls) > 0 && string(parsed.Choices[0].Message.ToolCalls) != "null" {
-		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", Sent: true,
-			Detail: "tool call in response"}
-	}
-	if parsed.Model != a.cfg.Model {
-		return provider.Result{}, &provider.Error{Code: provider.CodeModelMismatch, Scope: "model", Sent: true,
-			Detail: "provider returned another model"}
+			ResponseReceived: true, Detail: "unreadable body"}
 	}
 
 	res := provider.Result{
-		Content:      *parsed.Choices[0].Message.Content,
-		ActualModel:  parsed.Model,
-		Subprovider:  parsed.Provider,
-		FinishReason: parsed.Choices[0].FinishReason,
-		Usage:        provider.Usage{CostSource: "unknown"},
+		ActualModel: parsed.Model,
+		Subprovider: parsed.Provider,
+		Usage:       provider.Usage{CostSource: "unknown"},
+	}
+	if len(parsed.Choices) == 1 {
+		choice := parsed.Choices[0]
+		res.FinishReason = choice.FinishReason
+		if choice.Message.Content != nil {
+			res.Content = *choice.Message.Content
+		}
+	}
+	failure := func(code, scope, detail string) (provider.Result, error) {
+		return provider.Result{}, &provider.Error{Code: code, Scope: scope, Sent: true,
+			ResponseReceived: true, FinishReason: res.FinishReason, Usage: &res.Usage, Detail: detail}
 	}
 	if parsed.Usage != nil {
 		if parsed.Usage.PromptTokens != nil {
@@ -385,12 +378,23 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		if parsed.Usage.Cost != nil && parsed.Usage.Cost.String() != "" {
 			cost, err := money.ParseUSD(parsed.Usage.Cost.String())
 			if err != nil {
-				return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider",
-					Sent: true, Detail: "unreadable cost"}
+				return failure(provider.CodeInvalidResponse, "provider", "unreadable cost")
 			}
 			res.Usage.CostNanoUSD = &cost
 			res.Usage.CostSource = "reported"
 		}
+	}
+	if len(parsed.Error) > 0 && string(parsed.Error) != "null" {
+		return failure(provider.CodeInvalidResponse, "provider", "error object in body")
+	}
+	if len(parsed.Choices) != 1 {
+		return failure(provider.CodeInvalidResponse, "provider", "expected exactly one choice")
+	}
+	if calls := parsed.Choices[0].Message.ToolCalls; len(calls) > 0 && string(calls) != "null" {
+		return failure(provider.CodeInvalidResponse, "provider", "tool call in response")
+	}
+	if parsed.Model != a.cfg.Model {
+		return failure(provider.CodeModelMismatch, "model", "provider returned another model")
 	}
 	return res, nil
 }

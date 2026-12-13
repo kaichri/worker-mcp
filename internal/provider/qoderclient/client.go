@@ -216,6 +216,7 @@ func (c *Client) Infer(ctx context.Context, req provider.Request) (provider.Resu
 			perr = &provider.Error{Code: provider.CodeInternal, Scope: "answer", Sent: true,
 				Detail: "failure without detail"}
 		}
+		perr.FinishReason = answer.FinishReason
 		return provider.Result{}, perr
 	}
 	if status != http.StatusOK {

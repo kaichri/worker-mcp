@@ -51,8 +51,8 @@ func (r *noMeteringRoute) Infer(context.Context, provider.Request) (provider.Res
 func freeAnswer() provider.Result {
 	zero := int64(0)
 	return provider.Result{Content: "42", ActualModel: "glm-5.3-flash",
-		Subprovider: "llama-cpp",
-		Usage:       provider.Usage{CostNanoUSD: &zero, CostSource: "local"}}
+		Subprovider: "llama-cpp", FinishReason: "stop",
+		Usage: provider.Usage{CostNanoUSD: &zero, CostSource: "local"}}
 }
 
 func zeroUsage() *provider.Usage {
@@ -266,6 +266,7 @@ func TestRefusedEndpointLeavesTheOrderRetryable(t *testing.T) {
 		t.Fatalf("engine calls = %d, want 1", got)
 	}
 	f.route.failure = nil
+	f.route.answer = freeAnswer()
 	if resp := f.run(t, order("loc-refused", "answer with 42")); resp.Status != "ok" {
 		t.Fatalf("a released order must stay retryable: %+v", resp.Error)
 	}
@@ -287,5 +288,57 @@ func TestLocalOrderReportsNoCredits(t *testing.T) {
 	f.query(t, `SELECT COUNT(*) FROM reservations WHERE unit != 'nano_usd'`, &count)
 	if count != 0 {
 		t.Errorf("%d credit rows for a local order", count)
+	}
+}
+
+func TestResultQualityAndLedgerReplay(t *testing.T) {
+	for _, tc := range []struct{ name, format, finish, content, status, code string }{
+		{"complete JSON", "json", "stop", "{\"a\":1}", "complete", ""},
+		{"truncated JSON prefix", "json", "length", "{\"a\":", "truncated", execute.CodeOutputTruncated},
+		{"truncated valid JSON", "json", "length", "{}", "truncated", execute.CodeOutputTruncated},
+		{"truncated empty text", "text", "length", "", "truncated", execute.CodeOutputTruncated},
+		{"truncated text", "text", "length", "partial", "truncated", execute.CodeOutputTruncated},
+		{"invalid JSON", "json", "stop", "{} {}", "invalid", execute.CodeOutputInvalid},
+		{"empty answer", "text", "stop", "", "invalid", execute.CodeOutputInvalid},
+		{"missing reason", "json", "", "{}", "unconfirmed", execute.CodeOutputUnconfirmed},
+		{"unknown reason", "text", "error", "partial", "unconfirmed", execute.CodeOutputUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := freeAnswer()
+			answer.Content, answer.FinishReason = tc.content, tc.finish
+			in, out := int64(21), int64(34)
+			answer.Usage.InputTokens, answer.Usage.OutputTokens = &in, &out
+			f := newLocalFixture(t, &noMeteringRoute{answer: answer})
+			raw := json.RawMessage(`{"request_id":"quality","task":"t","format":"` + tc.format + `"}`)
+			first := f.run(t, raw)
+			duplicate := f.run(t, raw)
+			for _, resp := range []execute.Response{first, duplicate} {
+				if resp.ResultStatus != tc.status || resp.FinishReason != tc.finish || resp.ProviderDispatch != "sent" {
+					t.Fatalf("unexpected result: %s", resp.JSON())
+				}
+				if tc.code == "" {
+					if resp.Status != "ok" || resp.Result != tc.content {
+						t.Fatalf("complete answer lost: %s", resp.JSON())
+					}
+				} else if !resp.IsError() || resp.Error == nil || resp.Error.Code != tc.code || resp.Result != "" {
+					t.Fatalf("unsafe result: %s", resp.JSON())
+				}
+			}
+			if first.Duplicate || !duplicate.Duplicate || f.route.calls.Load() != 1 {
+				t.Fatal("duplicate did not replay the single provider attempt")
+			}
+			wantRequest := ledger.RequestCompleted
+			if tc.code != "" {
+				wantRequest = ledger.RequestFailed
+			}
+			if attempt, request := f.states(t); attempt != ledger.StateBooked || request != wantRequest {
+				t.Fatalf("attempt=%s request=%s", attempt, request)
+			}
+			var bookedIn, bookedOut int64
+			f.query(t, `SELECT input_tokens, output_tokens FROM attempts`, &bookedIn, &bookedOut)
+			if bookedIn != in || bookedOut != out {
+				t.Fatalf("booked tokens: %d / %d", bookedIn, bookedOut)
+			}
+		})
 	}
 }

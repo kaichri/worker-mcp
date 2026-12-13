@@ -350,6 +350,7 @@ func (s *Server) infer(w http.ResponseWriter, r *http.Request) {
 		// The order ran, so its consumption stays reportable even though the
 		// answer itself does not fit the contract.
 		perr := &provider.Error{Code: provider.CodeInvalidResponse, Scope: "response", Sent: true,
+			ResponseReceived: true, FinishReason: result.FinishReason,
 			Detail: "answer exceeds the response limit", Usage: &result.Usage}
 		s.logOrder(order.RequestID, perr.Code, perr.Scope, time.Since(started))
 		s.refuse(w, http.StatusOK, order.RequestID, perr)
@@ -412,6 +413,7 @@ func (s *Server) refuse(w http.ResponseWriter, status int, requestID string, per
 		ProtocolVersion: qoderapi.ProtocolVersion,
 		RequestID:       requestID,
 		Status:          qoderapi.StatusError,
+		FinishReason:    perr.FinishReason,
 		Error:           qoderapi.FailureFrom(perr),
 	})
 }

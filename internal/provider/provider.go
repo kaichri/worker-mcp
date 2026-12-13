@@ -34,12 +34,16 @@ const (
 // Usage carries consumption that the provider reported despite the failure, so
 // that a substituted model or a blocked action is still booked.
 type Error struct {
-	Code       string
-	Scope      string
-	Sent       bool
-	RetryAfter time.Duration
-	Detail     string
-	Usage      *Usage
+	Code  string
+	Scope string
+	Sent  bool
+	// ResponseReceived separates transport evidence from Sent, which also
+	// controls whether an uncharged provider refusal releases the reservation.
+	ResponseReceived bool
+	FinishReason     string
+	RetryAfter       time.Duration
+	Detail           string
+	Usage            *Usage
 }
 
 func (e *Error) Error() string {
@@ -81,7 +85,7 @@ type Usage struct {
 	Credits      *CreditUsage
 }
 
-// Result is the normalized successful answer.
+// Result is the normalized provider answer, whose content may be incomplete or unusable.
 type Result struct {
 	Content      string
 	ActualModel  string

@@ -223,6 +223,14 @@ func TestSuccessResultAndObservation(t *testing.T) {
 	assertNoJobs(t, a.cfg.JobRoot)
 }
 
+func TestEmptyQoderResultRetainsCompletionMetadata(t *testing.T) {
+	a := newTestAdapter(t, nil)
+	res, err := a.Infer(context.Background(), request("empty_result", ""))
+	if err != nil || res.FinishReason != "stop" || res.Content != "" {
+		t.Fatalf("empty answer must reach the common result classifier: %+v, %v", res, err)
+	}
+}
+
 func TestInferRejectsUnqualifiedRuns(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -257,7 +265,6 @@ func TestInferRejectsUnqualifiedRuns(t *testing.T) {
 		{"unknown content block", "content_block", provider.CodeUnexpectedAction, "content", true, nil},
 		{"assistant without body", "assistant_without_body", provider.CodeUnexpectedAction, "assistant", true, nil},
 		{"token in output", "secret", provider.CodeUnexpectedAction, "secret", true, nil},
-		{"empty result", "empty_result", provider.CodeInvalidResponse, "result", true, nil},
 		{"oversized result", "oversized_result", provider.CodeInvalidResponse, "result", true,
 			func(c *Config) { c.MaxResultBytes = 256 }},
 		{"error result", "result_error", provider.CodeInvalidResponse, "result", true, nil},

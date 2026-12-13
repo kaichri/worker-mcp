@@ -101,12 +101,13 @@ type Usage struct {
 
 // Failure is a normalized error without provider raw text.
 type Failure struct {
-	Code         string `json:"code"`
-	Scope        string `json:"scope,omitempty"`
-	Sent         bool   `json:"sent"`
-	RetryAfterMS int64  `json:"retry_after_ms,omitempty"`
-	Detail       string `json:"detail,omitempty"`
-	Usage        *Usage `json:"usage,omitempty"`
+	Code             string `json:"code"`
+	Scope            string `json:"scope,omitempty"`
+	Sent             bool   `json:"sent"`
+	ResponseReceived bool   `json:"response_received,omitempty"`
+	RetryAfterMS     int64  `json:"retry_after_ms,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	Usage            *Usage `json:"usage,omitempty"`
 }
 
 // Answer is the normalized response to one order.
@@ -240,12 +241,13 @@ func FailureFrom(err *provider.Error) *Failure {
 		return nil
 	}
 	return &Failure{
-		Code:         err.Code,
-		Scope:        err.Scope,
-		Sent:         err.Sent,
-		RetryAfterMS: err.RetryAfter.Milliseconds(),
-		Detail:       err.Detail,
-		Usage:        UsageFrom(err.Usage),
+		Code:             err.Code,
+		Scope:            err.Scope,
+		Sent:             err.Sent,
+		ResponseReceived: err.ResponseReceived,
+		RetryAfterMS:     err.RetryAfter.Milliseconds(),
+		Detail:           err.Detail,
+		Usage:            UsageFrom(err.Usage),
 	}
 }
 
@@ -255,11 +257,12 @@ func FailureTo(f *Failure) *provider.Error {
 		return nil
 	}
 	return &provider.Error{
-		Code:       f.Code,
-		Scope:      f.Scope,
-		Sent:       f.Sent,
-		RetryAfter: time.Duration(f.RetryAfterMS) * time.Millisecond,
-		Detail:     f.Detail,
-		Usage:      UsageTo(f.Usage),
+		Code:             f.Code,
+		Scope:            f.Scope,
+		Sent:             f.Sent,
+		ResponseReceived: f.ResponseReceived,
+		RetryAfter:       time.Duration(f.RetryAfterMS) * time.Millisecond,
+		Detail:           f.Detail,
+		Usage:            UsageTo(f.Usage),
 	}
 }

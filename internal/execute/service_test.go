@@ -905,16 +905,19 @@ func TestExecuteRetryAfterReleasedRejection(t *testing.T) {
 	}
 }
 
-func TestExecuteFlagsResultThatIsNotJSON(t *testing.T) {
+func TestExecuteBooksInvalidJSONAtReportedCost(t *testing.T) {
 	b := defaultBehavior()
-	b.Content = "not json at all"
+	b.Content = "not valid JSON"
 	f := newFixture(t, b)
 	raw := json.RawMessage(`{"request_id":"json-1","task":"t","cloud_allowed":true,"format":"json"}`)
 	resp := f.run(t, raw)
-	if resp.Status != "ok" {
+	if resp.ResultStatus != "invalid" || !resp.IsError() || resp.Error.Code != execute.CodeOutputInvalid {
 		t.Fatalf("unexpected response: %s", resp.JSON())
 	}
-	if !contains(resp.Uncertainties, "format: requested json, result is not valid JSON") {
-		t.Errorf("missing uncertainty for an invalid JSON result: %v", resp.Uncertainties)
+	if replay := f.run(t, raw); !replay.Duplicate || replay.ResultStatus != "invalid" {
+		t.Fatalf("unexpected replay: %s", replay.JSON())
+	}
+	if f.monthBooked(t) != testCost || f.prov.Calls() != 1 {
+		t.Fatal("invalid answer must book the reported cost exactly once")
 	}
 }

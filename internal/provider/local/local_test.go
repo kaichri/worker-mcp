@@ -408,8 +408,6 @@ func TestInferRefusesUnusableAnswers(t *testing.T) {
 		{"error object", `{"model":"` + testModel + `","error":{"message":"bad"}}`,
 			provider.CodeInvalidResponse, http.StatusOK},
 		{"no choice", `{"model":"` + testModel + `","choices":[]}`, provider.CodeInvalidResponse, http.StatusOK},
-		{"missing content", `{"model":"` + testModel + `","choices":[{"finish_reason":"stop",` +
-			`"message":{"role":"assistant"}}]}`, provider.CodeInvalidResponse, http.StatusOK},
 		{"server error", `{}`, provider.CodeUnavailable, http.StatusInternalServerError},
 		{"payload refused", `{}`, provider.CodeInvalidRequest, http.StatusBadRequest},
 		{"redirect", ``, provider.CodeInvalidResponse, http.StatusOK},
@@ -615,21 +613,20 @@ func assertZeroUsageAfterSend(t *testing.T, err error) {
 	}
 }
 
-// TestInferRefusesAnAnswerWithoutContentAfterReasoning covers the real behaviour
+// TestInferKeepsUsageWhenOnlyReasoningFits covers the real behaviour
 // of a reasoning engine: it can spend the whole output budget on thinking tokens
 // and answer with a null content. That is a truncation, not an answer.
-func TestInferRefusesAnAnswerWithoutContentAfterReasoning(t *testing.T) {
+func TestInferKeepsUsageWhenOnlyReasoningFits(t *testing.T) {
 	stub, endpoint := newStub(t)
 	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"length",` +
 		`"message":{"role":"assistant","content":null,"reasoning_content":"We need"}}],` +
 		`"usage":{"prompt_tokens":58,"completion_tokens":2}}`
 	adapter := newTestAdapter(t, endpoint, nil)
-	_, err := adapter.Infer(context.Background(), request())
-	perr := mustProviderError(t, err)
-	if perr.Code != provider.CodeInvalidResponse || !perr.Sent {
-		t.Errorf("unexpected classification: %+v", perr)
+	res, err := adapter.Infer(context.Background(), request())
+	if err != nil || res.FinishReason != "length" || res.Content != "" ||
+		res.Usage.OutputTokens == nil || *res.Usage.OutputTokens != 2 {
+		t.Fatalf("lost truncation or usage: %+v, %v", res, err)
 	}
-	assertZeroUsageAfterSend(t, perr)
 	if adapter.Chats() != 1 {
 		t.Errorf("chats = %d, want exactly one attempt", adapter.Chats())
 	}

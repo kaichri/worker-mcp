@@ -266,7 +266,6 @@ func TestInferRejectsUnusableResponses(t *testing.T) {
 	cases := map[string]string{
 		"invalid json":    `not json`,
 		"error object":    `{"error":{"message":"upstream failed"}}`,
-		"missing content": `{"model":"vendor/model","choices":[{"finish_reason":"stop","message":{"content":null}}]}`,
 		"no choices":      `{"model":"vendor/model","choices":[]}`,
 		"tool call":       `{"model":"vendor/model","choices":[{"finish_reason":"stop","message":{"content":"x","tool_calls":[{"id":"1"}]}}]}`,
 		"other model":     `{"model":"vendor/other","choices":[{"finish_reason":"stop","message":{"content":"x"}}]}`,
@@ -571,4 +570,17 @@ func asProviderError(err error, target **provider.Error) bool {
 
 func ceilDiv(a, b int64) int64 {
 	return (a + b - 1) / b
+}
+
+func TestInferPreservesTruncationAndUsageWithoutContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"model":"vendor/model","choices":[{"finish_reason":"length","message":{"content":null}}],"usage":{"completion_tokens":12,"cost":0.001}}`)
+	}))
+	defer srv.Close()
+	res, err := newAdapter(t, srv.URL, nil).Infer(context.Background(), testRequest())
+	if err != nil || res.FinishReason != "length" || res.Content != "" ||
+		res.Usage.OutputTokens == nil || *res.Usage.OutputTokens != 12 ||
+		res.Usage.CostNanoUSD == nil || *res.Usage.CostNanoUSD != 1_000_000 {
+		t.Fatalf("lost completion or billing evidence: %+v, %v", res, err)
+	}
 }

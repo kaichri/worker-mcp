@@ -468,3 +468,23 @@ func TestEndpointRejectsOversizedBody(t *testing.T) {
 		t.Errorf("provider was contacted: %d", h.prov.Calls())
 	}
 }
+
+func TestCallToolInvalidJSONIsAnMCPErrorWithUsage(t *testing.T) {
+	h := newHarness(t)
+	session := connect(t, h, execToken)
+	args := map[string]any{"request_id": "bad-json", "task": "t", "cloud_allowed": true, "format": "json"}
+	for i := 0; i < 2; i++ {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: mcpx.ToolName, Arguments: args})
+		if err != nil || !res.IsError {
+			t.Fatalf("expected MCP tool error, got %v / %v", res, err)
+		}
+		resp := decodeResponse(t, res)
+		if resp.FinishReason != "stop" || resp.ResultStatus != "invalid" || resp.Result != "" ||
+			resp.Usage == nil || resp.Usage.CostUSD != "0.0002" || resp.Duplicate != (i == 1) {
+			t.Fatalf("unexpected MCP response: %s", resp.JSON())
+		}
+	}
+	if h.prov.Calls() != 1 {
+		t.Fatal("duplicate called provider")
+	}
+}

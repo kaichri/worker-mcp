@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +30,9 @@ const (
 	CodeRateLimited       = "RATE_LIMITED"
 	CodeInternal          = "INTERNAL"
 	CodeInProgress        = "IN_PROGRESS"
+	CodeOutputTruncated   = "OUTPUT_TRUNCATED"
+	CodeOutputInvalid     = "OUTPUT_INVALID"
+	CodeOutputUnconfirmed = "OUTPUT_UNCONFIRMED"
 )
 
 // defaultSettleTimeout bounds every ledger write that closes an order.
@@ -62,21 +67,24 @@ type ErrorOut struct {
 
 // Response is the compact tool answer.
 type Response struct {
-	RequestID     string    `json:"request_id,omitempty"`
-	Status        string    `json:"status"`
-	Result        string    `json:"result,omitempty"`
-	Format        string    `json:"format,omitempty"`
-	Provider      string    `json:"provider,omitempty"`
-	Model         string    `json:"model,omitempty"`
-	Subprovider   string    `json:"subprovider,omitempty"`
-	DurationMS    int64     `json:"duration_ms,omitempty"`
-	Usage         *Usage    `json:"usage,omitempty"`
-	Attempts      int       `json:"attempts"`
-	Reason        string    `json:"reason,omitempty"`
-	Duplicate     bool      `json:"duplicate,omitempty"`
-	RetryAfterMS  int64     `json:"retry_after_ms,omitempty"`
-	Error         *ErrorOut `json:"error,omitempty"`
-	Uncertainties []string  `json:"uncertainties,omitempty"`
+	RequestID        string    `json:"request_id,omitempty"`
+	Status           string    `json:"status"`
+	Result           string    `json:"result,omitempty"`
+	ResultStatus     string    `json:"result_status,omitempty"`
+	FinishReason     string    `json:"finish_reason,omitempty"`
+	ProviderDispatch string    `json:"provider_dispatch"`
+	Format           string    `json:"format,omitempty"`
+	Provider         string    `json:"provider,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	Subprovider      string    `json:"subprovider,omitempty"`
+	DurationMS       int64     `json:"duration_ms,omitempty"`
+	Usage            *Usage    `json:"usage,omitempty"`
+	Attempts         int       `json:"attempts"`
+	Reason           string    `json:"reason,omitempty"`
+	Duplicate        bool      `json:"duplicate,omitempty"`
+	RetryAfterMS     int64     `json:"retry_after_ms,omitempty"`
+	Error            *ErrorOut `json:"error,omitempty"`
+	Uncertainties    []string  `json:"uncertainties,omitempty"`
 }
 
 // JSON renders the response compactly.
@@ -361,11 +369,25 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			state = ledger.StateReleased
 		}
 		resp := reject(in.RequestID, code, scope, "provider call failed", 1)
+		if sent {
+			resp.ProviderDispatch = "possibly_sent"
+		}
+		if perr != nil {
+			resp.FinishReason = perr.FinishReason
+			if perr.ResponseReceived {
+				resp.ProviderDispatch = "sent"
+			}
+		}
 		resp.Provider = prov.Name()
 		resp.Model = profile.Model
 		settle := ledger.SettleInput{
 			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
 			Now: s.cfg.Now(),
+		}
+		if sent && perr != nil && perr.Usage != nil {
+			settle.InputTokens = perr.Usage.InputTokens
+			settle.OutputTokens = perr.Usage.OutputTokens
+			settle.CostSource = perr.Usage.CostSource
 		}
 		// A failed order can still carry reported consumption, for example a
 		// substituted model or a blocked runtime action. Every reported credit
@@ -420,6 +442,13 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		// replay reports UNRESOLVED_BILLING instead of repeating a transient
 		// provider error. A booked attempt has a final outcome and is replayed.
 		stored := ""
+		if settle.InputTokens != nil || settle.OutputTokens != nil {
+			if resp.Usage == nil {
+				resp.Usage = &Usage{CostSource: settle.CostSource}
+			}
+			resp.Usage.InputTokens = settle.InputTokens
+			resp.Usage.OutputTokens = settle.OutputTokens
+		}
 		if settle.State != ledger.StateHeld {
 			stored = resp.JSON()
 		}
@@ -429,16 +458,18 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	resp := Response{
-		RequestID:   in.RequestID,
-		Status:      "ok",
-		Result:      result.Content,
-		Format:      in.Format,
-		Provider:    prov.Name(),
-		Model:       result.ActualModel,
-		Subprovider: result.Subprovider,
-		DurationMS:  duration,
-		Attempts:    1,
-		Reason:      "profile " + in.Profile,
+		RequestID:        in.RequestID,
+		Status:           "ok",
+		Result:           result.Content,
+		FinishReason:     result.FinishReason,
+		ProviderDispatch: "sent",
+		Format:           in.Format,
+		Provider:         prov.Name(),
+		Model:            result.ActualModel,
+		Subprovider:      result.Subprovider,
+		DurationMS:       duration,
+		Attempts:         1,
+		Reason:           "profile " + in.Profile,
 	}
 	usage := &Usage{
 		InputTokens:  result.Usage.InputTokens,
@@ -454,12 +485,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if result.Usage.OutputTokens == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "output_tokens: unknown")
 	}
-	if result.FinishReason == "length" {
-		resp.Uncertainties = append(resp.Uncertainties, "output truncated at max_output_tokens")
-	}
-	if in.Format == provider.FormatJSON && !json.Valid([]byte(result.Content)) {
-		resp.Uncertainties = append(resp.Uncertainties, "format: requested json, result is not valid JSON")
-	}
+	code := classifyResult(&resp)
 	if quotaNote != "" {
 		resp.Uncertainties = append(resp.Uncertainties, quotaNote)
 	}
@@ -533,9 +559,36 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 	resp.Usage = usage
 	settle.State = state
+	if code != "" {
+		settle.ErrorCode, settle.ErrorScope = code, "result"
+		if state == ledger.StateBooked {
+			settle.RequestStatus = ledger.RequestFailed
+		}
+	}
 	settle.Response = resp.JSON()
 	s.settle(outcome.AttemptPK, settle)
-	return s.logAndReturn(client, in, profile, resp, started, "")
+	return s.logAndReturn(client, in, profile, resp, started, code)
+}
+
+func classifyResult(resp *Response) string {
+	var code, detail string
+	switch {
+	case resp.FinishReason == "length":
+		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated, "output limit reached"
+	case resp.FinishReason != "stop":
+		resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed, "provider did not confirm a complete answer"
+	case strings.TrimSpace(resp.Result) == "":
+		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is empty"
+	case resp.Format == provider.FormatJSON && !json.Valid([]byte(resp.Result)):
+		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is not valid JSON"
+	default:
+		resp.ResultStatus = "complete"
+		return ""
+	}
+	resp.Status = "error"
+	resp.Result = ""
+	resp.Error = &ErrorOut{Code: code, Scope: "result", Detail: detail}
+	return code
 }
 
 // reportedCredits returns the credits that a failed call still reported.
@@ -583,6 +636,7 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 		}
 		resp := reject(requestID, status, "request_id", detail, 0)
 		resp.Duplicate = true
+		resp.ProviderDispatch = "unknown"
 		return resp
 	}
 	var resp Response
@@ -590,6 +644,17 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 		return reject(requestID, CodeInternal, "", "stored outcome unreadable", 0)
 	}
 	resp.Duplicate = true
+	if resp.ProviderDispatch == "" {
+		resp.ProviderDispatch = "unknown"
+	}
+	if resp.Status == "ok" && resp.ResultStatus == "" {
+		// v0.0.4 did not store the finish reason. Its explicit length warning
+		// is evidence of truncation; other legacy successes remain unconfirmed.
+		if slices.Contains(resp.Uncertainties, "output truncated at max_output_tokens") {
+			resp.FinishReason = "length"
+		}
+		classifyResult(&resp)
+	}
 	return resp
 }
 
@@ -655,10 +720,11 @@ func (s *Service) logAndReturn(client string, in policy.Input, profile policy.Pr
 
 func reject(requestID, code, scope, detail string, attempts int) Response {
 	return Response{
-		RequestID: requestID,
-		Status:    "error",
-		Attempts:  attempts,
-		Error:     &ErrorOut{Code: code, Scope: scope, Detail: detail},
+		RequestID:        requestID,
+		Status:           "error",
+		ProviderDispatch: "not_sent",
+		Attempts:         attempts,
+		Error:            &ErrorOut{Code: code, Scope: scope, Detail: detail},
 	}
 }
 

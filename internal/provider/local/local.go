@@ -35,10 +35,6 @@ const (
 	systemPrompt = "You are a bounded inference worker. Answer the task directly and return only the requested result. " +
 		"Do not ask questions, do not call tools and do not describe your reasoning."
 	jsonSuffix = " Return one valid JSON value and nothing else."
-
-	// finishLength is the answer state where the engine used the whole output
-	// budget. A reasoning engine can spend it on thinking alone.
-	finishLength = "length"
 )
 
 // reasoningEfforts are the effort levels the adapter forwards. Any other value
@@ -335,70 +331,43 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	case http.StatusOK:
 	case http.StatusUnauthorized:
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeAuthFailed, Scope: "endpoint",
-			Sent: true, Detail: "endpoint asked for a credential"})
+			Sent: true, ResponseReceived: true, Detail: "endpoint asked for a credential"})
 	case http.StatusForbidden:
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeDenied, Scope: "endpoint",
-			Sent: true, Detail: "endpoint refused the request"})
+			Sent: true, ResponseReceived: true, Detail: "endpoint refused the request"})
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		// The inference route is absent, so no inference happened and the order
 		// stays retryable after the operator fixes the configuration.
 		return provider.Result{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "endpoint",
-			Detail: "chat route missing"}
+			ResponseReceived: true, Detail: "chat route missing"}
 	case http.StatusTooManyRequests:
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeRateLimited, Scope: "engine",
-			Sent: true, RetryAfter: retryAfter(header), Detail: "endpoint busy"})
+			Sent: true, ResponseReceived: true, RetryAfter: retryAfter(header), Detail: "endpoint busy"})
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeInvalidRequest, Scope: "engine",
-			Sent: true, Detail: "endpoint refused the payload"})
+			Sent: true, ResponseReceived: true, Detail: "endpoint refused the payload"})
 	default:
 		if status >= 500 {
 			return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeUnavailable, Scope: "engine",
-				Sent: true, Detail: "endpoint error after send"})
+				Sent: true, ResponseReceived: true, Detail: "endpoint error after send"})
 		}
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeInvalidResponse, Scope: "engine",
-			Sent: true, Detail: fmt.Sprintf("unexpected status %d", status)})
+			Sent: true, ResponseReceived: true, Detail: fmt.Sprintf("unexpected status %d", status)})
 	}
 
 	var parsed chatResponse
 	invalid := func(detail string) (provider.Result, error) {
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeInvalidResponse,
-			Scope: "engine", Sent: true, Detail: detail})
+			Scope: "engine", Sent: true, ResponseReceived: true, Detail: detail})
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return invalid("unreadable body")
 	}
-	if len(parsed.Error) > 0 && string(parsed.Error) != "null" {
-		return invalid("error object in body")
-	}
-	if len(parsed.Choices) != 1 {
-		return invalid("missing choice content")
-	}
-	// A tool call is the sharper statement: the engine tried to act instead of
-	// answering, which this worker must never do.
-	if len(parsed.Choices[0].Message.ToolCalls) > 0 && string(parsed.Choices[0].Message.ToolCalls) != "null" {
-		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeUnexpectedAction,
-			Scope: "engine", Sent: true, Detail: "tool call in response"})
-	}
-	if parsed.Choices[0].Message.Content == nil || *parsed.Choices[0].Message.Content == "" {
-		if parsed.Choices[0].FinishReason == finishLength {
-			// The engine answered without any content because the output budget
-			// ended. The order needs more output tokens, not a resend.
-			return invalid("answer truncated at the output limit")
-		}
-		return invalid("missing choice content")
-	}
-	if parsed.Model != a.cfg.Model {
-		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeModelMismatch, Scope: "model",
-			Sent: true, Detail: "endpoint answered with another model"})
-	}
-
 	zero := int64(0)
 	res := provider.Result{
-		Content:      *parsed.Choices[0].Message.Content,
-		ActualModel:  parsed.Model,
-		Subprovider:  a.runtimeName(),
-		FinishReason: parsed.Choices[0].FinishReason,
-		Usage:        provider.Usage{CostNanoUSD: &zero, CostSource: CostSource},
+		ActualModel: parsed.Model,
+		Subprovider: a.runtimeName(),
+		Usage:       provider.Usage{CostNanoUSD: &zero, CostSource: CostSource},
 	}
 	if statement := a.leaveStatement(); statement != "" {
 		res.Uncertainties = append(res.Uncertainties, statement)
@@ -411,6 +380,30 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 			res.Usage.OutputTokens = parsed.Usage.CompletionTokens
 		}
 	}
+	if len(parsed.Choices) == 1 {
+		res.FinishReason = parsed.Choices[0].FinishReason
+	}
+	failure := func(code, scope, detail string) (provider.Result, error) {
+		return provider.Result{}, &provider.Error{Code: code, Scope: scope, Sent: true,
+			ResponseReceived: true, FinishReason: res.FinishReason, Usage: &res.Usage, Detail: detail}
+	}
+	if len(parsed.Error) > 0 && string(parsed.Error) != "null" {
+		return failure(provider.CodeInvalidResponse, "engine", "error object in body")
+	}
+	if len(parsed.Choices) != 1 {
+		return failure(provider.CodeInvalidResponse, "engine", "expected exactly one choice")
+	}
+	choice := parsed.Choices[0]
+	if len(choice.Message.ToolCalls) > 0 && string(choice.Message.ToolCalls) != "null" {
+		return failure(provider.CodeUnexpectedAction, "engine", "tool call in response")
+	}
+	if parsed.Model != a.cfg.Model {
+		return failure(provider.CodeModelMismatch, "model", "endpoint answered with another model")
+	}
+	if choice.Message.Content != nil {
+		res.Content = *choice.Message.Content
+	}
+
 	return res, nil
 }
 
