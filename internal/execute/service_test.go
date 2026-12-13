@@ -559,16 +559,20 @@ func contains(values []string, want string) bool {
 // hookProvider wraps the scripted provider so that tests can cancel a client
 // context at a defined point of an order.
 type hookProvider struct {
-	base       *mock.Provider
-	quota      func(ctx context.Context, base *mock.Provider) (provider.QuotaState, error)
-	inferHook  func(ctx context.Context)
-	afterInfer func()
+	base         *mock.Provider
+	quota        func(ctx context.Context, base *mock.Provider) (provider.QuotaState, error)
+	estimateHook func()
+	inferHook    func(ctx context.Context)
+	afterInfer   func()
 }
 
 func (h *hookProvider) Name() string { return h.base.Name() }
 func (h *hookProvider) Cloud() bool  { return h.base.Cloud() }
 
 func (h *hookProvider) Estimate(req provider.Request) (provider.Estimate, error) {
+	if h.estimateHook != nil {
+		h.estimateHook()
+	}
 	return h.base.Estimate(req)
 }
 
@@ -815,6 +819,59 @@ func TestExecuteShutdownWithOrderInFlightSettles(t *testing.T) {
 	}
 	if prov.Calls() != 1 {
 		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+}
+
+// Regression for L-4: an order that already passed the entry check must not
+// start once the shutdown began while it waited for the execution slot.
+func TestOrderWaitingForTheSlotDoesNotStartAfterShutdown(t *testing.T) {
+	b := defaultBehavior()
+	entered := make(chan struct{}, 2)
+	holding := make(chan struct{}, 1)
+	release := make(chan struct{})
+	prov := &hookProvider{
+		base:         mock.New("mock", true, b),
+		estimateHook: func() { entered <- struct{}{} },
+		inferHook: func(context.Context) {
+			holding <- struct{}{}
+			<-release
+		},
+	}
+	svc, path := newHookService(t, prov)
+
+	first := make(chan execute.Response, 1)
+	go func() { first <- svc.Execute(context.Background(), testClient, order("slot-1", "t")) }()
+	<-entered
+	<-holding
+
+	second := make(chan execute.Response, 1)
+	go func() { second <- svc.Execute(context.Background(), testClient, order("slot-2", "t")) }()
+	<-entered
+
+	svc.BeginShutdown()
+	close(release)
+
+	if resp := <-first; resp.Status != "ok" {
+		t.Fatalf("the first order failed: %s", resp.JSON())
+	}
+	resp := <-second
+	if !resp.IsError() || resp.Error.Code != execute.CodeShuttingDown {
+		t.Fatalf("an order started after the shutdown began: %s", resp.JSON())
+	}
+	if prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", prov.Calls())
+	}
+	side, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	var requests int
+	if err := side.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Errorf("requests in the ledger = %d, want 1", requests)
 	}
 }
 

@@ -338,14 +338,17 @@ func TestCreditLimitsAreEnforcedPerUnit(t *testing.T) {
 		}
 	})
 
-	t.Run("a usd budget does not limit a credit order", func(t *testing.T) {
+	t.Run("a usd budget is refused on a credit route", func(t *testing.T) {
 		f := newCreditFixture(t, creditBehavior(), testCreditMonth)
 		raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"budget":{"usd":"0.0001"}}`)
 		resp := f.run(t, raw)
-		if resp.Status != "ok" {
-			t.Fatalf("a USD budget must not block a credit order: %s", resp.JSON())
+		if !resp.IsError() || resp.Error.Code != policy.CodeValidation || resp.Error.Scope != "budget.usd" {
+			t.Fatalf("a USD cap on a credit route must be refused: %s", resp.JSON())
 		}
-		if f.monthBooked(t) != 0 || f.monthBookedCredits(t) != testCreditCost {
+		if f.prov.Calls() != 0 || f.prov.QuotaCalls() != 0 {
+			t.Errorf("provider was contacted: calls %d, key checks %d", f.prov.Calls(), f.prov.QuotaCalls())
+		}
+		if f.monthBooked(t) != 0 || f.monthBookedCredits(t) != 0 {
 			t.Errorf("usd booked = %d, credits booked = %d", f.monthBooked(t), f.monthBookedCredits(t))
 		}
 	})
@@ -522,5 +525,29 @@ func TestCreditEstimateMustBeEnforceableAndSeparate(t *testing.T) {
 				t.Errorf("provider was contacted: calls %d, key checks %d", f.prov.Calls(), f.prov.QuotaCalls())
 			}
 		})
+	}
+}
+
+// Regression for L-2: a USD cap named on a credit route cannot be honoured, so
+// the order is refused instead of being billed in a different unit.
+func TestCreditRouteRejectsAnExplicitUSDBudget(t *testing.T) {
+	f := newCreditFixture(t, creditBehavior(), testCreditMonth)
+	raw := json.RawMessage(`{"request_id":"r-usd","task":"t","cloud_allowed":true,"budget":{"usd":"0.01"}}`)
+	resp := f.run(t, raw)
+
+	if !resp.IsError() || resp.Error.Code != policy.CodeValidation ||
+		resp.Error.Scope != "budget.usd" || resp.Error.Detail != "not used on a credit route" {
+		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	if f.prov.Calls() != 0 || f.prov.QuotaCalls() != 0 {
+		t.Errorf("provider was contacted: calls %d, key checks %d", f.prov.Calls(), f.prov.QuotaCalls())
+	}
+	if f.monthBooked(t) != 0 || f.monthBookedCredits(t) != 0 {
+		t.Errorf("the refused order was booked: usd %d, credits %d", f.monthBooked(t), f.monthBookedCredits(t))
+	}
+
+	ok := f.run(t, json.RawMessage(`{"request_id":"r-credit","task":"t","cloud_allowed":true,"budget":{"credits":"1.00"}}`))
+	if ok.Status != "ok" {
+		t.Fatalf("a credit cap on the credit route was refused: %s", ok.JSON())
 	}
 }

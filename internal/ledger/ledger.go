@@ -545,12 +545,41 @@ func (l *Ledger) Settle(ctx context.Context, in SettleInput) error {
 			}
 		case StateReleased:
 			amount = 0
+		case StateHeld:
+			// The reservation stays bound. A reported amount above the bound is
+			// consumption that must not disappear from the window.
+			if unit.reported != nil && *unit.reported > amount {
+				amount = *unit.reported
+			}
 		}
-		if _, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`UPDATE reservations SET amount = ?, state = ?, updated_at = ?
 			 WHERE attempt_pk = ? AND unit = ?`,
-			amount, reservationState(in.State), now, in.AttemptPK, unit.name); err != nil {
+			amount, reservationState(in.State), now, in.AttemptPK, unit.name)
+		if err != nil {
 			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected > 0 || amount == 0 {
+			continue
+		}
+		// A unit without a reservation row was never bound. Its reported
+		// consumption still belongs to the windows of this order, so the rows
+		// are created here instead of being lost for the month limit.
+		windows, err := attemptWindows(ctx, tx, in.AttemptPK, requestPK, in.Now)
+		if err != nil {
+			return err
+		}
+		for _, window := range windows {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO reservations(attempt_pk, window, unit, amount, state, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				in.AttemptPK, window, unit.name, amount, reservationState(in.State), now, now); err != nil {
+				return err
+			}
 		}
 	}
 	status := RequestFailed
@@ -579,6 +608,41 @@ func reservationState(attemptState string) string {
 	default:
 		return "released"
 	}
+}
+
+// attemptWindows returns the windows in which an attempt is accounted. An
+// attempt without any reservation row was never bound; its windows are the
+// month of the order and the request window, the same windows Reserve uses.
+func attemptWindows(ctx context.Context, tx *sql.Tx, attemptPK, requestPK int64, now time.Time) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT window FROM reservations WHERE attempt_pk = ?`, attemptPK)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var windows []string
+	for rows.Next() {
+		var window string
+		if err := rows.Scan(&window); err != nil {
+			return nil, err
+		}
+		windows = append(windows, window)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(windows) > 0 {
+		return windows, nil
+	}
+	var created string
+	if err := tx.QueryRowContext(ctx, `SELECT created_at FROM requests WHERE id = ?`, requestPK).
+		Scan(&created); err != nil {
+		return nil, err
+	}
+	month := now.UTC().Format("2006-01")
+	if stamp, err := time.Parse(time.RFC3339Nano, created); err == nil {
+		month = stamp.UTC().Format("2006-01")
+	}
+	return []string{month, "request"}, nil
 }
 
 // RecoveryReport counts what startup recovery changed.

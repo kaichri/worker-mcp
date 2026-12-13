@@ -190,6 +190,10 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no enforceable credit bound", 0)
 	case credits != nil && (in.BudgetNanoCredits <= 0 || s.cfg.MonthLimitNanoCredits <= 0):
 		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no configured credit limit", 0)
+	case credits != nil && in.BudgetUSDRequested:
+		// The caller named a USD cap that this route cannot honour. The order
+		// is refused instead of silently billing a different unit.
+		return reject(in.RequestID, policy.CodeValidation, "budget.usd", "not used on a credit route", 0)
 	}
 	bound := estimate.BoundNanoUSD
 	var boundCredits int64
@@ -202,6 +206,11 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		defer func() { <-s.slot }()
 	case <-ctx.Done():
 		return reject(in.RequestID, provider.CodeCancelled, "request", "not started", 0)
+	}
+	if !s.Accepting() {
+		// The shutdown began while the order waited for the execution slot.
+		// Nothing was reserved, so the order ends without touching the ledger.
+		return reject(in.RequestID, CodeShuttingDown, "", "no new orders", 0)
 	}
 
 	orderCtx, cancel := context.WithTimeout(ctx, time.Duration(in.TimeoutMS)*time.Millisecond)

@@ -1,6 +1,8 @@
 package qoder
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,8 +17,8 @@ import (
 )
 
 // The tests re-execute the test binary as a mock runtime. The scenario travels
-// in the prompt argument, because the adapter builds a fixed child environment
-// that carries no test seam.
+// in the order text, which the adapter hands over on the standard input of the
+// runtime in the documented stream-json input format.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--print" {
 		os.Exit(fakeRuntime(os.Args[1:]))
@@ -24,16 +26,68 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// orderStdin is the raw input of the mock runtime, orderControlID the id of the
+// control request that opened the session.
+var (
+	orderStdin     []byte
+	orderControlID string
+)
+
 func fakeRuntime(args []string) int {
-	prompt := args[len(args)-1]
+	prompt := readOrder()
+	if prompt == "" {
+		// Only a descendant that the mock itself starts has no order input.
+		prompt = args[len(args)-1]
+	}
 	name, param, _ := strings.Cut(prompt, "|")
 	name = strings.TrimPrefix(name, "scenario:")
+	param, _, _ = strings.Cut(param, "\n")
 	run, ok := scenarios[name]
 	if !ok {
 		fmt.Fprintln(os.Stderr, "unknown scenario")
 		return 64
 	}
 	return run(param, flagValue(args, "--model"), os.Getenv("QODER_PERSONAL_ACCESS_TOKEN"))
+}
+
+// readOrder consumes the input frames until the user message arrived and
+// returns its text. It stops there, so that the mock never waits for the end
+// of the input before it answers.
+func readOrder() string {
+	reader := bufio.NewReader(os.Stdin)
+	var text string
+	for {
+		line, err := reader.ReadBytes('\n')
+		orderStdin = append(orderStdin, line...)
+		if len(bytes.TrimSpace(line)) > 0 {
+			var frame struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Message   struct {
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(line, &frame) == nil {
+				switch frame.Type {
+				case "control_request":
+					orderControlID = frame.RequestID
+				case "user":
+					for _, block := range frame.Message.Content {
+						if block.Type == "text" {
+							text = block.Text
+						}
+					}
+					return text
+				}
+			}
+		}
+		if err != nil {
+			return text
+		}
+	}
 }
 
 func flagValue(args []string, flag string) string {
@@ -112,6 +166,11 @@ func emitSuccess(model, text string) {
 	emit(baseResult(model, text))
 }
 
+func controlResponseFrame(requestID, subtype string) map[string]any {
+	return map[string]any{"type": "control_response", "response": map[string]any{
+		"subtype": subtype, "request_id": requestID}}
+}
+
 func writeJSON(path string, v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -173,8 +232,52 @@ var scenarios = map[string]func(param, model, token string) int{
 			"home_exists": dirExists(os.Getenv("HOME")),
 			"config_dir":  os.Getenv("QODER_CONFIG_DIR"),
 			"work_dir":    os.Getenv("QODER_WORKING_DIR"),
+			"stdin":       string(orderStdin),
+			"control_id":  orderControlID,
 		})
 		emitSuccess(model, "recorded")
+		return 0
+	},
+	"control_ack": func(_, model, _ string) int {
+		emit(controlResponseFrame(orderControlID, "success"))
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"control_error": func(_, model, _ string) int {
+		emit(controlResponseFrame(orderControlID, "error"))
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"control_foreign": func(_, model, _ string) int {
+		emit(controlResponseFrame("another-request", "success"))
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"control_twice": func(_, model, _ string) int {
+		emit(controlResponseFrame(orderControlID, "success"))
+		emit(controlResponseFrame(orderControlID, "success"))
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"control_request": func(_, model, _ string) int {
+		emit(map[string]any{"type": "control_request", "request_id": "runtime-1",
+			"request": map[string]any{"type": "can_use_tool", "tool_name": "Bash"}})
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"control_cancel": func(_, model, _ string) int {
+		emit(map[string]any{"type": "control_cancel_request", "request_id": orderControlID})
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"transcript_mirror": func(_, model, _ string) int {
+		emit(map[string]any{"type": "transcript_mirror", "entry": map[string]any{"text": "x"}})
+		emitSuccess(model, "the answer")
+		return 0
+	},
+	"keep_alive": func(_, model, _ string) int {
+		emit(map[string]any{"type": "keep_alive"})
+		emitSuccess(model, "the answer")
 		return 0
 	},
 	"invalid_json": func(_, model, _ string) int {

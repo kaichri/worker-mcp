@@ -51,11 +51,13 @@ func (o *runOutcome) result() provider.Result {
 	return res
 }
 
-// run starts the pinned runtime, consumes its output until the process ends or
-// an abort condition is met, and always waits for the regular process end.
-func (a *Adapter) run(ctx context.Context, j *job, prompt string, maxOutputTokens int) (*runOutcome, *provider.Error) {
-	out := &runOutcome{st: newStream(), exitCode: -1}
-	cmd := exec.Command(a.cfg.CLIPath, a.argv(j, prompt, maxOutputTokens)...)
+// run starts the pinned runtime, hands the order over on its standard input,
+// consumes its output until the process ends or an abort condition is met, and
+// always waits for the regular process end.
+func (a *Adapter) run(ctx context.Context, j *job, payload []byte, controlID string,
+	maxOutputTokens int) (*runOutcome, *provider.Error) {
+	out := &runOutcome{st: newStream(controlID), exitCode: -1}
+	cmd := exec.Command(a.cfg.CLIPath, a.argv(j, maxOutputTokens)...)
 	cmd.Dir = j.work
 	cmd.Env = a.env(j)
 	cmd.SysProcAttr = processAttr()
@@ -64,6 +66,11 @@ func (a *Adapter) run(ctx context.Context, j *job, prompt string, maxOutputToken
 	errSink := newBoundedWriter(stderrKeepBytes)
 	cmd.Stdout = sink
 	cmd.Stderr = errSink
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return out, &provider.Error{Code: provider.CodeUnavailable, Scope: "process",
+			Detail: "input channel not available"}
+	}
 
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -86,6 +93,15 @@ func (a *Adapter) run(ctx context.Context, j *job, prompt string, maxOutputToken
 			Sent: true, Detail: "adapter closed"}
 	}
 	defer a.unregister(cmd)
+
+	// The input stays open until the result arrived, so that the runtime sees
+	// the end of the single turn only after its answer.
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeInput := func() { releaseOnce.Do(func() { close(release) }) }
+	defer closeInput()
+	delivery := newInputDelivery()
+	go deliver(stdin, payload, release, delivery)
 
 	resultTimer := time.NewTimer(a.cfg.ResultTimeout)
 	defer resultTimer.Stop()
@@ -131,6 +147,7 @@ loop:
 				resultTimer.Stop()
 				cleanupTimer = time.NewTimer(a.cfg.CleanupTimeout)
 				cleanupC = cleanupTimer.C
+				closeInput()
 			}
 		case err := <-waitCh:
 			waitErr = err
@@ -194,6 +211,11 @@ loop:
 		}
 		return out, &provider.Error{Code: code, Scope: scope, Sent: sent,
 			Detail: "no usable result message"}
+	}
+	// An answer is only accepted for an order that was completely handed over.
+	if err := delivery.confirm(inputConfirmGrace); err != nil {
+		return out, &provider.Error{Code: provider.CodeInternal, Scope: "input", Sent: true,
+			Detail: "prompt delivery not confirmed", Usage: out.usage()}
 	}
 	if err := a.validate(out, rawText); err != nil {
 		err.Usage = out.usage()
@@ -380,6 +402,8 @@ func (o *runOutcome) buildObservation(sink *lineSink, errSink *boundedWriter, re
 		HookMessages:          st.hookMessages,
 		SystemMessages:        st.systemMessages,
 		ThinkingBlocks:        st.thinkingBlocks,
+		ControlAcknowledged:   st.controlAck,
+		KeepAliveMessages:     st.keepAlives,
 		ResultMS:              resultMS,
 		ProcessMS:             processMS,
 		PostResultTerminated:  o.postResultTerminated,

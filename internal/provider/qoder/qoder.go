@@ -31,7 +31,7 @@ import (
 const Name = "qoder"
 
 const (
-	// maxPromptBytes bounds the single positional prompt argument.
+	// maxPromptBytes bounds the prompt text of one order.
 	maxPromptBytes = 64 << 10
 	// stderrKeepBytes bounds the retained diagnostics that are only used to
 	// classify a failure. They are never returned and never logged.
@@ -59,6 +59,10 @@ type Config struct {
 	JobRoot         string
 	Token           string
 	Observer        func(Observation)
+	// RemoveJob removes a per-order directory. It is nil in every productive
+	// configuration and exists so that a test can simulate a directory that
+	// cannot be removed.
+	RemoveJob func(root string) error
 }
 
 // Observation is the sanitized record of one run. It contains counts and
@@ -81,6 +85,8 @@ type Observation struct {
 	HookMessages          int
 	SystemMessages        int
 	ThinkingBlocks        int
+	ControlAcknowledged   bool
+	KeepAliveMessages     int
 	ResultMS              int64
 	ProcessMS             int64
 	PostResultTerminated  bool
@@ -182,6 +188,9 @@ func (a *Adapter) Quota(context.Context) (provider.QuotaState, error) {
 }
 
 // Infer runs one order in one process and waits for the regular process end.
+// The prompt travels over the standard input of the runtime in the documented
+// stream-json input format, so that it is not visible in the process argument
+// list.
 func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
 	if err := a.checkRequest(req); err != nil {
 		return provider.Result{}, err
@@ -191,20 +200,33 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return provider.Result{}, &provider.Error{
 			Code: provider.CodeInvalidResponse, Scope: "request", Detail: "prompt too large"}
 	}
+	payload, controlID, err := buildInput(prompt)
+	if err != nil {
+		code := provider.CodeInternal
+		if errors.Is(err, errInputTooLarge) {
+			code = provider.CodeInvalidResponse
+		}
+		return provider.Result{}, &provider.Error{Code: code, Scope: "request",
+			Detail: "input frames not usable"}
+	}
 	job, err := a.newJob()
 	if err != nil {
 		return provider.Result{}, &provider.Error{
 			Code: provider.CodeInternal, Scope: "job", Detail: "job directory not usable"}
 	}
-	defer func() { _ = job.remove() }()
+	defer func() { _ = a.removeJob(job) }()
 
-	out, runErr := a.run(ctx, job, prompt, req.MaxOutputTokens)
-	cleanupErr := job.remove()
+	out, runErr := a.run(ctx, job, payload, controlID, req.MaxOutputTokens)
+	cleanupErr := a.removeJob(job)
 	if cleanupErr != nil {
 		out.cleanupFailed = true
+		out.obs.CleanupFailed = true
 	}
 	a.observe(out)
 
+	if runErr != nil {
+		return provider.Result{}, withCleanupNote(runErr, cleanupErr != nil)
+	}
 	if cleanupErr != nil {
 		// Prompt bearing runtime files would survive the order, so the order
 		// fails even when the answer itself was usable.
@@ -213,10 +235,26 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 			Detail: "job directory not removable", Usage: out.usage(),
 		}
 	}
-	if runErr != nil {
-		return provider.Result{}, runErr
-	}
 	return out.result(), nil
+}
+
+// withCleanupNote keeps the classification of a failed order and adds the
+// cleanup failure, so that a timeout or an abort is not reported as an
+// internal cleanup error.
+func withCleanupNote(err *provider.Error, cleanupFailed bool) *provider.Error {
+	if err == nil || !cleanupFailed {
+		return err
+	}
+	noted := *err
+	noted.Detail = strings.TrimSpace(noted.Detail) + "; job directory not removable"
+	return &noted
+}
+
+func (a *Adapter) removeJob(j *job) error {
+	if a.cfg.RemoveJob != nil {
+		return a.cfg.RemoveJob(j.root)
+	}
+	return j.remove()
 }
 
 type job struct {
@@ -257,11 +295,13 @@ func (a *Adapter) newJob() (*job, error) {
 // remove deletes every prompt bearing runtime file of the job.
 func (j *job) remove() error { return os.RemoveAll(j.root) }
 
-// argv builds the documented flag set of the qualified path.
-func (a *Adapter) argv(j *job, prompt string, maxOutputTokens int) []string {
+// argv builds the documented flag set of the qualified path. The order text is
+// not part of it: it travels over the standard input of the runtime.
+func (a *Adapter) argv(j *job, maxOutputTokens int) []string {
 	return []string{
 		"--print",
 		"--output-format", "stream-json",
+		"--input-format", "stream-json",
 		"--model", a.cfg.Model,
 		"--reasoning-effort", a.cfg.Effort,
 		"--max-turns", "1",
@@ -277,7 +317,6 @@ func (a *Adapter) argv(j *job, prompt string, maxOutputTokens int) []string {
 		"--no-session-persistence",
 		"--cwd", j.work,
 		"--config-dir", j.config,
-		prompt,
 	}
 }
 

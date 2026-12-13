@@ -570,4 +570,111 @@ func TestConcurrentReserveBooksEachRequestOnce(t *testing.T) {
 	}
 }
 
+// Regression: a reported amount of a unit that was never bound must count in
+// the windows of the order, without counting twice.
+func TestReportedAmountOfAnUnboundUnitCountsInTheWindow(t *testing.T) {
+	l := open(t)
+	ctx := context.Background()
+	in := reserveInput("r-unbound", "fp-unbound")
+	in.BoundNano = 0
+	in.Now = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	out, err := l.Reserve(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.AttemptPK == 0 {
+		t.Fatalf("unbound order was rejected: %+v", out)
+	}
+	var rows int
+	if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reservations WHERE attempt_pk = ?`,
+		out.AttemptPK).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("an unbound order must not reserve anything, rows = %d", rows)
+	}
+	if err := l.MarkSent(ctx, out.AttemptPK, in.Now); err != nil {
+		t.Fatal(err)
+	}
+	reportedUSD := int64(50_000_000)
+	reportedCredits := int64(80_000_000)
+	if err := l.Settle(ctx, SettleInput{
+		AttemptPK: out.AttemptPK, State: StateBooked, ReportedNano: &reportedUSD,
+		CostSource: "reported", ReportedNanoCredits: &reportedCredits, CreditsSource: "reported",
+		Now: in.Now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if booked, err := l.MonthBooked(ctx, testWindow); err != nil || booked != reportedUSD {
+		t.Fatalf("month usd = %d, want %d, err %v", booked, reportedUSD, err)
+	}
+	if booked, err := l.MonthBookedCredits(ctx, testWindow); err != nil || booked != reportedCredits {
+		t.Fatalf("month credits = %d, want %d, err %v", booked, reportedCredits, err)
+	}
+	if err := l.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM reservations WHERE attempt_pk = ?`, out.AttemptPK).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 4 {
+		t.Fatalf("reservations = %d, want one row per window and unit", rows)
+	}
+	var requestUSD, requestCredits int64
+	if err := l.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM reservations WHERE attempt_pk = ? AND window = 'request' AND unit = ?`,
+		out.AttemptPK, unitNanoUSD).Scan(&requestUSD); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM reservations WHERE attempt_pk = ? AND window = 'request' AND unit = ?`,
+		out.AttemptPK, unitNanoCredit).Scan(&requestCredits); err != nil {
+		t.Fatal(err)
+	}
+	if requestUSD != reportedUSD || requestCredits != reportedCredits {
+		t.Fatalf("request window = %d/%d, want %d/%d", requestUSD, requestCredits,
+			reportedUSD, reportedCredits)
+	}
+}
+
+// A held attempt keeps its bound; a reported amount above the bound is added
+// to the window instead of being dropped.
+func TestHeldAttemptCountsReportedAmountAboveTheBound(t *testing.T) {
+	l := open(t)
+	ctx := context.Background()
+	out, err := l.Reserve(ctx, reserveInput("r-held", "fp-held"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkSent(ctx, out.AttemptPK, time.Unix(1_700_000_001, 0)); err != nil {
+		t.Fatal(err)
+	}
+	reported := int64(3_000_000)
+	if err := l.Settle(ctx, SettleInput{AttemptPK: out.AttemptPK, State: StateHeld,
+		ReportedNano: &reported, Now: time.Unix(1_700_000_002, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if booked, err := l.MonthBooked(ctx, testWindow); err != nil || booked != reported {
+		t.Fatalf("month usd = %d, want %d, err %v", booked, reported, err)
+	}
+}
+
+// A held attempt without a reported amount keeps exactly its bound.
+func TestHeldAttemptWithoutReportedAmountKeepsTheBound(t *testing.T) {
+	l := open(t)
+	ctx := context.Background()
+	out, err := l.Reserve(ctx, reserveInput("r-held-2", "fp-held-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkSent(ctx, out.AttemptPK, time.Unix(1_700_000_001, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Settle(ctx, SettleInput{AttemptPK: out.AttemptPK, State: StateHeld,
+		Now: time.Unix(1_700_000_002, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if booked, err := l.MonthBooked(ctx, testWindow); err != nil || booked != 1_000_000 {
+		t.Fatalf("month usd = %d, want the bound, err %v", booked, err)
+	}
+}
+
 func int64Ptr(v int64) *int64 { return &v }

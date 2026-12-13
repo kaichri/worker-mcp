@@ -701,14 +701,16 @@ func TestArgvAndChildEnvironment(t *testing.T) {
 		HomeExists bool     `json:"home_exists"`
 		ConfigDir  string   `json:"config_dir"`
 		WorkDir    string   `json:"work_dir"`
+		Stdin      string   `json:"stdin"`
+		ControlID  string   `json:"control_id"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		t.Fatalf("decode record: %v", err)
 	}
 
-	prompt := "scenario:record|" + record
 	wantArgv := []string{
 		"--print", "--output-format", "stream-json",
+		"--input-format", "stream-json",
 		"--model", a.cfg.Model,
 		"--reasoning-effort", a.cfg.Effort,
 		"--max-turns", "1",
@@ -723,13 +725,18 @@ func TestArgvAndChildEnvironment(t *testing.T) {
 		"--no-session-persistence",
 		"--cwd", rec.Cwd,
 		"--config-dir", rec.ConfigDir,
-		prompt,
 	}
 	if !slices.Equal(rec.Argv, wantArgv) {
 		t.Fatalf("argv =\n%v\nwant\n%v", rec.Argv, wantArgv)
 	}
 	if strings.Contains(strings.Join(rec.Argv, " "), a.cfg.Token) {
 		t.Fatal("the access token must not appear in argv")
+	}
+	if !strings.Contains(rec.Stdin, `"type":"control_request"`) || rec.ControlID == "" {
+		t.Fatalf("the session control request is missing: %q", rec.Stdin)
+	}
+	if got := userText(t, rec.Stdin); got != "scenario:record|"+record {
+		t.Fatalf("the order on the standard input = %q", got)
 	}
 
 	wantEnv := []string{
@@ -792,4 +799,228 @@ func under(path, root string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// userText returns the text of the user message in a recorded stdin payload.
+func userText(t *testing.T, stdin string) string {
+	t.Helper()
+	var text string
+	for _, line := range strings.Split(stdin, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var frame struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("stdin frame: %v", err)
+		}
+		if frame.Type != "user" {
+			continue
+		}
+		for _, block := range frame.Message.Content {
+			if block.Type == "text" {
+				text = block.Text
+			}
+		}
+	}
+	return text
+}
+
+// Regression: the order text must not be visible in the process argument list
+// or in the child environment of the runtime.
+func TestPromptIsNotVisibleInTheProcess(t *testing.T) {
+	a := newTestAdapter(t, nil)
+	record := filepath.Join(t.TempDir(), "record.json")
+	marker := "PROMPT-MARKER-8f2c1d"
+	req := provider.Request{Task: "scenario:record|" + record + "\n" + marker,
+		ModelID: "qoder-model-id", MaxOutputTokens: 256}
+
+	if _, err := a.Infer(context.Background(), req); err != nil {
+		t.Fatalf("infer: %v", err)
+	}
+	raw, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	var rec struct {
+		Argv  []string `json:"argv"`
+		Env   []string `json:"env"`
+		Stdin string   `json:"stdin"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatalf("decode record: %v", err)
+	}
+	for _, arg := range rec.Argv {
+		if strings.Contains(arg, marker) || strings.Contains(arg, "scenario:") {
+			t.Fatalf("the order text appeared in argv: %q", arg)
+		}
+	}
+	for _, entry := range rec.Env {
+		if strings.Contains(entry, marker) {
+			t.Fatalf("the order text appeared in the environment: %q", entry)
+		}
+	}
+	if !strings.Contains(rec.Stdin, marker) {
+		t.Fatalf("the order text did not arrive on the standard input: %q", rec.Stdin)
+	}
+}
+
+// The input frames of one order are the documented stream-json format: one
+// control request that opens the session and one user message.
+func TestBuildInputFrames(t *testing.T) {
+	payload, controlID, err := buildInput("the order")
+	if err != nil {
+		t.Fatalf("build input: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(payload), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("frames = %d, want 2: %q", len(lines), string(payload))
+	}
+	var control struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+		Request   struct {
+			Type string `json:"type"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &control); err != nil {
+		t.Fatalf("control frame: %v", err)
+	}
+	if control.Type != "control_request" || control.Request.Type != "initialize" ||
+		control.RequestID != controlID || controlID == "" {
+		t.Fatalf("control frame = %+v, want the initialize request %q", control, controlID)
+	}
+	var user struct {
+		Type    string `json:"type"`
+		UUID    string `json:"uuid"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &user); err != nil {
+		t.Fatalf("user frame: %v", err)
+	}
+	if user.Type != "user" || user.UUID == "" || user.Message.Role != "user" ||
+		len(user.Message.Content) != 1 || user.Message.Content[0].Text != "the order" {
+		t.Fatalf("user frame = %+v", user)
+	}
+}
+
+func TestBuildInputRejectsOversizedFrames(t *testing.T) {
+	if _, _, err := buildInput(strings.Repeat("a", maxInputBytes)); !errors.Is(err, errInputTooLarge) {
+		t.Fatalf("err = %v, want the frame limit", err)
+	}
+}
+
+// An answer is only accepted for an order that was completely handed over.
+func TestInputDeliveryGuard(t *testing.T) {
+	unconfirmed := newInputDelivery()
+	if err := unconfirmed.confirm(20 * time.Millisecond); !errors.Is(err, errInputUnconfirmed) {
+		t.Fatalf("err = %v, want an unconfirmed delivery", err)
+	}
+	delivered := newInputDelivery()
+	delivered.finish(nil)
+	if err := delivered.confirm(time.Second); err != nil {
+		t.Fatalf("a complete delivery was not confirmed: %v", err)
+	}
+	failed := newInputDelivery()
+	failed.finish(errors.New("broken pipe"))
+	if err := failed.confirm(time.Second); err == nil {
+		t.Fatal("a failed delivery was confirmed")
+	}
+}
+
+func TestControlFrames(t *testing.T) {
+	cases := []struct {
+		name     string
+		scenario string
+		code     string
+		scope    string
+		ok       bool
+	}{
+		{"acknowledged session request", "control_ack", "", "", true},
+		{"rejected session request", "control_error", provider.CodeUnexpectedAction, "control", false},
+		{"answer to a foreign request", "control_foreign", provider.CodeUnexpectedAction,
+			"control_response", false},
+		{"second answer", "control_twice", provider.CodeUnexpectedAction, "control_response", false},
+		{"request from the runtime", "control_request", provider.CodeUnexpectedAction, "control", false},
+		{"cancelled request", "control_cancel", provider.CodeUnexpectedAction, "control", false},
+		{"mirrored transcript", "transcript_mirror", provider.CodeUnexpectedAction, "control", false},
+		{"keep alive", "keep_alive", "", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &obsRecorder{}
+			a := newTestAdapter(t, func(c *Config) { c.Observer = rec.record })
+			res, err := a.Infer(context.Background(), request(tc.scenario, ""))
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("infer: %v", err)
+				}
+				if res.Content != "the answer" {
+					t.Fatalf("content = %q", res.Content)
+				}
+				obs := rec.get()
+				if tc.scenario == "control_ack" && !obs.ControlAcknowledged {
+					t.Fatalf("observation = %+v", obs)
+				}
+				if tc.scenario == "keep_alive" && obs.KeepAliveMessages != 1 {
+					t.Fatalf("observation = %+v", obs)
+				}
+				return
+			}
+			perr := providerError(t, err)
+			if perr.Code != tc.code || perr.Scope != tc.scope || !perr.Sent {
+				t.Fatalf("got %s/%s sent=%v, want %s/%s", perr.Code, perr.Scope, perr.Sent,
+					tc.code, tc.scope)
+			}
+			assertNoJobs(t, a.cfg.JobRoot)
+		})
+	}
+}
+
+// Regression: a job directory that cannot be removed must not replace the
+// classification of the original failure.
+func TestCleanupFailureKeepsTheOriginalClassification(t *testing.T) {
+	rec := &obsRecorder{}
+	a := newTestAdapter(t, func(c *Config) {
+		c.ResultTimeout = 300 * time.Millisecond
+		c.RemoveJob = func(string) error { return errors.New("directory is in use") }
+		c.Observer = rec.record
+	})
+
+	_, err := a.Infer(context.Background(), request("timeout", ""))
+	perr := providerError(t, err)
+	if perr.Code != provider.CodeTimeout || perr.Scope != "result" || !perr.Sent {
+		t.Fatalf("got %s/%s sent=%v, want a result timeout", perr.Code, perr.Scope, perr.Sent)
+	}
+	if !strings.Contains(perr.Detail, "job directory not removable") {
+		t.Fatalf("detail = %q, want the cleanup note", perr.Detail)
+	}
+	if !rec.get().CleanupFailed {
+		t.Fatalf("observation = %+v", rec.get())
+	}
+}
+
+func TestCleanupFailureStillFailsAUsableAnswer(t *testing.T) {
+	a := newTestAdapter(t, func(c *Config) {
+		c.RemoveJob = func(string) error { return errors.New("directory is in use") }
+	})
+
+	_, err := a.Infer(context.Background(), request("success", ""))
+	perr := providerError(t, err)
+	if perr.Code != provider.CodeInternal || perr.Scope != "cleanup" || !perr.Sent {
+		t.Fatalf("got %s/%s sent=%v", perr.Code, perr.Scope, perr.Sent)
+	}
 }

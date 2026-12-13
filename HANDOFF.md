@@ -16,7 +16,7 @@ Vollständig im [Implementierungs- und Qualifikationsbericht](docs/reviews/V0_0_
 | Sicherheit | `govulncheck` v1.11.0, DB 2026-12-11, ohne Befund |
 | Gefunden und behoben | Data Race und Überlebensrisiko eines Prozesses beim Abschalten während des Starts; Wiederholung eines verbuchten, fehlgeschlagenen Creditauftrags als „in Arbeit“ |
 | Nicht erzwungen | Sicherheitsgrenzen für den Qoder-Prozess: er erbt UID, Dateisystem und Netzwerk-Namespace des Core. Ein isolierter Adaptercontainer ist erforderlich und nicht implementiert |
-| Freigaben | Stufe A aus Messschritt 4 ist offline ausführbar; Stufe B und C erfordern den Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben |
+| Freigaben | Aus Messschritt 4 ist nur A-offline (A1–A4, A9–A11) offline ausführbar; A-container (A5–A8, A12) sowie Stufe B und C erfordern den Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben |
 
 ## Stand nach Messschritt 3
 
@@ -100,7 +100,7 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 3. TLS- und Proxy-Pfad, zweites LAN-Gerät und gesperrtes Netz prüfen.
 4. Vor einem NAS-Einsatz die Schritte aus [Deployment](DEPLOYMENT.md) abarbeiten, einschließlich Restore-Probe nach [Runbook](docs/runbooks/RESTORE.md) und 24-Stunden-Beobachtung.
 5. Vor der Netzkonfiguration die CK-MCP-Konfiguration analysieren und die [Netzabnahme](DEPLOYMENT.md) vollständig bestehen.
-6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen und der Adapter ist mit Mock-Prozessen qualifiziert. Messschritt 4 ist vorbereitet: Stufe A ist offline ausführbar, Stufe B und C erfordern zuerst den isolierten Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben.
+6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen und der Adapter ist mit Mock-Prozessen qualifiziert. Messschritt 4 ist vorbereitet: nur A-offline (A1–A4, A9–A11) ist offline ausführbar; A-container (A5–A8, A12) sowie Stufe B und C erfordern zuerst den isolierten Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben.
 7. Vor jeder Live-Freigabe der Qoder-Route: Adaptercontainer implementieren, Stufe C bestehen, danach Stufe B mit den Voraussetzungen aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md) durchführen.
 
 ## Betreiberentscheidungen

@@ -233,11 +233,23 @@ func serve(stderr io.Writer) error {
 		}
 	}
 	// Safety net: a provider owned process must not outlive the server.
+	finishShutdown(logger, service, prov)
+	logger.Info("shutdown complete")
+	return nil
+}
+
+// finishShutdown closes the provider and then waits until every order that was
+// already sent is written to the ledger. The ledger stays open until that
+// write is finished, so a late settlement is not cut off by the deferred close.
+func finishShutdown(logger *slog.Logger, service *execute.Service, prov provider.Provider) {
 	if closer, ok := prov.(interface{ Close() }); ok {
 		closer.Close()
 	}
-	logger.Info("shutdown complete")
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), service.SettleTimeout())
+	defer cancel()
+	if !service.WaitIdle(ctx) {
+		logger.Warn("order still in flight after the provider was closed; recovery closes it on the next start")
+	}
 }
 
 func buildProvider(cfg config.Config) (provider.Provider, error) {

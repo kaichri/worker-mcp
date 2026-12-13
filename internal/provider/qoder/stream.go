@@ -36,6 +36,14 @@ type message struct {
 	PermissionDenials        []json.RawMessage     `json:"permission_denials"`
 	StopReason               string                `json:"stop_reason"`
 	Usage                    *resultUsage          `json:"usage"`
+	Response                 *controlResponse      `json:"response"`
+}
+
+// controlResponse is the answer of the runtime to the control request that
+// opened the session.
+type controlResponse struct {
+	Subtype   string `json:"subtype"`
+	RequestID string `json:"request_id"`
 }
 
 type assistantBody struct {
@@ -76,6 +84,9 @@ type stream struct {
 	messages          int
 	initSeen          bool
 	initModel         string
+	controlID         string
+	controlAck        bool
+	keepAlives        int
 	toolsProvided     int
 	agentsProvided    int
 	skillsProvided    int
@@ -98,7 +109,7 @@ type stream struct {
 	modelKeys  []string
 }
 
-func newStream() *stream { return &stream{} }
+func newStream(controlID string) *stream { return &stream{controlID: controlID} }
 
 // consume parses complete lines. An empty line carries no message; every other
 // line must be one valid JSON message.
@@ -199,6 +210,22 @@ func (s *stream) add(m *message) *provider.Error {
 			s.modelKeys = append(s.modelKeys, key)
 		}
 		sort.Strings(s.modelKeys)
+	case "control_response":
+		// Only the answer to our own session request is accepted, and only once.
+		if m.Response == nil || s.controlAck || m.Response.RequestID != s.controlID {
+			return unexpected("control_response")
+		}
+		s.controlAck = true
+		if m.Response.Subtype != "success" {
+			return &provider.Error{Code: provider.CodeUnexpectedAction, Scope: "control", Sent: true,
+				Detail: "the runtime rejected the session control request"}
+		}
+	case "keep_alive":
+		s.keepAlives++
+	case "control_request", "control_cancel_request", "control_cancel", "transcript_mirror":
+		// The runtime must not ask the adapter for anything and must not mirror
+		// its transcript: both would leave the qualified path.
+		return unexpected("control")
 	default:
 		return unexpected("message")
 	}

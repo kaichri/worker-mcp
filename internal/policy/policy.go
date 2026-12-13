@@ -78,10 +78,14 @@ type Input struct {
 	CloudAllowed      bool
 	BudgetNano        int64
 	BudgetNanoCredits int64
-	TimeoutMS         int
-	MaxOutputTokens   int
-	Format            string
-	Fingerprint       string
+	// BudgetUSDRequested records that the caller named a USD cap. A credit
+	// route cannot honour it, so the order is rejected instead of silently
+	// ignoring the cap.
+	BudgetUSDRequested bool
+	TimeoutMS          int
+	MaxOutputTokens    int
+	Format             string
+	Fingerprint        string
 }
 
 // Violation is a normalized rejection with a short code and field.
@@ -195,6 +199,7 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 		if err != nil {
 			return in, &Violation{Code: CodeValidation, Field: "budget.usd", Detail: "invalid decimal"}
 		}
+		in.BudgetUSDRequested = true
 		if nano < lim.RequestLimitNano {
 			in.BudgetNano = nano
 		}
@@ -281,7 +286,7 @@ func Schema() json.RawMessage {
     "min_quality": {"type": "string", "enum": ["low", "standard", "high"]},
     "data_class": {"type": "string", "enum": ["synthetic", "approved", "business", "confidential", "personal"], "description": "Only synthetic or explicitly approved development data may leave the NAS."},
     "cloud_allowed": {"type": "boolean", "description": "Must be true for a cloud route. Default false."},
-    "budget": {"type": "object", "additionalProperties": false, "properties": {"usd": {"type": "string", "description": "Decimal USD cap for this order, e.g. 0.01"}, "credits": {"type": "string", "description": "Decimal credit cap for this order on a credit-billed route, e.g. 0.05. Separate unit, never converted into USD."}}},
+    "budget": {"type": "object", "additionalProperties": false, "properties": {"usd": {"type": "string", "description": "Decimal USD cap for this order, e.g. 0.01. Refused on a credit-billed route, which cannot honour it."}, "credits": {"type": "string", "description": "Decimal credit cap for this order on a credit-billed route, e.g. 0.05. Separate unit, never converted into USD."}}},
     "timeout_ms": {"type": "integer", "minimum": 1},
     "max_output_tokens": {"type": "integer", "minimum": 1},
     "format": {"type": "string", "enum": ["text", "json"]}
