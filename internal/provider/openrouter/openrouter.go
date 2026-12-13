@@ -279,9 +279,10 @@ type chatResponse struct {
 		} `json:"message"`
 	} `json:"choices"`
 	Usage *struct {
-		Cost             *json.Number `json:"cost"`
-		PromptTokens     *int64       `json:"prompt_tokens"`
-		CompletionTokens *int64       `json:"completion_tokens"`
+		Cost              *json.Number    `json:"cost"`
+		PromptTokens      *int64          `json:"prompt_tokens"`
+		CompletionTokens  *int64          `json:"completion_tokens"`
+		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
 	} `json:"usage"`
 	Error json.RawMessage `json:"error"`
 }
@@ -375,6 +376,7 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		if parsed.Usage.CompletionTokens != nil {
 			res.Usage.OutputTokens = parsed.Usage.CompletionTokens
 		}
+		res.Usage.ReasoningTokens = provider.ReportedReasoning(res.Usage.OutputTokens, parsed.Usage.CompletionDetails)
 		if parsed.Usage.Cost != nil && parsed.Usage.Cost.String() != "" {
 			cost, err := money.ParseUSD(parsed.Usage.Cost.String())
 			if err != nil {

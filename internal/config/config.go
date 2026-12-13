@@ -137,10 +137,10 @@ func Load(get func(string) string) (Config, error) {
 	if v, ok := usd(get, "WORKER_REQUEST_LIMIT_USD", "0.05", &errs); ok {
 		lim.RequestLimitNano = v
 	}
-	if lim.MaxTaskBytes < 1 || lim.MaxContextBytes < 1 || lim.MaxOutputTokens < 1 {
-		bad("task, context and output limits must be positive")
+	if lim.MaxTaskBytes < 1 || lim.MaxContextBytes < 1 || lim.MaxOutputTokens < 1 || lim.MaxOutputTokens > policy.MaxOutputTokens {
+		bad("task and context limits must be positive and output limit must be between 1 and %d", policy.MaxOutputTokens)
 	}
-	if lim.DefaultTimeoutMS < 1 || lim.MaxTimeoutMS < lim.DefaultTimeoutMS {
+	if lim.DefaultTimeoutMS < 1 || lim.MaxTimeoutMS < lim.DefaultTimeoutMS || lim.MaxTimeoutMS > 580_000 {
 		bad("timeout limits are inconsistent")
 	}
 	if lim.RequestLimitNano < 1 {
@@ -167,7 +167,7 @@ func Load(get func(string) string) (Config, error) {
 		Name:    text(get, "WORKER_PROFILE_NAME", "default"),
 		Quality: strings.ToLower(text(get, "WORKER_PROFILE_QUALITY", policy.QualityStandard)),
 	}
-	if v, ok := integer(get, "WORKER_DEFAULT_OUTPUT_TOKENS", 1024, &errs); ok {
+	if v, ok := integer(get, "WORKER_DEFAULT_OUTPUT_TOKENS", int64(min(2000, lim.MaxOutputTokens)), &errs); ok {
 		profile.DefaultOutputTokens = int(v)
 	}
 	switch profile.Quality {
@@ -218,10 +218,11 @@ func Load(get func(string) string) (Config, error) {
 		profile.Model = text(get, "WORKER_MOCK_MODEL", "mock-model")
 	case "local":
 		l := local.Config{
-			BaseURL:         strings.TrimSpace(get("WORKER_LOCAL_BASE_URL")),
-			Model:           strings.TrimSpace(get("WORKER_LOCAL_MODEL")),
-			ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_REASONING_EFFORT"))),
-			AllowedNets:     list(get, "WORKER_LOCAL_ALLOWED_NETS", nil),
+			BaseURL:                 strings.TrimSpace(get("WORKER_LOCAL_BASE_URL")),
+			Model:                   strings.TrimSpace(get("WORKER_LOCAL_MODEL")),
+			ReasoningEffort:         strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_REASONING_EFFORT"))),
+			AllowedNets:             list(get, "WORKER_LOCAL_ALLOWED_NETS", nil),
+			AllowedReasoningEfforts: list(get, "WORKER_LOCAL_ALLOWED_REASONING_EFFORTS", nil),
 		}
 		if v, ok := integer(get, "WORKER_LOCAL_CONTEXT_TOKENS", 0, &errs); ok {
 			l.ContextTokens = int(v)
@@ -240,6 +241,13 @@ func Load(get func(string) string) (Config, error) {
 		if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
 			bad("WORKER_LOCAL_CALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS")
 		}
+		for _, effort := range l.AllowedReasoningEfforts {
+			if !local.SupportsReasoningEffort(effort) {
+				bad("WORKER_LOCAL_ALLOWED_REASONING_EFFORTS contains an unsupported level")
+			}
+		}
+		profile.ReasoningEfforts = l.AllowedReasoningEfforts
+		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(l.CallTimeout.Milliseconds()))
 		cfg.Provider.Local = l
 		profile.Provider = "local"
 		profile.Model = l.Model
@@ -301,6 +309,7 @@ func Load(get func(string) string) (Config, error) {
 		if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
 			bad("WORKER_OR_REASONING_EFFORT needs a positive WORKER_OR_REASONING_OUTPUT_BOUND")
 		}
+		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(or.CallTimeout.Milliseconds()))
 		cfg.Provider.OpenRouter = or
 		profile.Provider = "openrouter"
 		profile.Model = or.Model
@@ -367,12 +376,21 @@ func Load(get func(string) string) (Config, error) {
 		if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
 			bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
 		}
+		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(q.RequestTimeout.Milliseconds()))
+		if q.Expect.MaxOutputTokens > 0 {
+			lim.MaxOutputTokens = min(lim.MaxOutputTokens, q.Expect.MaxOutputTokens)
+		}
 		cfg.Provider.Qoder = q
 		profile.Provider = "qoder"
 		profile.Model = q.Expect.Model
 	default:
 		bad("WORKER_PROVIDER must be mock, local, openrouter or qoder")
 	}
+	// Defaults follow this route's effective limits. Explicit orders outside
+	// those limits are rejected by the policy before reservation or inference.
+	lim.DefaultTimeoutMS = min(lim.DefaultTimeoutMS, lim.MaxTimeoutMS)
+	profile.DefaultOutputTokens = min(profile.DefaultOutputTokens, lim.MaxOutputTokens)
+	cfg.Limits = lim
 	cfg.Profile = profile
 
 	if len(errs) > 0 {

@@ -179,3 +179,31 @@ func TestToolDescriptionIsShort(t *testing.T) {
 		t.Errorf("tool description is %d bytes", len(ToolDescription()))
 	}
 }
+func TestPhase2ExplicitBoundsAndEffortIdentity(t *testing.T) {
+	lim := testLimits()
+	lim.MaxOutputTokens, lim.MaxTimeoutMS = MaxOutputTokens, 240000
+	profiles := testProfiles()
+	p := profiles["local"]
+	p.ReasoningEfforts = []string{"none", "low"}
+	profiles["local"] = p
+	const base = `{"request_id":"r","task":"t","profile":"local","min_quality":"low","timeout_ms":240000`
+	parse := func(tail string) (Input, *Violation) {
+		return Parse(json.RawMessage(base+tail+`}`), lim, profiles, "local")
+	}
+	large, violation := parse(`,"max_output_tokens":16384`)
+	if violation != nil || large.MaxOutputTokens != 16384 || large.TimeoutMS != 240000 {
+		t.Fatalf("explicit bounds lost: %+v, %+v", large, violation)
+	}
+	_, violation = parse(`,"max_output_tokens":16385`)
+	if violation == nil || violation.Maximum == nil || *violation.Maximum != 16384 {
+		t.Fatalf("wrong output-limit diagnosis: %+v", violation)
+	}
+	none, violation := parse(`,"max_output_tokens":16384,"reasoning_effort":"none"`)
+	if violation != nil || none.ReasoningEffort != "none" || none.Fingerprint == large.Fingerprint {
+		t.Fatalf("effort not fingerprinted: %+v, %+v", none, violation)
+	}
+	_, violation = parse(`,"reasoning_effort":"high"`)
+	if violation == nil || violation.Field != "reasoning_effort" || len(violation.Allowed) != 2 {
+		t.Fatalf("wrong effort diagnosis: %+v", violation)
+	}
+}

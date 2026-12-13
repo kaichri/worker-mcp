@@ -660,3 +660,26 @@ func TestInferReturnsOnlyTheAnswerOfAReasoningEngine(t *testing.T) {
 		t.Errorf("a local order stays free even with reported tokens: %+v", result.Usage)
 	}
 }
+func TestInferPhase2EffortOverrideAndReportedReasoning(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":4}}}`
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.ReasoningEffort = "high"
+		cfg.AllowedReasoningEfforts = []string{"none"}
+	})
+	req := request()
+	req.MaxOutputTokens, req.ReasoningEffort = 16384, "none"
+	res, err := adapter.Infer(context.Background(), req)
+	if err != nil || res.Usage.ReasoningTokens == nil || *res.Usage.ReasoningTokens != 4 {
+		t.Fatalf("provider usage was lost: %+v, %v", res.Usage, err)
+	}
+	body, _ := stub.chatRequest()
+	if !strings.Contains(string(body), `"reasoning_effort":"none"`) || !strings.Contains(string(body), `"max_tokens":16384`) {
+		t.Fatalf("incorrect provider payload: %s", body)
+	}
+	req.ReasoningEffort = "low"
+	_, err = adapter.Infer(context.Background(), req)
+	if perr := mustProviderError(t, err); perr.Sent || adapter.Chats() != 1 {
+		t.Fatalf("unapproved override reached the engine: %+v", perr)
+	}
+}

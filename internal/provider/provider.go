@@ -3,6 +3,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -78,11 +79,24 @@ type CreditUsage struct {
 
 // Usage carries reported consumption. A nil field means unknown, never zero.
 type Usage struct {
-	InputTokens  *int64
-	OutputTokens *int64
-	CostNanoUSD  *int64
-	CostSource   string
-	Credits      *CreditUsage
+	InputTokens     *int64
+	OutputTokens    *int64
+	ReasoningTokens *int64
+	CostNanoUSD     *int64
+	CostSource      string
+	Credits         *CreditUsage
+}
+
+// ReportedReasoning accepts only a subset of a known total completion count.
+func ReportedReasoning(total *int64, details json.RawMessage) *int64 {
+	var breakdown struct {
+		Reasoning *int64 `json:"reasoning_tokens"`
+	}
+	if total == nil || len(details) == 0 || json.Unmarshal(details, &breakdown) != nil ||
+		breakdown.Reasoning == nil || *breakdown.Reasoning < 0 || *breakdown.Reasoning > *total {
+		return nil
+	}
+	return breakdown.Reasoning
 }
 
 // Result is the normalized provider answer, whose content may be incomplete or unusable.

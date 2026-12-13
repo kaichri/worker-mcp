@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"worker-mcp/internal/money"
 )
+
+const MaxOutputTokens = 16_384
 
 const (
 	DataSynthetic    = "synthetic"
@@ -54,6 +57,7 @@ type Profile struct {
 	Provider            string
 	Model               string
 	DefaultOutputTokens int
+	ReasoningEfforts    []string
 }
 
 // Limits are the server-side ceilings that input cannot exceed.
@@ -85,14 +89,18 @@ type Input struct {
 	TimeoutMS          int
 	MaxOutputTokens    int
 	Format             string
+	ReasoningEffort    string
 	Fingerprint        string
 }
 
 // Violation is a normalized rejection with a short code and field.
 type Violation struct {
-	Code   string
-	Field  string
-	Detail string
+	Code    string
+	Field   string
+	Detail  string
+	Minimum *int
+	Maximum *int
+	Allowed []string
 }
 
 type rawBudget struct {
@@ -112,6 +120,7 @@ type rawInput struct {
 	TimeoutMS       *int       `json:"timeout_ms"`
 	MaxOutputTokens *int       `json:"max_output_tokens"`
 	Format          *string    `json:"format"`
+	ReasoningEffort *string    `json:"reasoning_effort"`
 }
 
 // Parse validates raw tool arguments against limits and profiles.
@@ -222,7 +231,7 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 		in.TimeoutMS = *r.TimeoutMS
 	}
 	if in.TimeoutMS < 1 || in.TimeoutMS > lim.MaxTimeoutMS {
-		return in, &Violation{Code: CodeValidation, Field: "timeout_ms", Detail: "out of range"}
+		return in, &Violation{Code: CodeValidation, Field: "timeout_ms", Detail: "timeout outside the supported range", Minimum: intPointer(1), Maximum: &lim.MaxTimeoutMS}
 	}
 
 	in.MaxOutputTokens = profile.DefaultOutputTokens
@@ -230,7 +239,7 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 		in.MaxOutputTokens = *r.MaxOutputTokens
 	}
 	if in.MaxOutputTokens < 1 || in.MaxOutputTokens > lim.MaxOutputTokens {
-		return in, &Violation{Code: CodeValidation, Field: "max_output_tokens", Detail: "out of range"}
+		return in, &Violation{Code: CodeValidation, Field: "max_output_tokens", Detail: "output budget outside the supported range", Minimum: intPointer(1), Maximum: &lim.MaxOutputTokens}
 	}
 
 	in.Format = "text"
@@ -238,12 +247,21 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 		in.Format = *r.Format
 	}
 	if in.Format != "text" && in.Format != "json" {
-		return in, &Violation{Code: CodeValidation, Field: "format", Detail: "unknown format"}
+		return in, &Violation{Code: CodeValidation, Field: "format", Detail: "unknown format", Allowed: []string{"text", "json"}}
 	}
 
+	if r.ReasoningEffort != nil {
+		if !slices.Contains(profile.ReasoningEfforts, *r.ReasoningEffort) {
+			return in, &Violation{Code: CodeValidation, Field: "reasoning_effort",
+				Detail: "effort is not enabled for this route", Allowed: profile.ReasoningEfforts}
+		}
+		in.ReasoningEffort = *r.ReasoningEffort
+	}
 	in.Fingerprint = fingerprint(in)
 	return in, nil
 }
+
+func intPointer(value int) *int { return &value }
 
 func checkText(s string, maxBytes int) string {
 	if s == "" {
@@ -269,6 +287,10 @@ func fingerprint(in Input) string {
 		in.Profile, in.MinQuality, in.DataClass, in.CloudAllowed, in.Format, in.BudgetNano,
 		in.BudgetNanoCredits, in.TimeoutMS, in.MaxOutputTokens, len(in.Task), in.Task,
 		len(in.Context), in.Context)
+	// Keep the v3 hash byte-for-byte identical for historical orders.
+	if in.ReasoningEffort != "" {
+		fmt.Fprintf(h, "\nreasoning_effort=%s", in.ReasoningEffort)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -284,7 +306,7 @@ func Schema() json.RawMessage {
     "context": {"type": "string", "maxLength": 16000, "description": "Minimal needed excerpt. Omit if unnecessary. The server enforces a byte limit; multi-byte characters count per byte."},
     "profile": {"type": "string", "description": "Configured route name. Omit for the default profile."},
     "min_quality": {"type": "string", "enum": ["low", "standard", "high"]},
-    "data_class": {"type": "string", "enum": ["synthetic", "approved", "business", "confidential", "personal"], "description": "Only synthetic or explicitly approved development data may leave the NAS."},
+    "data_class": {"type": "string", "enum": ["synthetic", "approved"], "description": "Only synthetic or explicitly approved development data may leave the NAS."},
     "cloud_allowed": {"type": "boolean", "description": "Must be true for a cloud route. Default false."},
     "budget": {"type": "object", "additionalProperties": false, "properties": {"usd": {"type": "string", "description": "Decimal USD cap for this order, e.g. 0.01. Refused on a credit-billed route, which cannot honour it."}, "credits": {"type": "string", "description": "Decimal credit cap for this order on a credit-billed route, e.g. 0.05. Separate unit, never converted into USD."}}},
     "timeout_ms": {"type": "integer", "minimum": 1},
@@ -292,6 +314,36 @@ func Schema() json.RawMessage {
     "format": {"type": "string", "enum": ["text", "json"]}
   }
 }`)
+}
+
+// ConfiguredSchema exposes the same limits and model allowlist used during parsing.
+func ConfiguredSchema(lim Limits, profile Profile) json.RawMessage {
+	var schema struct {
+		Type                 string                    `json:"type"`
+		AdditionalProperties bool                      `json:"additionalProperties"`
+		Required             []string                  `json:"required"`
+		Properties           map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(Schema(), &schema); err != nil {
+		panic(err) // Schema is a static constant.
+	}
+	p := schema.Properties
+	p["max_output_tokens"]["maximum"], p["max_output_tokens"]["default"] = lim.MaxOutputTokens, profile.DefaultOutputTokens
+	p["timeout_ms"]["maximum"], p["timeout_ms"]["default"] = lim.MaxTimeoutMS, lim.DefaultTimeoutMS
+	p["task"]["maxLength"], p["context"]["maxLength"] = lim.MaxTaskBytes, lim.MaxContextBytes
+	p["task"]["minLength"], p["context"]["minLength"] = 1, 1
+	p["request_id"]["pattern"] = requestIDPattern.String()
+	p["format"]["default"], p["data_class"]["default"], p["cloud_allowed"]["default"] = "text", "synthetic", false
+	p["profile"]["default"], p["min_quality"]["default"] = profile.Name, QualityStandard
+	if len(profile.ReasoningEfforts) > 0 {
+		p["reasoning_effort"] = map[string]any{"type": "string", "enum": profile.ReasoningEfforts,
+			"description": "Optional model effort. Omit to keep the configured provider default."}
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		panic(err)
+	}
+	return raw
 }
 
 // ToolDescription is the advertised purpose of worker_execute.

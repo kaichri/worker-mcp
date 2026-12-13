@@ -84,6 +84,7 @@ func newLocalFixture(t *testing.T, route *noMeteringRoute) *localFixture {
 		Profiles: map[string]policy.Profile{testProfile: {
 			Name: testProfile, Quality: policy.QualityStandard, Cloud: false,
 			Provider: "local", Model: "glm-5.3-flash", DefaultOutputTokens: 256,
+			ReasoningEfforts: []string{"none", "low"},
 		}},
 		DefaultProfile: testProfile,
 		Limits:         testLimits(),
@@ -340,5 +341,18 @@ func TestResultQualityAndLedgerReplay(t *testing.T) {
 				t.Fatalf("booked tokens: %d / %d", bookedIn, bookedOut)
 			}
 		})
+	}
+}
+func TestReasoningEffortIsBoundToTheLedgerIdentity(t *testing.T) {
+	f := newLocalFixture(t, &noMeteringRoute{answer: freeAnswer()})
+	raw := json.RawMessage(`{"request_id":"effort","task":"t","reasoning_effort":"none"}`)
+	first, replay := f.run(t, raw), f.run(t, raw)
+	if first.IsError() || first.ReasoningEffort != "none" || !replay.Duplicate || replay.ReasoningEffort != "none" {
+		t.Fatalf("effort missing in stored outcome: %s / %s", first.JSON(), replay.JSON())
+	}
+	changed := f.run(t, json.RawMessage(`{"request_id":"effort","task":"t","reasoning_effort":"low"}`))
+	if changed.Error == nil || changed.Error.Code != execute.CodeDuplicateMismatch ||
+		changed.ProviderDispatch != "not_sent" || f.route.calls.Load() != 1 {
+		t.Fatalf("effort changed on a previously sent order: %s", changed.JSON())
 	}
 }

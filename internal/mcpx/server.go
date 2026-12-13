@@ -42,7 +42,7 @@ func Handler(cfg Config) http.Handler {
 	server.AddTool(&mcp.Tool{
 		Name:        ToolName,
 		Description: policy.ToolDescription(),
-		InputSchema: policy.Schema(),
+		InputSchema: cfg.Service.InputSchema(),
 	}, toolHandler(cfg))
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		JSONResponse:                 true,

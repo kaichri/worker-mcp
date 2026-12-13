@@ -40,12 +40,13 @@ const defaultSettleTimeout = 5 * time.Second
 
 // Usage is the compact consumption report. Absent fields are unknown, never zero.
 type Usage struct {
-	InputTokens  *int64     `json:"input_tokens,omitempty"`
-	OutputTokens *int64     `json:"output_tokens,omitempty"`
-	CostUSD      string     `json:"cost_usd,omitempty"`
-	CostSource   string     `json:"cost_source,omitempty"`
-	ReservedUSD  string     `json:"reserved_usd,omitempty"`
-	Credits      *CreditOut `json:"credits,omitempty"`
+	InputTokens     *int64     `json:"input_tokens,omitempty"`
+	ReasoningTokens *int64     `json:"reasoning_tokens,omitempty"`
+	OutputTokens    *int64     `json:"output_tokens,omitempty"`
+	CostUSD         string     `json:"cost_usd,omitempty"`
+	CostSource      string     `json:"cost_source,omitempty"`
+	ReservedUSD     string     `json:"reserved_usd,omitempty"`
+	Credits         *CreditOut `json:"credits,omitempty"`
 }
 
 // CreditOut is the consumption in the separate credit unit. USD and credits are
@@ -60,9 +61,12 @@ type CreditOut struct {
 
 // ErrorOut is a normalized failure without provider raw text.
 type ErrorOut struct {
-	Code   string `json:"code"`
-	Scope  string `json:"scope,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Code    string   `json:"code"`
+	Scope   string   `json:"scope,omitempty"`
+	Detail  string   `json:"detail,omitempty"`
+	Minimum *int     `json:"minimum,omitempty"`
+	Maximum *int     `json:"maximum,omitempty"`
+	Allowed []string `json:"allowed,omitempty"`
 }
 
 // Response is the compact tool answer.
@@ -72,6 +76,7 @@ type Response struct {
 	Result           string    `json:"result,omitempty"`
 	ResultStatus     string    `json:"result_status,omitempty"`
 	FinishReason     string    `json:"finish_reason,omitempty"`
+	ReasoningEffort  string    `json:"reasoning_effort,omitempty"`
 	ProviderDispatch string    `json:"provider_dispatch"`
 	Format           string    `json:"format,omitempty"`
 	Provider         string    `json:"provider,omitempty"`
@@ -142,6 +147,10 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
+func (s *Service) InputSchema() json.RawMessage {
+	return policy.ConfiguredSchema(s.cfg.Limits, s.cfg.Profiles[s.cfg.DefaultProfile])
+}
+
 // Accepting reports whether new orders are taken.
 func (s *Service) Accepting() bool { return s.accepting.Load() }
 
@@ -170,7 +179,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 	in, violation := policy.Parse(raw, s.cfg.Limits, s.cfg.Profiles, s.cfg.DefaultProfile)
 	if violation != nil {
-		return reject(in.RequestID, violation.Code, violation.Field, violation.Detail, 0)
+		resp := reject(in.RequestID, violation.Code, violation.Field, violation.Detail, 0)
+		resp.Error.Minimum, resp.Error.Maximum, resp.Error.Allowed = violation.Minimum, violation.Maximum, violation.Allowed
+		return resp
 	}
 	profile := s.cfg.Profiles[in.Profile]
 	prov := s.cfg.Provider
@@ -185,6 +196,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		ModelID:         profile.Model,
 		MaxOutputTokens: in.MaxOutputTokens,
 		Format:          in.Format,
+		ReasoningEffort: in.ReasoningEffort,
 	}
 	estimate, err := prov.Estimate(req)
 	credits := estimate.Credits
@@ -210,20 +222,23 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		boundCredits = credits.Bound
 	}
 
+	orderCtx, cancel := context.WithTimeout(ctx, time.Duration(in.TimeoutMS)*time.Millisecond)
+	defer cancel()
 	select {
 	case s.slot <- struct{}{}:
 		defer func() { <-s.slot }()
-	case <-ctx.Done():
-		return reject(in.RequestID, provider.CodeCancelled, "request", "not started", 0)
+	case <-orderCtx.Done():
+		code := provider.CodeCancelled
+		if errors.Is(orderCtx.Err(), context.DeadlineExceeded) {
+			code = provider.CodeTimeout
+		}
+		return reject(in.RequestID, code, "request", "order expired while waiting for the execution slot", 0)
 	}
 	if !s.Accepting() {
 		// The shutdown began while the order waited for the execution slot.
 		// Nothing was reserved, so the order ends without touching the ledger.
 		return reject(in.RequestID, CodeShuttingDown, "", "no new orders", 0)
 	}
-
-	orderCtx, cancel := context.WithTimeout(ctx, time.Duration(in.TimeoutMS)*time.Millisecond)
-	defer cancel()
 
 	reserveCtx, cancelReserve := s.settleCtx()
 	outcome, err := s.cfg.Ledger.Reserve(reserveCtx, ledger.ReserveInput{
@@ -379,6 +394,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			}
 		}
 		resp.Provider = prov.Name()
+		resp.ReasoningEffort = in.ReasoningEffort
 		resp.Model = profile.Model
 		settle := ledger.SettleInput{
 			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
@@ -442,12 +458,13 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		// replay reports UNRESOLVED_BILLING instead of repeating a transient
 		// provider error. A booked attempt has a final outcome and is replayed.
 		stored := ""
-		if settle.InputTokens != nil || settle.OutputTokens != nil {
+		if sent && perr != nil && perr.Usage != nil && (settle.InputTokens != nil || settle.OutputTokens != nil || perr.Usage.ReasoningTokens != nil) {
 			if resp.Usage == nil {
 				resp.Usage = &Usage{CostSource: settle.CostSource}
 			}
 			resp.Usage.InputTokens = settle.InputTokens
 			resp.Usage.OutputTokens = settle.OutputTokens
+			resp.Usage.ReasoningTokens = perr.Usage.ReasoningTokens
 		}
 		if settle.State != ledger.StateHeld {
 			stored = resp.JSON()
@@ -462,6 +479,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		Status:           "ok",
 		Result:           result.Content,
 		FinishReason:     result.FinishReason,
+		ReasoningEffort:  in.ReasoningEffort,
 		ProviderDispatch: "sent",
 		Format:           in.Format,
 		Provider:         prov.Name(),
@@ -472,9 +490,10 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		Reason:           "profile " + in.Profile,
 	}
 	usage := &Usage{
-		InputTokens:  result.Usage.InputTokens,
-		OutputTokens: result.Usage.OutputTokens,
-		CostSource:   result.Usage.CostSource,
+		InputTokens:     result.Usage.InputTokens,
+		OutputTokens:    result.Usage.OutputTokens,
+		ReasoningTokens: result.Usage.ReasoningTokens,
+		CostSource:      result.Usage.CostSource,
 	}
 	if bound > 0 {
 		usage.ReservedUSD = money.FormatUSD(bound)

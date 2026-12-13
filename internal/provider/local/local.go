@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,10 @@ const (
 // reasoningEfforts are the effort levels the adapter forwards. Any other value
 // is a configuration typo and is refused at startup instead of reaching the
 // engine.
+func SupportsReasoningEffort(effort string) bool {
+	return effort == "none" || effort == "max" || reasoningEfforts[effort]
+}
+
 var reasoningEfforts = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true}
 
 // unloadedStatuses are the catalog states that say the model cannot answer right
@@ -52,12 +57,13 @@ var unloadedStatuses = map[string]bool{
 // Config is one static endpoint with one model. Several engines at the same
 // time need several instances; a running adapter never switches its model.
 type Config struct {
-	BaseURL         string
-	Model           string
-	ContextTokens   int
-	ReasoningEffort string
-	CallTimeout     time.Duration
-	DialTimeout     time.Duration
+	BaseURL                 string
+	Model                   string
+	ContextTokens           int
+	ReasoningEffort         string
+	AllowedReasoningEfforts []string
+	CallTimeout             time.Duration
+	DialTimeout             time.Duration
 	// AllowedNets adds networks to the local ranges. Only an operator decision
 	// puts an endpoint outside them.
 	AllowedNets []string
@@ -86,7 +92,7 @@ func New(cfg Config) (*Adapter, error) {
 	}
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	cfg.ReasoningEffort = strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
-	if cfg.ReasoningEffort != "" && !reasoningEfforts[cfg.ReasoningEffort] {
+	if cfg.ReasoningEffort != "" && !SupportsReasoningEffort(cfg.ReasoningEffort) {
 		return nil, fmt.Errorf("local: unknown reasoning effort %q", cfg.ReasoningEffort)
 	}
 	if cfg.CallTimeout <= 0 {
@@ -286,13 +292,18 @@ type chatResponse struct {
 		} `json:"message"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     *int64 `json:"prompt_tokens"`
-		CompletionTokens *int64 `json:"completion_tokens"`
+		PromptTokens      *int64          `json:"prompt_tokens"`
+		CompletionTokens  *int64          `json:"completion_tokens"`
+		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
 	} `json:"usage"`
 	Error json.RawMessage `json:"error"`
 }
 
 func (a *Adapter) payload(req provider.Request) chatPayload {
+	effort := req.ReasoningEffort
+	if effort == "" {
+		effort = a.cfg.ReasoningEffort
+	}
 	payload := chatPayload{
 		Model: a.cfg.Model,
 		Messages: []chatMessage{
@@ -301,7 +312,7 @@ func (a *Adapter) payload(req provider.Request) chatPayload {
 		},
 		MaxTokens:       req.MaxOutputTokens,
 		Stream:          false,
-		ReasoningEffort: a.cfg.ReasoningEffort,
+		ReasoningEffort: effort,
 	}
 	return payload
 }
@@ -312,6 +323,11 @@ func (a *Adapter) payload(req provider.Request) chatPayload {
 func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return provider.Result{}, contextError(err)
+	}
+	if req.ReasoningEffort != "" && (!SupportsReasoningEffort(req.ReasoningEffort) ||
+		!slices.Contains(a.cfg.AllowedReasoningEfforts, req.ReasoningEffort)) {
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "reasoning_effort",
+			Detail: "effort is not enabled for this route"}
 	}
 	encoded, err := json.Marshal(a.payload(req))
 	if err != nil {
@@ -379,6 +395,7 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		if parsed.Usage.CompletionTokens != nil {
 			res.Usage.OutputTokens = parsed.Usage.CompletionTokens
 		}
+		res.Usage.ReasoningTokens = provider.ReportedReasoning(res.Usage.OutputTokens, parsed.Usage.CompletionDetails)
 	}
 	if len(parsed.Choices) == 1 {
 		res.FinishReason = parsed.Choices[0].FinishReason

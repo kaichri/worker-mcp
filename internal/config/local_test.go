@@ -133,3 +133,18 @@ func TestLocalProviderNeedsNoCloudCredentials(t *testing.T) {
 		t.Errorf("unexpected reasoning effort: %+v", cfg.Provider.Local)
 	}
 }
+func TestLocalConfiguredPhase2Limits(t *testing.T) {
+	cfg, err := Load(func(key string) string {
+		return localEnv(map[string]string{
+			"WORKER_MAX_OUTPUT_TOKENS": "16384", "WORKER_MAX_TIMEOUT_MS": "240000",
+			"WORKER_LOCAL_CALL_TIMEOUT_MS": "210000", "WORKER_LOCAL_ALLOWED_REASONING_EFFORTS": "none,low,max",
+		})[key]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.MaxOutputTokens != 16384 || cfg.Limits.MaxTimeoutMS != 210000 ||
+		cfg.Profile.DefaultOutputTokens != 2000 || len(cfg.Profile.ReasoningEfforts) != 3 {
+		t.Fatalf("unexpected limits or profile: %+v / %+v", cfg.Limits, cfg.Profile)
+	}
+}
