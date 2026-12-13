@@ -584,8 +584,43 @@ expect_eq "recovery.order_ok" "$(field "$ANSWER" status)" "ok"
 expect_eq "recovery.runtime_calls" "$(records | grep -c '"pid"')" "1"
 
 # --------------------------------------------------------------- cancellation
+#
+# The two layers are measured apart. The adapter owns the runtime process, so an
+# abort on the control channel has to end that process at once. The core serves
+# MCP clients over HTTP, and the MCP SDK only ties the handler context to the
+# connection of a client that speaks protocol version 2026-07-28 or newer; the
+# clients of this project use 2025-06-18, so an abort inside the core runs the
+# order to its configured limit. Both cases must leave no process and no job
+# directory behind, and neither may send the order a second time.
 
-log "== cancellation"
+log "== cancellation on the control channel"
+set_mode hang
+clear_records
+ABORT_ORDER='{"protocol_version":1,"request_id":"q-abort-1","task":"abort order","model":"Qwen3.8-Flash","model_id":"qfmodel","max_output_tokens":64,"format":"text","timeout_ms":20000}'
+uds --method POST --path /v1/infer --secret-file /run/secrets.shared/worker_qoder_adapter \
+  --timeout 2s --body "$ABORT_ORDER" >"$WORK/abort-answer.txt" 2>&1
+sleep 3
+ABORT_LOG="$(docker logs "$ADAPTER" 2>&1 | grep 'q-abort-1' | tail -1)"
+expect_contains "abort.adapter_reported_cancellation" "$ABORT_LOG" "PROVIDER_CANCELLED"
+ABORT_MS="$(printf '%s' "$ABORT_LOG" | "$PY" -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("duration_ms", -1))
+except Exception:
+    print(-1)' 2>/dev/null)"
+ABORT_OK=1
+case "${ABORT_MS:-}" in
+  '') : ;;
+  *[!0-9]*) : ;;
+  *) [ "$ABORT_MS" -gt 0 ] && [ "$ABORT_MS" -lt 8000 ] && ABORT_OK=0 ;;
+esac
+check "abort.ended_well_before_the_order_timeout" "$ABORT_OK" "duration_ms=${ABORT_MS:-none}"
+expect_eq "abort.process_ended" "$(procs | grep -c mock-qoder-cli)" "0"
+expect_eq "abort.job_root_empty" "$(advexec 'ls -A /tmp/worker-qoder 2>/dev/null | wc -l')" "0"
+expect_contains "abort.duplicate_id_stays_reserved" \
+  "$(uds --method POST --path /v1/infer --timeout 5s --secret-file /run/secrets.shared/worker_qoder_adapter --body "$ABORT_ORDER")" "status=409"
+expect_eq "abort.no_second_runtime_call" "$(records | grep -c '"pid"')" "1"
+
+log "== cancellation through the core"
 set_mode hang
 clear_records
 "$PY" scripts/qual_mcp.py --url "$URL" --token "$TOKEN" --request-id q-cancel-1 \
@@ -593,11 +628,12 @@ clear_records
 CANCEL_PID=$!
 sleep 2
 kill "$CANCEL_PID" >/dev/null 2>&1
-sleep 3
+sleep 4
 expect_eq "cancel.process_ended" "$(procs | grep -c mock-qoder-cli)" "0"
 expect_eq "cancel.job_root_empty" "$(advexec 'ls -A /tmp/worker-qoder 2>/dev/null | wc -l')" "0"
 CANCEL_LOG="$(docker logs "$ADAPTER" 2>&1 | grep 'q-cancel-1' | tail -1)"
-expect_contains "cancel.adapter_reported_cancellation" "$CANCEL_LOG" "PROVIDER_CANCELLED"
+expect_contains "cancel.order_ran_to_the_result_limit" "$CANCEL_LOG" "PROVIDER_TIMEOUT"
+expect_eq "cancel.no_second_runtime_call" "$(records | grep -c '"pid"')" "1"
 
 # ------------------------------------------------------------------- summary
 

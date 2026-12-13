@@ -773,12 +773,12 @@ func TestTimeoutEndsTheOrder(t *testing.T) {
 
 func TestConnectionCloseCancelsTheOrder(t *testing.T) {
 	started := make(chan struct{})
-	cancelled := make(chan struct{})
+	cancelled := make(chan error, 1)
 	rt := &stubRuntime{
 		infer: func(ctx context.Context, _ provider.Request) (provider.Result, error) {
 			close(started)
 			<-ctx.Done()
-			close(cancelled)
+			cancelled <- ctx.Err()
 			return provider.Result{}, &provider.Error{
 				Code: provider.CodeCancelled, Scope: "process", Sent: true,
 				Detail: "order cancelled",
@@ -787,10 +787,15 @@ func TestConnectionCloseCancelsTheOrder(t *testing.T) {
 	}
 	_, socket, _ := startServer(t, rt, nil)
 
+	order := validOrder()
+	// The deadline sits above every wait below, so only a closed connection can
+	// end the order while this test is still running.
+	order.TimeoutMS = 5_000
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://adapter"+qoderapi.InferPath,
-		bytes.NewReader(mustJSON(t, validOrder())))
+		bytes.NewReader(mustJSON(t, order)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,13 +810,16 @@ func TestConnectionCloseCancelsTheOrder(t *testing.T) {
 
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("the order did not start")
 	}
 	cancel()
 	select {
-	case <-cancelled:
-	case <-time.After(5 * time.Second):
+	case err := <-cancelled:
+		if err != context.Canceled {
+			t.Errorf("the order ended with %v, want a cancelled context", err)
+		}
+	case <-time.After(3 * time.Second):
 		t.Fatal("the runtime was not cancelled")
 	}
 }
