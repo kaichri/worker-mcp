@@ -1,6 +1,24 @@
-# Übergabe · v0.0.3 nach der lokalen Modellintegration
+# Übergabe · v0.0.4 nach der Vorbereitung des Synology-Deployments
 
-**13.12.2026 · STOP nach Qualifikation von v0.0.3.** Stand: `86f85b7` (unabhängige Nachprüfung zu v0.0.2, unverändert gesichert) und dieser Commit (lokale Modellintegration, Berichte und Dokumentation). Umfang, Messstände und Grenzen im [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md).
+**13.12.2026 · Freigabe für das kontrollierte Deployment erteilt, Installation läuft.** Stand: `c3cfc06` (unabhängige Nachprüfung zu v0.0.3, unverändert gesichert) und dieser Commit (Erstinstallation vorbereitet, Ausgang `6443fa4`). Bis zu diesem Commit kein Code geändert, keine NAS-, Router- oder Firewall-Änderung, kein Push, kein Inferenzauftrag, keine Zugangsdaten gelesen.
+
+| Merkmal | Wert |
+| --- | --- |
+| Lesende Prüfung | Ports der NAS, CK-MCP-Bindung im LAN und extern, OAuth-Metadaten und Resource-URL des CK MCP, Zertifikats-SANs, Wildcard-DNS, NAT-Loopback über 443, Windows-Firewall-Profil der LAN-Verbindung, Engine-Bindung auf `127.0.0.1:8080` — Befunde in [Deployment](DEPLOYMENT.md) |
+| URL | eigene Herkunftsadresse auf dem bestehenden Port 443; Grund: die CK-Regel belegt die ganze Basisadresse, eine pfadbasierte Regel würde um Pfad, Resource-URL und `/.well-known` streiten. Container-Veröffentlichung bleibt `127.0.0.1:18082`, kein LAN-Listener, keine neue Portfreigabe, kein neues Zertifikat |
+| Inferenzzugang | Engines bleiben unverändert; Weiterleitung auf eine LAN-Adresse des PCs, Firewall-Einlass nur für die Quelladresse der NAS, Klartext-HTTP im LAN als ausdrücklich dokumentierte Akzeptanz, PC-Neustart als Pflichtprüfung |
+| Authentifizierung | eigene statische Bearer-Tokens, auch im LAN; kein CK-MCP-Secret im Worker, kein CK-MCP-OAuth im Worker |
+| Gemeinsamer Zugang | Variante B, freigegeben am 13.12.2026: CK MCP wird interner MCP-Client des Workers über das dedizierte Netz `ck-worker-internal`, mit eigenem Worker-Klienten und dem einzigen Scope `worker:execute`. ChatGPT bleibt an CK MCP angebunden; keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel, kein zweiter Port. Die CK-Erweiterung ist im CK-MCP-Repository umgesetzt, die Prüfung dort läuft mit 518 Bestand und 3 Auslässen; zwei Container auf dem gemeinsamen Netz haben den internen Aufruf, den Duplikatsschutz über beide Dienste, die Abweisung am unauthentifizierten Zuhörer und den unveränderten CK-Betrieb bei Worker-Ausfall gemessen |
+| Abrechnung | CK MCP ruft als ein Worker-Klient: die Aufträge laufen unter diesem Klienten, nicht je OAuth-Nutzer. Für den persönlichen Betrieb angenommen, mietbare Trennung wäre eine eigene Stufe |
+| Zugang zur NAS | SSH ist aktiv, auf einem Nicht-Standard-Port (Wert in der lokalen Konfiguration des Betreibers, nicht in Git) und darf nach dem Deployment nicht deaktiviert werden. Der erste Prüfversuch nur auf 22 und 2222 führte zu der falschen Annahme, der Dienst sei deaktiviert; berichtigt am 13.12.2026. Der temporäre Deployment-Schlüssel wird nach Abschluss entfernt, der Dienst bleibt |
+| Freigaben | Betreiber hat am 13.12.2026 freigegeben: öffentliches Repository `kaichri/worker-mcp` samt Push nach Prüfung der gesamten Historie, eigene Herkunftsadresse über Port 443 mit vorhandenem Wildcard-Zertifikat, interne Bindung 18082, Windows-Weiterleitung 18080 auf `127.0.0.1:8080`, Firewall-Einlass nur für die NAS-Adresse, Klartext-HTTP im LAN vorläufig für synthetische und unkritische Testdaten; zusätzlich CK MCP als Gateway einschließlich des einmaligen kontrollierten CK-MCP-Neubaus |
+| Offen | Bau und Start auf der NAS, Abnahmetests aus [Deployment](DEPLOYMENT.md) — auch die Zeilen des Abschnitts „Gemeinsamer Zugang über CK MCP“ —, Maya-Qualifikation, OAuth-Stufe im Worker selbst, erste synthetische Live-Delegation über ChatGPT (eigene Freigabe) |
+
+Die Übergaben zu v0.0.1, v0.0.2 und v0.0.3 bleiben als Stand dieser Stufen gültig.
+
+## Übergabe v0.0.3
+
+**13.12.2026 · STOP nach Qualifikation von v0.0.3.** Stand: `86f85b7` (unabhängige Nachprüfung zu v0.0.2, unverändert gesichert), `afc15c8` (lokale Modellintegration) und `6443fa4` (Berichte und Dokumentation). Umfang, Messstände und Grenzen im [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md).
 
 | Merkmal | Wert |
 | --- | --- |

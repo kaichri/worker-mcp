@@ -1,6 +1,8 @@
 # Worker MCP
 
-**v0.0.3 implementiert und qualifiziert: lokale Modelle über einen statischen Endpunkt.** [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) · [Übergabe](HANDOFF.md) · [Nachprüfung v0.0.2](docs/reviews/V0_0_2_LOCAL_FOLLOWUP_REVIEW.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
+**v0.0.4 vorbereitet: erstes Synology-Deployment.** [Erstinstallation und Abnahmetests](DEPLOYMENT.md) · [Übergabe](HANDOFF.md) · [Nachprüfung v0.0.3](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md) · [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
+
+v0.0.3 ist implementiert und qualifiziert: lokale Modelle über einen statischen Endpunkt, Modellidentität aus der Antwort, keine Abrechnung in USD oder Credits.
 
 Astra soll geeignete Aufgaben früh delegieren und bei gleicher Qualität weniger Premium-Kontingent verbrauchen. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
 
@@ -27,6 +29,8 @@ Kein abrechenbarer Aufruf, kein Deployment, kein Push. Der OpenRouter-Adapter is
 
 Ein Client-Token entsteht mit `docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:<Tag> token <client> [stunden] [scopes]`. Die Zeile `entry=...` gehört in die Token-Datei unter `secrets/`, das Token selbst nicht ins Repository.
 
+Zwei Zugangswege, ein Worker: Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) treffen die eigene Herkunftsadresse unter `/mcp`; ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client dasselbe Werkzeug auf dem Netz `ck-worker-internal` auf. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
+
 | Leserfrage | Dokument |
 | --- | --- |
 | Wie wird entschieden und abgerechnet? | [Architektur](ARCHITECTURE.md) und [Entscheidungen](docs/adr/0001-kern.md) |
@@ -38,4 +42,4 @@ Ein Client-Token entsteht mit `docker run --rm --entrypoint /usr/local/bin/worke
 | Wie wurden die 16 Befunde bewertet? | [DeepSeek Flash](docs/reviews/PHASE_0A_DEEPSEEK_REVIEW.md) und [Entscheidungen](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md) |
 | Was wird übergeben? | [Übergabe](HANDOFF.md) und [Quellen](docs/QUELLEN.md) |
 
-Dieses lokale Repository enthält die Implementierung von v0.0.1, die gesicherte Planung und isolierte Testprogramme für Phase 0B. Kein Remote eingerichtet, kein Release und keine NAS-Prüfung. Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne neuen Auftrag endet die Arbeit hier.
+Dieses lokale Repository enthält die Implementierung bis v0.0.3, die gesicherte Planung und isolierte Testprogramme für Phase 0B. Kein Remote eingerichtet, kein Release, keine NAS-Installation und keine Netzwerkänderung; die Erstinstallation liegt zur Freigabe vor. Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne die Freigaben aus [Deployment](DEPLOYMENT.md) endet die Arbeit hier.

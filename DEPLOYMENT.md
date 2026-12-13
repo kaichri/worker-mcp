@@ -1,6 +1,6 @@
 # Synology-Betriebsplan
 
-**Nur Planung für den NAS-Betrieb.** Alle Schritte gelten für spätere, freigegebene Arbeiten. Keine Feststellung über den laufenden NAS-Zustand. Projektvorschlag auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`. Eigenes GitHub-Repository, eigener Compose-Projektname und Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
+**Stand v0.0.4 — Freigabe erteilt, Erstinstallation in Ausführung.** Die lesenden Prüfungen sind abgeschlossen, der Ablauf steht in Abschnitt „Erstinstallation auf der DS423+“. Freigegeben am 13.12.2026: öffentliches Repository samt Push nach Historienprüfung, eigene Herkunftsadresse über Port 443 mit vorhandenem Wildcard-Zertifikat, interne Bindung 18082, Windows-Weiterleitung 18080 auf `127.0.0.1:8080`, Firewall-Einlass nur für die NAS-Adresse, Klartext-HTTP im LAN vorläufig für synthetische und unkritische Testdaten. Weiterhin verboten: zusätzliche WAN-Portfreigaben, Qoder-Aktivierung, Cloud-Fallbacks und jeder Eingriff in CK MCP, Plex, JDownloader oder OpenClaw. Ziel ist der Dauerbetrieb auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`, eigener Compose-Projektname, Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
 
 **Verbindlich für die produktive Version:** Worker MCP muss wie das bestehende CK MCP sowohl im lokalen Netzwerk als auch von außen über HTTPS erreichbar sein. Das ist keine optionale Erweiterung; siehe Abschnitt „LAN und WAN über HTTPS“. Aktuell werden keine Netzwerk-, Router- oder NAS-Änderungen durchgeführt, und die lokale Qualifikation von v0.0.1 wird dadurch nicht unterbrochen.
 
@@ -50,7 +50,7 @@ Die lokale Inferenzroute ist implementiert und qualifiziert; Messwerte und Grenz
 
 **Qualifikation nativ unter Windows.** Für die einzelne synthetische Delegation läuft der Core als native Binärdatei, weil die Engines auf dem Entwicklungsrechner liegen. Die geprüfte Folge ist: Binärdatei bauen, Token anlegen, mit `WORKER_PROVIDER=local` starten, Health-Prüfung, ein Auftrag über `worker_execute`, Ledger prüfen. Der Behälterpfad bleibt die Auslieferung; die native Ausführung ist ein Qualifikationsschritt, kein Betriebsmodell.
 
-**Reichweite im Container.** `127.0.0.1:8080` ist die Engine auf dem eigenen Rechner, nicht die Engine des Wirts. Ein Container erreicht den lokalen Rechenbetrieb nur über eine ausdrücklich freigegebene Adresse des Wirts oder des LAN, und diese Adresse gehört als CIDR in `WORKER_LOCAL_ALLOWED_NETS`. Die Entscheidung über die konkrete Abbildung fällt mit dem ersten NAS-Deployment; bis dahin bleibt die Container-Reichweite ungeprüft.
+**Reichweite im Container.** `127.0.0.1:8080` ist die Engine auf dem eigenen Rechner, nicht die Engine des Wirts. Ein Container erreicht die Engine nur über eine Adresse des LAN; Schleife, RFC1918, CGNAT/Tailscale und ULA sind in der Absicherung standardmäßig erlaubt, `WORKER_LOCAL_ALLOWED_NETS` ist daher für ein privates Adressnetz nicht nötig und nur für Bereiche außerhalb dieser Grenzen gesetzt. Die Abbildung auf das LAN ist in Abschnitt „Erstinstallation“ festgelegt und dort zu messen.
 
 **Vorbereitung auf die DS423+.** Für v0.0.4 gilt: Worker MCP als eigenständiger Container, lokale Inferenzserver über abgesicherte LAN-Verbindungen, Qoder bleibt deaktiviert. Sämtliche bestehenden CK-MCP-Regeln bleiben verbindlich — HTTPS über den bestehenden Port 443, Reverse Proxy, Authentifizierung auch im LAN, Backup, Rollback und konfliktfreie MCP-URL. Eine Engine auf dem Windows-PC ist im NAS-Betrieb nur über das LAN erreichbar; ob sie dort überhaupt laufen soll, entscheidet der Betreiber vor der Umsetzung.
 
@@ -100,31 +100,48 @@ Privilegien entziehen (cap_drop ALL, no-new-privileges, kein privileged, kein Do
 | Datenbank | eigene persistente Instanz, getrennt von CK MCP |
 | Nachbardienst | keine Beeinträchtigung des bestehenden CK MCP |
 
-Vorschlag für die interne Bindung: DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080. 18082 ist ungeprüft; ein Konflikt erfordert eine neue Zuordnung vor dem Start. Vor Festlegung sind Host-Listener, Docker-Bindungen, DSM-Regeln und reservierte Ports zu vergleichen. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen.
+Interne Bindung: DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080, genau wie beim CK MCP, dessen authentifiziertes Backend auf `127.0.0.1:8001` liegt. Die Portvergabe ist von außen geprüft: 18082 antwortet auf der NAS nicht, die CK-Ports 8000 und 8001 sind belegt. Die endgültige Konfliktprüfung gehört auf die NAS, weil eine reine Loopback-Bindung von außen nicht sichtbar ist; siehe Erstinstallation Schritt 1. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen.
 
-**Offener Punkt LAN-Bindung.** Die aktuelle Bindung `127.0.0.1:18082` ist aus dem LAN nicht erreichbar. Für den geforderten LAN-Zugriff über die NAS-IP muss die Bindung bei der Vorbereitung neu festgelegt werden. Bevorzugt ist ein DSM-Reverse-Proxy-Eintrag, über den auch LAN-Clients die externe URL nutzen; ein zusätzlicher LAN-Listener nur, wenn technisch erforderlich. Diese Entscheidung fällt bei der Vorbereitung; jetzt wird nichts geändert. In keinem Fall wird ein interner Port direkt im WAN freigegeben.
+**Entscheidung LAN-Bindung.** LAN und WAN nutzen dieselbe HTTPS-URL über den bestehenden Reverse Proxy; der Container veröffentlicht weiterhin ausschließlich auf `127.0.0.1` und bekommt keinen zusätzlichen LAN-Listener. Authentifiziert wird in der Anwendung, also auch im LAN. Der unauthentifizierte LAN-Listener des CK MCP (Port 8000, `initialize` ohne Token beantwortet) wird ausdrücklich nicht übernommen. Reicht die NAT-Loopback-Schiene in einem Sonderfall nicht, ist ein zweiter Listener auf der NAS-LAN-Adresse die Nachrüstung — authentifiziert, ohne WAN-Freigabe, nach eigenem Entscheid. In keinem Fall wird ein interner Port direkt im WAN freigegeben.
 
-### Bevorzugte Netzwerkarchitektur mit Entscheidungsvorbehalt
+### Befunde der lesenden Netzprüfung (13.12.2026, von einem LAN-Gerät)
 
-Bevorzugt wird eine einheitliche externe HTTPS-URL, über die LAN- und WAN-Clients denselben Dienst erreichen:
+| Prüfung | Befund |
+| --- | --- |
+| Ports der NAS, aus dem LAN geprüft | frei: 8080, 18082, 18083; belegt: 8000 und 8001 (CK MCP), 80 und 443 (DSM und Reverse Proxy), 5000 und 5001 (DSM), Plex |
+| SSH auf der NAS | aktiv, aber auf einem Nicht-Standard-Port `<NAS_SSH_PORT>`; die Wahl umgeht die DSM-Warnung zum Standardport 22. Der Wert steht in der lokalen Konfiguration des Betreibers, nicht in Git. Ein erster Prüfversuch nur auf 22 und 2222 führte zu der falschen Annahme, der Dienst sei deaktiviert; berichtigt am 13.12.2026 |
+| CK MCP im LAN | `http://<NAS_LAN_IP>:8000/mcp` antwortet ohne jede Authentifizierung (Server `uvicorn`) |
+| CK MCP extern | `https://<PUBLIC_HOST>/mcp` liefert 401 mit `WWW-Authenticate: Bearer resource_metadata=…`, `Server: nginx` |
+| OAuth des CK MCP | Aussteller ist die Basisadresse; `authorize`, `token`, `revoke` unter `/oauth/*`, Resource-URL `https://<PUBLIC_HOST>/mcp`, Scopes `mcp:read`, `mcp:write`, `offline_access`, PKCE S256, public Clients |
+| Belegung der Herkunftsadresse | die CK-Regel deckt die ganze Basisadresse auf Port 443 ab: `/` liefert 404, `/mcp` und `/.well-known/*` das CK MCP |
+| Zertifikat | Let's Encrypt, gültig bis 2027-02-08, SAN `*.ddns.example` **und** `ddns.example` |
+| DNS | Wildcard ist aktiv: jeder Subhost von `ddns.example` löst auf die öffentliche Adresse |
+| NAT-Loopback | ein LAN-Gerät erreicht `https://<PUBLIC_HOST>/mcp` über Port 443; ein Versuch brauchte einen zweiten Anlauf |
+| Unbekannter Hostname | beantwortet die DSM-Standardseite (200), keine bestehende Regel greift |
 
-- Synology Reverse Proxy über den bestehenden Port 443.
-- Nutzung des bestehenden NAT-Loopback-Konzepts.
-- Einheitliche OAuth-Resource-URL und Token-Audience für beide Zugriffswege.
-- Kein zusätzlicher LAN-Port, sofern technisch nicht erforderlich.
-- Keine Beeinträchtigung bestehender NAS-Dienste.
+**Folgerung für die URL.** Eine zusätzliche pfadbasierte Regel auf derselben Herkunftsadresse würde mit der CK-Regel um Pfad, Resource-URL und die `/.well-known`-Metadaten streiten. Worker MCP bekommt deshalb eine **eigene Herkunftsadresse**: `https://worker.<ddns.example>/mcp`. Wildcard-DNS und das vorhandene Zertifikat decken diesen Subhost bereits ab; nötig sind weder eine neue Portfreigabe noch ein neuer DNS-Eintrag noch ein neues Zertifikat, wohl aber eine eigene Reverse-Proxy-Regel. Eigene Herkunftsadresse hält außerdem den OAuth- und Token-Raum beider Dienste getrennt. Die echten Adressen stehen in `config.env` auf der NAS und in keiner Git-Datei.
 
-Das ist eine Zielrichtung, keine Festlegung. Die endgültige Entscheidung fällt erst nach der Analyse der tatsächlichen CK-MCP-Infrastruktur: Netzwerk- und Portbindung, Authentifizierung, Reverse-Proxy-Regeln, Zertifikats- und DDNS-Konzept sowie OAuth-Endpunkte, Resource-URLs und Token-Audiences. Erzwingt die CK-MCP-Konfiguration einen anderen Weg, wird die Abweichung begründet dokumentiert. Die verbindlichen Anforderungen oben gelten unverändert.
+### Netzwerkarchitektur nach der Analyse
+
+Festgelegt am 13.12.2026 auf Grund der Befunde oben:
+
+- Synology Reverse Proxy über den bestehenden Port 443, eigene Herkunftsadresse `worker.<ddns.example>`, keine zusätzliche WAN-Portfreigabe.
+- NAT-Loopback wie gehabt; LAN und WAN nutzen dieselbe URL.
+- Container-Veröffentlichung bleibt `127.0.0.1:18082`, kein zweiter Listener.
+- Authentifiziert wird in der Anwendung mit eigenen statischen Bearer-Tokens; keine CK-MCP-Tokens, keine CK-MCP-OAuth-Schlüssel, keine geteilten Mounts.
+- Keine Beeinträchtigung bestehender NAS-Dienste; die CK-Regel auf der Basisadresse bleibt unangetastet.
+
+Abweichung von der früheren Zielrichtung: Resource-URL und Audience liegen nicht auf der Adresse des CK MCP, sondern auf der eigenen Adresse. Grund ist die ganze Herkunftsadresse, die CK MCP dort belegt. Ein späterer OAuth-Aussteller für Worker MCP hängt dann an der eigenen Adresse, nicht an der des CK MCP.
 
 ### Vorbereitungsschritt vor der Umsetzung
 
-Vor jeder Netzkonfiguration ist die tatsächlich vorhandene CK-MCP-Konfiguration zu analysieren: Netzwerk- und Portbindung, Authentifizierung, Reverse-Proxy-Regeln, Zertifikats- und DDNS-Konzept sowie OAuth-Endpunkte, Resource-URLs und Token-Audiences. Quellen sind der bestehende Dienst unter `/volume1/NAS/docker/mcp-server` und das [Referenzrepository](https://github.com/kaichri/synology-mcp-server). Bewährte Konventionen werden übernommen, soweit sie für Worker MCP geeignet sind; Abweichungen werden begründet dokumentiert. Das Referenzverzeichnis auf der NAS bleibt unberührt.
+Die CK-MCP-Konfiguration ist am 13.12.2026 von außen analysiert (Tabelle oben) und im [Referenzrepository](https://github.com/kaichri/synology-mcp-server) nachgelesen; die Konventionen sind übernommen, wo sie passen — Loopback-Backend für den Proxy, `config --quiet` vor jedem Compose-Aufruf, UID 10001, benanntes Volume, Healthcheck ohne Token, keine LAN-Veröffentlichung des authentifizierten Ports. Nicht übernommen: der unauthentifizierte LAN-Listener und das OAuth-Konzept, das Worker MCP heute nicht spricht. Was dabei von außen nicht sichtbar bleibt — Compose-Datei, Container-Manager-Version, bestehende Regeln und Listener auf der NAS —, erhebe ich mit dem temporären Deployment-Schlüssel in Schritt 1. Das Referenzverzeichnis `/volume1/NAS/docker/mcp-server` bleibt unberührt.
 
 Konflikte zwischen beiden Diensten sind ausdrücklich zu prüfen und auszuschließen: OAuth-Endpunkte, Resource-URLs, Token-Audiences, Reverse-Proxy-Regeln, Ports und Zertifikate. Keine gemeinsam genutzten Tokens, OAuth-Schlüssel, Datenbanken oder Mounts.
 
 ### Clientkompatibilität
 
-Vor der Freigabe ist die Authentifizierung mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients zu prüfen. Für externe Clients ist langfristig dasselbe kompatible OAuth- beziehungsweise Bearer-Konzept wie beim bestehenden CK MCP vorgesehen; die Auswahl des Ausstellers bleibt offen und wird anhand der Clientmatrix qualifiziert. Siehe [Sicherheit](SECURITY.md).
+Vor der Freigabe ist die Authentifizierung mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients zu prüfen. Worker MCP spricht in v0.0.4 ausschließlich statische Bearer-Tokens aus der Token-Datei, kein OAuth. Clients mit einem Header-Zugang (Codex, Qoder, Antigravity, OpenClaw) sind damit ohne weitere Stufe prüfbar; ein OAuth-Zwang wie beim CK MCP besteht nicht. Wer wie ChatGPT nur OAuth 2.1 mit Authorization Code und PKCE akzeptiert, braucht eine eigene Ausstellerstufe für die Worker-Adresse — eigenständige Stufe, hier nicht enthalten. Die Auswahl des Ausstellers bleibt offen und wird anhand der Clientmatrix qualifiziert. Siehe [Sicherheit](SECURITY.md).
 
 ### Proxy-Anforderungen
 
@@ -144,6 +161,147 @@ Proxy muss Host, Autorisierung, MCP-Header, Abbruch und ggf. SSE korrekt übertr
 | Zugriff bei ausgeschaltetem Windows-PC | Nachweis ohne Beteiligung des Entwicklungsrechners |
 | Unveränderte Funktion des bestehenden CK MCP | CK-MCP-Prüfung vor und nach der Einrichtung |
 | Einhaltung aller bisherigen Budget- und Sicherheitsanforderungen | unveränderte Grenzen aus [Sicherheit](SECURITY.md) |
+
+## Erstinstallation auf der DS423+ (v0.0.4)
+
+Einmalablauf für den ersten Dauerbetrieb. Jede Änderung an NAS, Router, Reverse Proxy oder Windows-Firewall braucht die vorherige Freigabe der konkreten Änderung. Adressen stehen als Platzhalter da; die echten Werte gehören in `config.env` auf der NAS, nicht in Git. Verboten sind `docker compose down -v`, destruktiver Reset und jeder Eingriff in CK MCP, Plex, JDownloader oder OpenClaw.
+
+**Schritt 0 — Zugang zur NAS.** SSH ist aktiv, auf dem Nicht-Standard-Port `<NAS_SSH_PORT>`; dieser Wert steht in der lokalen Konfiguration des Betreibers und in keiner Git-Datei. Für die Installation dient ein temporärer Schlüssel, den der Betreiber einmal einträgt und der nach Abschluss entfernt wird; der SSH-Dienst bleibt aktiviert, wie er es vorher war. Sitzung: `ssh -p <NAS_SSH_PORT> <benutzer>@<NAS_LAN_IP>`, Rechte über `sudo`. Alle Befehle der Schritte 1 bis 5 laufen in dieser Sitzung auf der NAS, die Befehle von Schritt 6 erhöht auf dem Windows-PC.
+
+**Schritt 1 — Konfliktprüfung, lesend.** Abbruch bei jedem Treffer.
+
+```bash
+docker version --format '{{.Server.Version}}' && docker compose version
+docker ps --format '{{.Names}}  {{.Ports}}'
+sudo netstat -ltn | grep -E ':(18082|8080)[[:space:]]' || echo "18082 und 8080 frei"
+ls -d /volume1/NAS/docker/worker-mcp 2>/dev/null || echo "Zielverzeichnis frei"
+free -m && uptime && df -h /volume1
+```
+
+`docker compose version` entscheidet, ob die bestehende Compose-Datei mit `depends_on … required: false` gültig ist; prüft `config --quiet` sie nicht, wird vor dem Build eine Core-only-Datei vorgelegt.
+
+**Schritt 2 — Quelle auf die NAS.** Repository nach Freigabe anlegen und die freigegebene SHA pushen, dann:
+
+```bash
+cd /volume1/NAS/docker && git clone <repository> worker-mcp && cd worker-mcp && git rev-parse HEAD
+```
+
+Update später mit `git fetch` und `git merge --ff-only <freigegebene SHA>` (Schritt 5 unten).
+
+**Schritt 3 — Verzeichnisse und Dateien.**
+
+```bash
+# einmalig: das gemeinsame Netz mit CK MCP, ohne das beide Compose-Dateien ungültig sind
+docker network ls --format '{{.Name}}' | grep -x ck-worker-internal \
+  || docker network create --driver bridge ck-worker-internal
+mkdir -p secrets secrets.shared
+cp config.env.example config.env   # Werte aus Schritt 4 einsetzen
+printf 'WORKER_IMAGE_TAG=0.0.4\nWORKER_VERSION=0.0.4\nWORKER_SOURCE_SHA=<SHA>\n' > .env
+chmod 700 secrets secrets.shared && chmod 600 config.env .env
+```
+
+Das Netz `ck-worker-internal` ist eine gewöhnliche Bridge, bewusst ohne `internal: true` — CK MCP muss internetwärts bleiben. Getrennt davon hält `worker-mcp-qoder-net` sein `internal: true`. Nur die Projekte Worker und CK MCP treten bei; alle anderen Container der NAS erreichen den Worker weder über den Namen noch über die interne Adresse.
+
+`config.env` und `.env` gehören dem Konto, das Compose ausführt, und bleiben außerhalb von Git. Der Core liest `config.env` nicht selbst: Compose liest sie und gibt die Umgebung weiter, der Core liest die Token-Datei schreibgeschützt unter `/run/secrets`. `secrets.shared` bleibt leer; das Qoder-Profil wird nicht gestartet und `WORKER_QODER_ENABLED` bleibt ungesetzt.
+
+**Schritt 4 — Werte für `config.env`.** Gegenüber `config.env.example` ändern oder setzen:
+
+| Schlüssel | Wert |
+| --- | --- |
+| `WORKER_PROVIDER` | `local` |
+| `WORKER_LOCAL_BASE_URL` | `http://<PC_LAN_IP>:18080/v1` |
+| `WORKER_LOCAL_MODEL` | die Kennung, die `/v1/models` meldet — für Basalt `Qwen3.8-Flash-Next NVIDIA-NVFP4` |
+| `WORKER_LOCAL_CONTEXT_TOKENS` | `262144` (über dem gemeldeten Wert lehnt der Start ab) |
+| `WORKER_LOCAL_REASONING_EFFORT` | leer bis Maya über denselben Adapter qualifiziert ist |
+| `WORKER_LOCAL_CALL_TIMEOUT_MS` | `120000`, `WORKER_LOCAL_DIAL_TIMEOUT_MS` `2000` |
+| `WORKER_ALLOWED_HOSTS` | `worker-mcp,worker.<ddns.example>,127.0.0.1,localhost` — der Containername trägt den internen Aufruf durch CK MCP (Abschnitt „Gemeinsamer Zugang über CK MCP“), ohne ihn lehnt der Wirtsschutz dort mit 403 ab |
+| `WORKER_TOKEN_FILE` | `/run/secrets/worker_token` |
+| unverändert | `WORKER_LISTEN_ADDR`, `WORKER_HEALTH_ADDR`, `WORKER_DB_PATH`, Fristen, Ratengrenzen, USD-Grenzen |
+
+`WORKER_LOCAL_ALLOWED_NETS` bleibt leer: das private Adressnetz liegt in RFC1918 und ist zugelassen. Die drei Werte in `.env` (`WORKER_IMAGE_TAG`, `WORKER_VERSION`, `WORKER_SOURCE_SHA`) dienen nur der Compose-Interpolation und dem Image-Label. Die USD-Grenzen wirken auf der lokalen Route nicht (kein Messwert), bleiben aber als äußere Grenze für jede künftige Cloud-Route stehen.
+
+**Schritt 5 — Build, Tokens, Start.** Nur der Core, kein Profil, kein Adaptercontainer.
+
+```bash
+docker compose --env-file .env config --quiet
+docker compose --env-file .env build --pull worker-mcp
+docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:0.0.4 token <client> 720
+# Zugang für CK MCP: eigener Klient mit genau einem Scope, kein Token in eine Config-Datei
+docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:0.0.4 token ck 720 worker:execute
+# jede Ausgabezeile "entry=…" als eigene Zeile in secrets/worker_token; keinen Beispielwert übernehmen
+chmod 600 secrets/worker_token
+docker compose --env-file .env up -d worker-mcp
+docker compose ps && docker inspect --format '{{.State.Health.Status}}' worker-mcp
+docker stats --no-stream worker-mcp
+```
+
+Je Client eine Zeile, Ablauf nach 720 Stunden; Rotation und Widerruf brauchen einen Neustart, weil die Datei nur beim Start gelesen wird. Der Healthcheck läuft alle 30 s über den Binary-Unterbehelf und prüft Schema und Datenbank-Lesezugriff, ohne Inferenz und ohne Detailausgabe.
+
+**Schritt 6 — Inferenzzugang auf dem Windows-PC.** Die Engines bleiben auf `127.0.0.1:8080` unverändert; Port 8080 bleibt für die lokale Nutzung erhalten. Weiterleitung auf eine Adresse des LAN, Zugang über die Windows-Firewall:
+
+```bat
+netsh interface portproxy add v4tov4 listenaddress=<PC_LAN_IP> listenport=18080 connectaddress=127.0.0.1 connectport=8080
+netsh advfirewall firewall add rule name="Worker MCP Inferenz NAS" dir=in action=allow protocol=TCP localport=18080 remoteip=<NAS_LAN_IP> profile=any
+netstat -ano | findstr :18080
+netsh interface portproxy show all
+sc query iphlpsvc
+```
+
+Rückbau: dieselben Befehle mit `delete` statt `add`. Was diese Wahl trägt: kein Eingriff in die Engines, kein zusätzlicher Dienst, kein eigener Weiterleiter in der Wartung, Port 18080 bleibt im WAN unangetastet und erreicht keine andere Engine und keinen anderen Dienst auf dem PC. Grenzen: Klartext-HTTP im LAN und Zugang allein über die Quelladresse, ohne Token — ein Gerät, das die Adresse der NAS vortäuscht, läse mit. Die LAN-Verbindung des PCs steht im Profil „Öffentlich“, deshalb `profile=any`. Der Portproxy gehört zum Dienst „IP-Hilfsprogramm“ (`iphlpsvc`), nicht zur Freigabe von Internetverbindungen; nach einem Neustart entscheidet dessen Zustand, ob die Weiterleitung wieder steht. Ein PC-Neustart ist deshalb Pflichtprüfung in Schritt 8. Fällt die Weiterleitung nach einem Neustart aus, entscheidet der Betreiber zwischen einem eigenen kleinen Weiterleiter und der Bindung der Engine an die LAN-Adresse — beides eigene Aufträge.
+
+**Schritt 7 — Reverse-Proxy-Regel.** Wie freigegeben die eigene Herkunftsadresse des Workers; sie bleibt die einzige Regel dieses Projekts. Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) nutzen sie direkt, ChatGPT nutzt den Weg über CK MCP (Abschnitt „Gemeinsamer Zugang über CK MCP“), für den keine weitere Regel entsteht. DSM → Systemsteuerung → Anmeldeportal → Erweitert → Reverse Proxy, eine neue Regel; die bestehende CK-Regel bleibt unangetastet.
+
+| Feld | Quelle | Ziel |
+| --- | --- | --- |
+| Protocol | HTTPS | HTTP |
+| Hostname | `worker.<ddns.example>` | `127.0.0.1` |
+| Port | `443` | `18082` |
+| Path | gesamte Herkunftsadresse `/` | Pfade unverändert |
+
+Zertifikat: das vorhandene Wildcard-Zertifikat zuweisen. WebSocket-Preset aus. `Authorization`, `Accept`, `Content-Type`, `Mcp-Session-Id` und `MCP-Protocol-Version` unverändert durchreichen, öffentlichen Host erhalten, Antwortpufferung für SSE ausschalten, Lesezeit über der Auftragsfrist von 180 s, `Authorization` nicht protokollieren.
+
+**Schritt 8 — Abnahme.** Jeder Punkt mit gemessenem Wert, offene Punkte als offen.
+
+| Prüfung | Soll |
+| --- | --- |
+| Health und Ressourcen | `healthy`, `docker stats` mit tatsächlichem RAM und CPU, Neustartzähler 0 |
+| MCP Discovery | `initialize` und `tools/list` über `https://worker.<ddns.example>/mcp` von einem zweiten LAN-Gerät und aus einem gesperrten Netz |
+| Authentisierung | 401 ohne Token, 401 mit falschem Token, 403 bei fremdem Host, kein Provideraufruf |
+| Engine aus dem Container | `GET /v1/models` beantwortet, Identität und `n_ctx` wie gemeldet; kein Inferenzauftrag |
+| Eine synthetische Delegation | nur nach eigener Freigabe; `provider=local`, `cost_usd=0`, Ledger `integrity=ok` |
+| PC ausgeschaltet | `PROVIDER_UNAVAILABLE`, `Sent: false`, Auftrag bleibt wiederholbar, kein Fallback auf eine andere Route |
+| Reasoning-Abschneidung | zu kleines Ausgabebudget meldet „answer truncated at the output limit“, nicht „fehlender Inhalt“ |
+| PC-Neustart | `iphlpsvc` läuft, Portproxy und Firewall-Regel danach noch wirksam |
+| Backup und Restore | `backup`, `verify` mit `integrity_check = ok`, Rücksicherung in neues Volume nach [Runbook](docs/runbooks/RESTORE.md) |
+| Kontrollierter Neustart | `docker compose restart worker-mcp`, Auftrag läuft nicht zweimal, Ledger unverändert |
+| Nachbarlast | CK MCP unverändert: 401 auf `/mcp`, 200 auf den `/.well-known`-Dokumenten, 8000 im LAN wie vorher; Plex und JDownloader unberührt |
+| Kein Cloud-Pfad | `worker-mcp verify`, keine Reservierung in USD, keine OpenRouter- oder Qoder-Aufrufe |
+
+**Schritt 9 — Sicherung.** Nach der Abnahme: Aufträge abwarten, Dienst stoppen, `worker-mcp backup`, dann `config.env`, `secrets/` und die Compose-Definition verschlüsselt außerhalb der NAS ablegen; Prüfsumme, Image-ID und SHA zum Stand. Für den Dauerbetrieb die tägliche Regel aus Abschnitt „Konfiguration und Persistenz“.
+
+## Gemeinsamer Zugang über CK MCP (v0.0.4)
+
+Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang für Clients ohne Header-Zugang. Der Worker bleibt ein eigenständiges Compose-Projekt mit eigener Datenbank, eigenen Secrets, eigenem Budget und eigenen Anbietern; seine eigene Herkunftsadresse aus Schritt 7 bleibt für Clients mit Header-Zugang erhalten. ChatGPT spricht weiterhin ausschließlich CK MCP über die bestehende CK-Regel auf Port 443 an, und CK MCP ruft das einzige Worker-Werkzeug `worker_execute` intern über das Netz `ck-worker-internal` auf. Dafür entstehen keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel und kein zweiter Port. Der Worker wird dort zum CLIENT von CK MCP — eine Richtung, keine Gegenrichtung, keine Weitergabe von OAuth-Marken an den Worker, keine rekursive Delegation.
+
+**Vorbereitung.** Das Netz entsteht einmalig (Schritt 3 der Erstinstallation) und muss vor jedem Compose-Befehl beider Projekte bestehen, weil beide es als `external` führen. Es wird von keinem der beiden Projekte gelöscht; `docker network rm` erst, wenn das letzte Projekt es nicht mehr braucht.
+
+**Zugang.** CK MCP erhält einen eigenen Klienten mit dem einzigen Scope `worker:execute` und Pflichtablauf (Schritt 5). Der Token-Wert steht in `secrets/worker-mcp-token.txt` der CK-Seite: Eigentümer 10001, Modus 600, Compose hängt die Datei als `/run/secrets/worker_mcp_token` ein. Der CK-Client benutzt `http://worker-mcp:8080/mcp`, also den Containernamen im gemeinsamen Netz — nie die öffentliche Adresse, kein Token in der URL, Klartext ausschließlich innerhalb dieses Netzes. `WORKER_ALLOWED_HOSTS` muss den Eintrag `worker-mcp` enthalten; fehlt er, antwortet der Wirtsschutz mit 403.
+
+**Grenzen.** Die Abrechnung der Worker-Aufträge läuft unter diesem einen Klienten, nicht je OAuth-Nutzer — für den persönlichen Betrieb angenommen. Der Worker selbst bleibt ohne jede Authentifizierung erreichbar, wer immer im gemeinsamen Netz liegt; deshalb treten nur die zwei Projekte bei. Eine Firewall auf der NAS unterscheidet Container nicht, das Netz ist die Grenze.
+
+**Abnahme.** Jede Zeile mit gemessenem Wert, offene Punkte als offen.
+
+| Prüfung | Soll |
+| --- | --- |
+| Interner Aufruf | `worker_execute` aus dem CK-Container gegen `http://worker-mcp:8080/mcp`: `status=ok`, Anbieter wie konfiguriert, `attempts=1`, Ledger-Buchung unter dem Klienten `ck` |
+| Duplikatschutz über beide Dienste | derselbe Auftrag erneut → `duplicate=true` bei gleichem `request_id`, kein zweiter Provideraufruf |
+| Trennung des Netzes | Container ohne `ck-worker-internal`: kein DNS-Treffer auf `worker-mcp`, kein Durchkommen auf die interne Adresse |
+| Worker-Ausfall | CK antwortet `UNAVAILABLE` mit `cause` und `retry_after_ms`; der zweite Aufruf innerhalb der Frist kostet keinen neuen Verbindungsversuch; CK bleibt `healthy`, `/healthz` liefert 200, alle anderen Werkzeuge unverändert |
+| Unauthentifizierter Zuhörer | `tools/list` über Port 8000 ohne `worker_execute`, eine direkte Anfrage dorthin wird serverseitig abgelehnt |
+| Nachbarlast | CK MCP in allen bestehenden Werkzeugen, OAuth-Dokumenten und Healthchecks unverändert; Plex und JDownloader unberührt |
+| Rückbau | die vorige Compose-Datei von CK MCP braucht weder Netz noch Secret-Datei; CK läuft nach dem Rückbau ohne das gemeinsame Netz weiter |
+
+**Rückbau.** CK-Seite: die gespeicherte vorige `docker-compose.yml` wiederherstellen und das Bild des vorherigen Standes starten — sie kennt weder das Netz noch die Secret-Datei, der Rückbau hängt also an keinem neuen Objekt. Worker-Seite: die `ck`-Zeile aus `secrets/worker_token` entfernen und den Worker neu starten; damit ist der Zugang widerrufen, der Worker selbst bleibt unberührt. Das Netz erst löschen, wenn beide Projekte es nicht mehr führen.
 
 ## Update in zwölf Schritten
 
