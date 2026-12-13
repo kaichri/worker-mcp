@@ -1,33 +1,23 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"worker-mcp/internal/qoderapi"
 )
 
-const testQoderToken = "qoder-test-token"
-
-func qoderEnv(t *testing.T) map[string]string {
-	t.Helper()
-	tokenPath := filepath.Join(t.TempDir(), "qoder_token")
-	if err := os.WriteFile(tokenPath, []byte("  "+testQoderToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func qoderEnv() map[string]string {
 	pairs := baseEnv()
 	pairs["WORKER_PROVIDER"] = "qoder"
 	pairs["WORKER_QODER_ENABLED"] = "true"
-	pairs["WORKER_QODER_CLI"] = "/opt/qoder/bin/qoder"
+	pairs["WORKER_QODER_SECRET_FILE"] = "/run/worker-qoder/adapter.secret"
 	pairs["WORKER_QODER_CLI_SHA256"] = strings.Repeat("a", 64)
-	pairs["WORKER_QODER_SETTINGS"] = "/opt/qoder/settings.json"
 	pairs["WORKER_QODER_SETTINGS_SHA256"] = strings.Repeat("b", 64)
 	pairs["WORKER_QODER_MODEL"] = "qoder-model"
 	pairs["WORKER_QODER_MODEL_ID"] = "qoder-model-id"
 	pairs["WORKER_QODER_EFFORT"] = "medium"
-	pairs["WORKER_QODER_EFFORTS"] = "low,medium,high"
-	pairs["WORKER_QODER_TOKEN_FILE"] = tokenPath
 	pairs["WORKER_QODER_CREDIT_BOUND"] = "0.5"
 	pairs["WORKER_REQUEST_LIMIT_CREDITS"] = "1"
 	pairs["WORKER_MONTH_LIMIT_CREDITS"] = "20"
@@ -35,7 +25,7 @@ func qoderEnv(t *testing.T) map[string]string {
 }
 
 func TestLoadQoderQualifiedRoute(t *testing.T) {
-	cfg, err := Load(env(qoderEnv(t)))
+	cfg, err := Load(env(qoderEnv()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,27 +33,21 @@ func TestLoadQoderQualifiedRoute(t *testing.T) {
 		t.Errorf("unexpected provider or profile: %+v", cfg.Profile)
 	}
 	q := cfg.Provider.Qoder
-	if q.CLIPath != "/opt/qoder/bin/qoder" || q.SettingsPath != "/opt/qoder/settings.json" {
-		t.Errorf("unexpected runtime paths: %+v", q)
+	if q.SocketPath != qoderapi.DefaultSocketPath || q.SecretFile != "/run/worker-qoder/adapter.secret" {
+		t.Errorf("unexpected control channel: %+v", q)
 	}
-	if q.CLISHA256 != strings.Repeat("a", 64) || q.SettingsSHA256 != strings.Repeat("b", 64) {
-		t.Errorf("unexpected digests: %+v", q)
+	e := q.Expect
+	if e.CLISHA256 != strings.Repeat("a", 64) || e.SettingsSHA256 != strings.Repeat("b", 64) {
+		t.Errorf("unexpected digests: %+v", e)
 	}
-	if q.Model != "qoder-model" || q.ModelID != "qoder-model-id" || q.Effort != "medium" {
-		t.Errorf("unexpected model configuration: %+v", q)
+	if e.Model != "qoder-model" || e.ModelID != "qoder-model-id" || e.Effort != "medium" {
+		t.Errorf("unexpected model configuration: %+v", e)
 	}
-	if q.Token != testQoderToken {
-		t.Errorf("token = %q", q.Token)
+	if e.CreditBoundNano != 500_000_000 {
+		t.Errorf("credit bound = %d", e.CreditBoundNano)
 	}
-	if q.CreditBoundNano != 500_000_000 {
-		t.Errorf("credit bound = %d", q.CreditBoundNano)
-	}
-	if q.MaxOutputTokens != 4096 || q.ResultTimeout != time.Minute ||
-		q.CleanupTimeout != 30*time.Second || q.KillGrace != 3*time.Second {
-		t.Errorf("unexpected process limits: %+v", q)
-	}
-	if q.MaxStdoutBytes != 1<<20 || q.MaxResultBytes != 256<<10 || q.JobRoot != "/tmp/worker-qoder" {
-		t.Errorf("unexpected output limits: %+v", q)
+	if e.MaxOutputTokens != 4096 || q.DialTimeout != 2*time.Second || q.RequestTimeout != 180*time.Second {
+		t.Errorf("unexpected order limits: %+v", q)
 	}
 	if cfg.Limits.RequestLimitNanoCredits != 1_000_000_000 || cfg.MonthLimitNanoCredits != 20_000_000_000 {
 		t.Errorf("unexpected credit limits: %d %d", cfg.Limits.RequestLimitNanoCredits, cfg.MonthLimitNanoCredits)
@@ -77,32 +61,33 @@ func TestLoadQoderRejectsUnqualifiedRoutes(t *testing.T) {
 	cases := map[string]func(map[string]string){
 		"route not enabled":     func(p map[string]string) { p["WORKER_QODER_ENABLED"] = "false" },
 		"enabled flag missing":  func(p map[string]string) { delete(p, "WORKER_QODER_ENABLED") },
-		"missing cli":           func(p map[string]string) { delete(p, "WORKER_QODER_CLI") },
-		"missing settings":      func(p map[string]string) { delete(p, "WORKER_QODER_SETTINGS") },
+		"missing secret file":   func(p map[string]string) { delete(p, "WORKER_QODER_SECRET_FILE") },
 		"short cli digest":      func(p map[string]string) { p["WORKER_QODER_CLI_SHA256"] = "abc" },
 		"short settings digest": func(p map[string]string) { p["WORKER_QODER_SETTINGS_SHA256"] = "abc" },
 		"missing model":         func(p map[string]string) { delete(p, "WORKER_QODER_MODEL") },
-		"effort not offered":    func(p map[string]string) { p["WORKER_QODER_EFFORT"] = "extreme" },
-		"no offered efforts":    func(p map[string]string) { delete(p, "WORKER_QODER_EFFORTS") },
-		"missing token file":    func(p map[string]string) { delete(p, "WORKER_QODER_TOKEN_FILE") },
-		"unreadable token file": func(p map[string]string) {
-			p["WORKER_QODER_TOKEN_FILE"] = filepath.Join(t.TempDir(), "missing")
+		"missing model id":      func(p map[string]string) { delete(p, "WORKER_QODER_MODEL_ID") },
+		"missing effort":        func(p map[string]string) { delete(p, "WORKER_QODER_EFFORT") },
+		"missing credit bound":  func(p map[string]string) { delete(p, "WORKER_QODER_CREDIT_BOUND") },
+		"zero credit bound":     func(p map[string]string) { p["WORKER_QODER_CREDIT_BOUND"] = "0" },
+		"invalid credit bound":  func(p map[string]string) { p["WORKER_QODER_CREDIT_BOUND"] = "0.5x" },
+		"no credit request limit": func(p map[string]string) {
+			delete(p, "WORKER_REQUEST_LIMIT_CREDITS")
 		},
-		"missing credit bound":             func(p map[string]string) { delete(p, "WORKER_QODER_CREDIT_BOUND") },
-		"zero credit bound":                func(p map[string]string) { p["WORKER_QODER_CREDIT_BOUND"] = "0" },
-		"invalid credit bound":             func(p map[string]string) { p["WORKER_QODER_CREDIT_BOUND"] = "0.5x" },
-		"no credit request limit":          func(p map[string]string) { delete(p, "WORKER_REQUEST_LIMIT_CREDITS") },
-		"no credit month limit":            func(p map[string]string) { delete(p, "WORKER_MONTH_LIMIT_CREDITS") },
-		"credit month below request":       func(p map[string]string) { p["WORKER_MONTH_LIMIT_CREDITS"] = "0.5" },
-		"credit bound above request limit": func(p map[string]string) { p["WORKER_QODER_CREDIT_BOUND"] = "2" },
-		"invalid credit request limit":     func(p map[string]string) { p["WORKER_REQUEST_LIMIT_CREDITS"] = "-1" },
+		"no credit month limit":      func(p map[string]string) { delete(p, "WORKER_MONTH_LIMIT_CREDITS") },
+		"credit month below request": func(p map[string]string) { p["WORKER_MONTH_LIMIT_CREDITS"] = "0.5" },
+		"credit bound above request limit": func(p map[string]string) {
+			p["WORKER_QODER_CREDIT_BOUND"] = "2"
+		},
+		"invalid credit request limit": func(p map[string]string) {
+			p["WORKER_REQUEST_LIMIT_CREDITS"] = "-1"
+		},
 		"output tokens above the server limit": func(p map[string]string) {
 			p["WORKER_QODER_MAX_OUTPUT_TOKENS"] = "99999"
 		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			pairs := qoderEnv(t)
+			pairs := qoderEnv()
 			mutate(pairs)
 			if _, err := Load(env(pairs)); err == nil {
 				t.Error("an unqualified qoder route was accepted")
@@ -111,15 +96,21 @@ func TestLoadQoderRejectsUnqualifiedRoutes(t *testing.T) {
 	}
 }
 
-func TestLoadQoderNeverEchoesTheToken(t *testing.T) {
-	pairs := qoderEnv(t)
-	delete(pairs, "WORKER_QODER_MODEL")
-	_, err := Load(env(pairs))
-	if err == nil {
-		t.Fatal("expected an error")
-	}
-	if strings.Contains(err.Error(), testQoderToken) {
-		t.Error("error message leaked the qoder token")
+// The core must not carry the runtime or its access token. A core environment
+// that names them is refused instead of silently ignoring the value.
+func TestLoadQoderRefusesRuntimeValuesInTheCore(t *testing.T) {
+	for _, key := range []string{"WORKER_QODER_TOKEN_FILE", "WORKER_QODER_CLI", "WORKER_QODER_SETTINGS"} {
+		t.Run(key, func(t *testing.T) {
+			pairs := qoderEnv()
+			pairs[key] = "/somewhere/secret"
+			_, err := Load(env(pairs))
+			if err == nil {
+				t.Fatal("a core environment with a runtime value was accepted")
+			}
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("the error does not name %s: %v", key, err)
+			}
+		})
 	}
 }
 

@@ -30,7 +30,7 @@ import (
 	"worker-mcp/internal/provider"
 	"worker-mcp/internal/provider/mock"
 	"worker-mcp/internal/provider/openrouter"
-	"worker-mcp/internal/provider/qoder"
+	"worker-mcp/internal/provider/qoderclient"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -276,7 +276,7 @@ func buildProvider(cfg config.Config) (provider.Provider, error) {
 	case "openrouter":
 		return openrouter.New(cfg.Provider.OpenRouter)
 	case "qoder":
-		return qoder.New(cfg.Provider.Qoder)
+		return qoderclient.New(cfg.Provider.Qoder)
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", cfg.Provider.Kind)
 	}

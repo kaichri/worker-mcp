@@ -13,7 +13,8 @@ import (
 	"worker-mcp/internal/money"
 	"worker-mcp/internal/policy"
 	"worker-mcp/internal/provider/openrouter"
-	"worker-mcp/internal/provider/qoder"
+	"worker-mcp/internal/provider/qoderclient"
+	"worker-mcp/internal/qoderapi"
 )
 
 // DefaultDBPath is the ledger location inside the container.
@@ -47,7 +48,9 @@ type Provider struct {
 	MockContent string
 	Mock        Mock
 	OpenRouter  openrouter.Config
-	Qoder       qoder.Config
+	// Qoder is the control channel to the isolated adapter container. It
+	// carries no runtime path and no access token.
+	Qoder qoderclient.Config
 }
 
 // Mock is the deterministic local provider configuration.
@@ -278,62 +281,51 @@ func Load(get func(string) string) (Config, error) {
 			bad("WORKER_QODER_ENABLED must be true for the qoder provider")
 			break
 		}
-		token := ""
-		if path := strings.TrimSpace(get("WORKER_QODER_TOKEN_FILE")); path != "" {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				bad("WORKER_QODER_TOKEN_FILE is not readable")
-			} else {
-				token = strings.TrimSpace(string(raw))
+		// The core neither knows the runtime nor holds its access token. A core
+		// environment that carries these values is a deployment mistake.
+		for _, key := range []string{
+			"WORKER_QODER_TOKEN_FILE", "WORKER_QODER_CLI", "WORKER_QODER_SETTINGS",
+		} {
+			if strings.TrimSpace(get(key)) != "" {
+				bad("%s belongs into the adapter container, not into the core", key)
 			}
 		}
-		q := qoder.Config{
-			CLIPath:        strings.TrimSpace(get("WORKER_QODER_CLI")),
-			CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
-			SettingsPath:   strings.TrimSpace(get("WORKER_QODER_SETTINGS")),
-			SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
-			Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
-			ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
-			Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
-			Efforts:        list(get, "WORKER_QODER_EFFORTS", nil),
-			JobRoot:        text(get, "WORKER_QODER_JOB_ROOT", "/tmp/worker-qoder"),
-			Token:          token,
+		q := qoderclient.Config{
+			SocketPath: text(get, "WORKER_QODER_SOCKET", qoderapi.DefaultSocketPath),
+			SecretFile: strings.TrimSpace(get("WORKER_QODER_SECRET_FILE")),
+			Expect: qoderclient.Expect{
+				Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
+				ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
+				Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
+				CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
+				SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
+			},
 		}
 		if v, ok := integer(get, "WORKER_QODER_MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), &errs); ok {
 			if v < 1 || int(v) > lim.MaxOutputTokens {
 				bad("WORKER_QODER_MAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
 			} else {
-				q.MaxOutputTokens = int(v)
+				q.Expect.MaxOutputTokens = int(v)
 			}
 		}
 		if v, ok := credits(get, "WORKER_QODER_CREDIT_BOUND", "", &errs); ok {
-			q.CreditBoundNano = v
+			q.Expect.CreditBoundNano = v
 		}
-		q.ResultTimeout = duration(get, "WORKER_QODER_RESULT_TIMEOUT_MS", 60_000, &errs)
-		q.CleanupTimeout = duration(get, "WORKER_QODER_CLEANUP_TIMEOUT_MS", 30_000, &errs)
-		q.KillGrace = duration(get, "WORKER_QODER_KILL_GRACE_MS", 3_000, &errs)
-		if v, ok := integer(get, "WORKER_QODER_MAX_STDOUT_BYTES", 1<<20, &errs); ok {
-			q.MaxStdoutBytes = v
+		q.DialTimeout = duration(get, "WORKER_QODER_DIAL_TIMEOUT_MS", 2_000, &errs)
+		q.RequestTimeout = duration(get, "WORKER_QODER_REQUEST_TIMEOUT_MS", 180_000, &errs)
+		if q.SecretFile == "" {
+			bad("WORKER_QODER_SECRET_FILE is required")
 		}
-		if v, ok := integer(get, "WORKER_QODER_MAX_RESULT_BYTES", 256<<10, &errs); ok {
-			q.MaxResultBytes = int(v)
-		}
-		if q.CLIPath == "" || q.SettingsPath == "" {
-			bad("WORKER_QODER_CLI and WORKER_QODER_SETTINGS are required")
-		}
-		if len(q.CLISHA256) != 64 || len(q.SettingsSHA256) != 64 {
+		if len(q.Expect.CLISHA256) != 64 || len(q.Expect.SettingsSHA256) != 64 {
 			bad("WORKER_QODER_CLI_SHA256 and WORKER_QODER_SETTINGS_SHA256 must be 64 hex characters")
 		}
-		if q.Model == "" {
-			bad("WORKER_QODER_MODEL is required")
+		if q.Expect.Model == "" || q.Expect.ModelID == "" {
+			bad("WORKER_QODER_MODEL and WORKER_QODER_MODEL_ID are required")
 		}
-		if q.Effort == "" || !containsString(q.Efforts, q.Effort) {
-			bad("WORKER_QODER_EFFORT must be listed in WORKER_QODER_EFFORTS")
+		if q.Expect.Effort == "" {
+			bad("WORKER_QODER_EFFORT is required")
 		}
-		if q.Token == "" {
-			bad("WORKER_QODER_TOKEN_FILE is required")
-		}
-		if q.CreditBoundNano <= 0 {
+		if q.Expect.CreditBoundNano <= 0 {
 			bad("WORKER_QODER_CREDIT_BOUND must be positive")
 		}
 		if lim.RequestLimitNanoCredits <= 0 {
@@ -342,12 +334,12 @@ func Load(get func(string) string) (Config, error) {
 		if cfg.MonthLimitNanoCredits < lim.RequestLimitNanoCredits {
 			bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
 		}
-		if q.CreditBoundNano > lim.RequestLimitNanoCredits {
+		if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
 			bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
 		}
 		cfg.Provider.Qoder = q
 		profile.Provider = "qoder"
-		profile.Model = q.Model
+		profile.Model = q.Expect.Model
 	default:
 		bad("WORKER_PROVIDER must be mock, openrouter or qoder")
 	}
@@ -457,15 +449,6 @@ func credits(get func(string) string, key, fallback string, errs *[]string) (int
 		return 0, false
 	}
 	return v, true
-}
-
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 func boolean(get func(string) string, key string, fallback bool) bool {

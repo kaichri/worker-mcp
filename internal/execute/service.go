@@ -171,6 +171,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	req := provider.Request{
+		RequestID:       in.RequestID,
 		Task:            in.Task,
 		Context:         in.Context,
 		ModelID:         profile.Model,

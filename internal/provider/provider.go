@@ -18,6 +18,9 @@ const (
 	CodeRateLimited      = "PROVIDER_RATE_LIMITED"
 	CodeUnavailable      = "PROVIDER_UNAVAILABLE"
 	CodeInvalidResponse  = "PROVIDER_INVALID_RESPONSE"
+	CodeInvalidRequest   = "PROVIDER_INVALID_REQUEST"
+	CodeDuplicateRequest = "PROVIDER_DUPLICATE_REQUEST"
+	CodeProtocolMismatch = "PROVIDER_PROTOCOL_MISMATCH"
 	CodeModelMismatch    = "PROVIDER_MODEL_MISMATCH"
 	CodeQuotaUnverified  = "PROVIDER_QUOTA_UNVERIFIED"
 	CodeTimeout          = "PROVIDER_TIMEOUT"
@@ -48,6 +51,9 @@ func (e *Error) Error() string {
 
 // Request is one inference order for a fixed model candidate.
 type Request struct {
+	// RequestID is the caller's unique id for this order. A provider that keeps
+	// its own duplicate barrier uses it to refuse a second attempt.
+	RequestID       string
 	Task            string
 	Context         string
 	ModelID         string
