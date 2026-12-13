@@ -1,4 +1,6 @@
-# Erste echte Delegation · vorbereitet, nicht ausgeführt
+# Erste echte Delegation · Vorbereitung
+
+**Überholt am 13.12.2026: der Auftrag wurde genau einmal ausgeführt.** Die gemessenen Werte stehen in den [Ergebnissen](benchmarks/V0_0_1_FIRST_DELEGATION_RESULTS.md). Der Text unten ist der Vorbereitungsstand vor dem Aufruf und bleibt unverändert.
 
 **Keine Freigabe, kein Aufruf.** Stand 13.12.2026. Dieser Entwurf beschreibt genau einen abrechenbaren Auftrag nach [v0.0.1](V0_0_1.md) Schritt 6. Er darf erst nach ausdrücklicher Freigabe des Betreibers stattfinden. Die Vorbereitung ersetzt keine Freigabe und keinen Kontoabgleich.
 
