@@ -1,0 +1,665 @@
+package local
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"worker-mcp/internal/provider"
+)
+
+const testModel = "Qwen3.8-Flash-Next NVIDIA-NVFP4"
+
+// stubEngine is a minimal OpenAI-compatible endpoint. It records every request
+// so that a test can prove that one order means one catalog read and one chat.
+type stubEngine struct {
+	catalog    string
+	chatStatus int
+	chatBody   string
+	chatDelay  time.Duration
+	location   string
+
+	mu       sync.Mutex
+	probes   int
+	chats    int
+	lastBody []byte
+	lastHead http.Header
+}
+
+func (s *stubEngine) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.probes++
+		s.mu.Unlock()
+		if s.catalog == "" {
+			s.catalog = catalogJSON(testModel, "basalt", 262144)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, s.catalog)
+	})
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.chats++
+		s.lastBody = body
+		s.lastHead = r.Header.Clone()
+		status, answer, delay := s.chatStatus, s.chatBody, s.chatDelay
+		location := s.location
+		s.mu.Unlock()
+		if delay > 0 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		if location != "" {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if answer == "" {
+			answer = answerJSON(testModel, "42")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	})
+	return mux
+}
+
+func (s *stubEngine) counts() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.probes, s.chats
+}
+
+func (s *stubEngine) chatRequest() ([]byte, http.Header) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.lastBody...), s.lastHead.Clone()
+}
+
+func newStub(t *testing.T) (*stubEngine, string) {
+	t.Helper()
+	stub := &stubEngine{}
+	server := httptest.NewServer(stub.handler())
+	t.Cleanup(server.Close)
+	return stub, server.URL + "/v1"
+}
+
+func catalogJSON(model, ownedBy string, contextTokens int) string {
+	meta := ""
+	if contextTokens > 0 {
+		meta = `,"meta":{"n_ctx":` + itoa(contextTokens) + `}`
+	}
+	owned := ""
+	if ownedBy != "" {
+		owned = `,"owned_by":"` + ownedBy + `"`
+	}
+	return `{"object":"list","data":[{"id":"` + model + `","object":"model"` + owned + meta + `}]}`
+}
+
+func catalogJSONStatus(model, status string, asleep bool) string {
+	return `{"data":[{"id":"` + model + `","object":"model","owned_by":"maya",` +
+		`"status":{"value":"` + status + `"},"asleep":` + boolString(asleep) + `}]}`
+}
+
+func boolString(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func itoa(v int) string {
+	out, _ := json.Marshal(v)
+	return string(out)
+}
+
+func answerJSON(model, content string) string {
+	return `{"model":"` + model + `","choices":[{"index":0,"finish_reason":"stop",` +
+		`"message":{"role":"assistant","content":"` + content + `"}}],` +
+		`"usage":{"prompt_tokens":31,"completion_tokens":4}}`
+}
+
+func newTestAdapter(t *testing.T, endpoint string, tweak func(*Config)) *Adapter {
+	t.Helper()
+	cfg := Config{
+		BaseURL:       endpoint,
+		Model:         testModel,
+		ContextTokens: 262144,
+		CallTimeout:   5 * time.Second,
+		DialTimeout:   time.Second,
+	}
+	if tweak != nil {
+		tweak(&cfg)
+	}
+	adapter, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return adapter
+}
+
+func request() provider.Request {
+	return provider.Request{
+		RequestID:       "local-1",
+		Task:            "Add the numbers 2 and 3 and return only the sum.",
+		ModelID:         testModel,
+		MaxOutputTokens: 64,
+		Format:          provider.FormatText,
+	}
+}
+
+func TestRouteIsLocalAndBillsNothing(t *testing.T) {
+	_, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, nil)
+	if adapter.Name() != "local" || adapter.Cloud() {
+		t.Fatalf("route classification: name=%s cloud=%v", adapter.Name(), adapter.Cloud())
+	}
+	estimate, err := adapter.Estimate(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if estimate.Credits != nil {
+		t.Errorf("a local route must never reserve credits: %+v", estimate.Credits)
+	}
+	if estimate.BoundNanoUSD != 0 || estimate.ExpectedNanoUSD != 0 || !estimate.Verified {
+		t.Errorf("a local route must reserve nothing and still be verified: %+v", estimate)
+	}
+	if !strings.Contains(estimate.Basis, "no metering") {
+		t.Errorf("basis must say where the zero comes from: %s", estimate.Basis)
+	}
+}
+
+func TestPreFlightConfirmsModelAndReportsNoMetering(t *testing.T) {
+	stub, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, nil)
+	quota, err := adapter.Quota(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !quota.NoMetering || !quota.Verified {
+		t.Errorf("expected an unverified-free route without metering: %+v", quota)
+	}
+	if quota.RemainingNano != nil || quota.RemainingNanoCredits != nil {
+		t.Errorf("no amount is retrievable on this route: %+v", quota)
+	}
+	if probes, chats := stub.counts(); probes != 1 || chats != 0 {
+		t.Errorf("pre-flight must only read the catalog: probes=%d chats=%d", probes, chats)
+	}
+}
+
+func TestPreFlightRefusesModelThatIsNotServed(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON("glm-5.3-flash", "maya", 132096)
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Quota(context.Background())
+	assertProviderError(t, err, provider.CodeModelMismatch, "model")
+	if _, chats := stub.counts(); chats != 0 {
+		t.Errorf("a refused pre-flight must not reach the engine: chats=%d", chats)
+	}
+}
+
+func TestPreFlightRefusesEngineStatesThatCannotAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		catalog string
+	}{
+		{"loading", catalogJSONStatus(testModel, "loading", false)},
+		{"unloaded", catalogJSONStatus(testModel, "unloaded", false)},
+		{"asleep", catalogJSONStatus(testModel, "loaded", true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, endpoint := newStub(t)
+			stub.catalog = tc.catalog
+			adapter := newTestAdapter(t, endpoint, nil)
+			_, err := adapter.Quota(context.Background())
+			assertProviderError(t, err, provider.CodeUnavailable, "engine")
+			if _, chats := stub.counts(); chats != 0 {
+				t.Errorf("chats = %d, want 0", chats)
+			}
+		})
+	}
+}
+
+func TestPreFlightRefusesCatalogWithoutAnswering(t *testing.T) {
+	_, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) { cfg.BaseURL = endpoint + "/missing" })
+	if _, err := adapter.Quota(context.Background()); err == nil {
+		t.Fatal("a missing catalog route must refuse the order")
+	}
+}
+
+func TestPreFlightRefusesConfiguredContextAboveTheReportedOne(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 4096)
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Quota(context.Background())
+	assertProviderError(t, err, provider.CodeInvalidRequest, "config")
+}
+
+func TestPreFlightToleratesEngineWithoutStatusFields(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = `{"data":[{"id":"` + testModel + `"}]}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatalf("a sparse catalog must not refuse the order: %v", err)
+	}
+	if name := adapter.runtimeName(); name != "" {
+		t.Errorf("an unreported runtime must stay unknown, got %q", name)
+	}
+}
+
+func TestInferSendsOneChatWithTheConfiguredIdentity(t *testing.T) {
+	stub, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, nil)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	result, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != "42" || result.ActualModel != testModel {
+		t.Errorf("unexpected answer: %+v", result)
+	}
+	if result.Subprovider != "basalt" {
+		t.Errorf("runtime must come from the catalog, got %q", result.Subprovider)
+	}
+	if result.FinishReason != "stop" {
+		t.Errorf("finish reason = %q", result.FinishReason)
+	}
+	if result.Usage.CostNanoUSD == nil || *result.Usage.CostNanoUSD != 0 {
+		t.Errorf("a local answer must report a declared zero: %+v", result.Usage)
+	}
+	if result.Usage.CostSource != CostSource {
+		t.Errorf("cost source = %q, want %q", result.Usage.CostSource, CostSource)
+	}
+	if result.Usage.InputTokens == nil || *result.Usage.InputTokens != 31 {
+		t.Errorf("input tokens not taken from the answer: %+v", result.Usage)
+	}
+	if result.Usage.OutputTokens == nil || *result.Usage.OutputTokens != 4 {
+		t.Errorf("output tokens not taken from the answer: %+v", result.Usage)
+	}
+	if probes, chats := stub.counts(); probes != 1 || chats != 1 {
+		t.Errorf("one order means one catalog read and one chat: probes=%d chats=%d", probes, chats)
+	}
+	body, header := stub.chatRequest()
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("chat body is not json: %s", body)
+	}
+	if payload["model"] != testModel {
+		t.Errorf("payload model = %v", payload["model"])
+	}
+	if payload["stream"] != false {
+		t.Errorf("payload must not stream: %v", payload["stream"])
+	}
+	if payload["max_tokens"].(float64) != 64 {
+		t.Errorf("payload max_tokens = %v", payload["max_tokens"])
+	}
+	if _, ok := payload["reasoning_effort"]; ok {
+		t.Errorf("reasoning effort must stay absent when unconfigured: %v", payload["reasoning_effort"])
+	}
+	if header.Get("Authorization") != "" {
+		t.Error("no credential is configured, so none may be sent")
+	}
+	if !strings.Contains(string(body), "Add the numbers 2 and 3") {
+		t.Errorf("task missing from the request body: %s", body)
+	}
+}
+
+func TestInferSendsReasoningEffortOnlyWhenConfigured(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON("glm-5.3-flash", "maya", 132096)
+	stub.chatBody = answerJSON("glm-5.3-flash", "42")
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = "glm-5.3-flash"
+		cfg.ContextTokens = 132096
+		cfg.ReasoningEffort = "high"
+	})
+	_, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := stub.chatRequest()
+	if !strings.Contains(string(body), `"reasoning_effort":"high"`) {
+		t.Errorf("reasoning effort missing: %s", body)
+	}
+}
+
+func TestInferCarriesTheContextAndTheJSONInstruction(t *testing.T) {
+	stub, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, nil)
+	req := request()
+	req.Context = "Only whole numbers are in scope."
+	req.Format = provider.FormatJSON
+	if _, err := adapter.Infer(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := stub.chatRequest()
+	text := string(body)
+	if !strings.Contains(text, "Only whole numbers are in scope.") {
+		t.Errorf("context missing from the body: %s", text)
+	}
+	if !strings.Contains(text, "Return one valid JSON value") {
+		t.Errorf("json instruction missing from the body: %s", text)
+	}
+}
+
+func TestInferRefusesAnOrderThatDoesNotFitTheContext(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = `{"data":[{"id":"` + testModel + `","object":"model"}]}`
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) { cfg.ContextTokens = 120 })
+	_, err := adapter.Infer(context.Background(), request())
+	assertProviderError(t, err, provider.CodeInvalidRequest, "context")
+	var perr *provider.Error
+	if !errors.As(err, &perr) || perr.Sent {
+		t.Errorf("a refused order must be provably unsent: %v", err)
+	}
+	if _, chats := stub.counts(); chats != 0 {
+		t.Errorf("the engine must not be reached: chats=%d", chats)
+	}
+	if adapter.Chats() != 0 {
+		t.Errorf("chat counter = %d, want 0", adapter.Chats())
+	}
+}
+
+func TestInferRefusesAnAnswerOfAnotherModel(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = answerJSON("some-other-model", "42")
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Infer(context.Background(), request())
+	assertProviderError(t, err, provider.CodeModelMismatch, "model")
+	assertZeroUsageAfterSend(t, err)
+}
+
+func TestInferRefusesAToolCallInTheAnswer(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"finish_reason":"tool_calls",` +
+		`"message":{"content":null,"tool_calls":[{"id":"1","type":"function"}]}}]}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Infer(context.Background(), request())
+	assertProviderError(t, err, provider.CodeUnexpectedAction, "engine")
+	assertZeroUsageAfterSend(t, err)
+}
+
+func TestInferRefusesUnusableAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		code   string
+		status int
+	}{
+		{"unreadable body", `{"model":`, provider.CodeInvalidResponse, http.StatusOK},
+		{"error object", `{"model":"` + testModel + `","error":{"message":"bad"}}`,
+			provider.CodeInvalidResponse, http.StatusOK},
+		{"no choice", `{"model":"` + testModel + `","choices":[]}`, provider.CodeInvalidResponse, http.StatusOK},
+		{"missing content", `{"model":"` + testModel + `","choices":[{"finish_reason":"stop",` +
+			`"message":{"role":"assistant"}}]}`, provider.CodeInvalidResponse, http.StatusOK},
+		{"server error", `{}`, provider.CodeUnavailable, http.StatusInternalServerError},
+		{"payload refused", `{}`, provider.CodeInvalidRequest, http.StatusBadRequest},
+		{"redirect", ``, provider.CodeInvalidResponse, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, endpoint := newStub(t)
+			stub.chatBody = tc.body
+			stub.chatStatus = tc.status
+			if tc.name == "redirect" {
+				stub.location = "http://127.0.0.1:9/v1/chat/completions"
+			}
+			adapter := newTestAdapter(t, endpoint, nil)
+			_, err := adapter.Infer(context.Background(), request())
+			assertProviderError(t, err, tc.code, "engine")
+			assertZeroUsageAfterSend(t, err)
+		})
+	}
+}
+
+func TestInferDoesNotFollowARedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a redirect target was contacted")
+	}))
+	t.Cleanup(target.Close)
+	stub, endpoint := newStub(t)
+	stub.location = target.URL + "/v1/chat/completions"
+	adapter := newTestAdapter(t, endpoint, nil)
+	if _, err := adapter.Infer(context.Background(), request()); err == nil {
+		t.Fatal("a redirect answer must be refused")
+	}
+}
+
+func TestInferMapsEngineRefusalsToSentFailures(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatStatus = http.StatusTooManyRequests
+	stub.chatBody = `{}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if perr.Code != provider.CodeRateLimited || !perr.Sent {
+		t.Errorf("unexpected classification: %+v", perr)
+	}
+	assertZeroUsageAfterSend(t, err)
+}
+
+func TestInferReadsRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	adapter := newTestAdapter(t, server.URL+"/v1", nil)
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if perr.RetryAfter != 7*time.Second {
+		t.Errorf("retry after = %v", perr.RetryAfter)
+	}
+}
+
+func TestInferReportsAMissingChatRouteAsUnsent(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	adapter := newTestAdapter(t, server.URL+"/v1", nil)
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if perr.Code != provider.CodeUnavailable || perr.Sent {
+		t.Errorf("a missing route proves nothing was inferred: %+v", perr)
+	}
+	if perr.Usage != nil {
+		t.Errorf("an unsent failure must not report consumption: %+v", perr.Usage)
+	}
+}
+
+func TestInferStopsWithTheCallerAndReportsTheConsumedWork(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatDelay = 3 * time.Second
+	adapter := newTestAdapter(t, endpoint, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := adapter.Infer(ctx, request())
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("the order outlived its caller: %v", elapsed)
+	}
+	perr := mustProviderError(t, err)
+	if perr.Code != provider.CodeCancelled && perr.Code != provider.CodeTimeout {
+		t.Errorf("unexpected code: %+v", perr)
+	}
+	assertZeroUsageAfterSend(t, err)
+}
+
+func TestInferReportsATimeoutOfASlowEngine(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatDelay = 2 * time.Second
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) { cfg.CallTimeout = 200 * time.Millisecond })
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if perr.Code != provider.CodeTimeout {
+		t.Errorf("unexpected code: %+v", perr)
+	}
+}
+
+func TestInferRefusesAnOversizedAnswer(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = answerJSON(testModel, strings.Repeat("x", maxChatResponseBytes+10))
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Infer(context.Background(), request())
+	assertProviderError(t, err, provider.CodeInvalidResponse, "engine")
+}
+
+func TestInferKeepsUnknownUsageUnknown(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"finish_reason":"length",` +
+		`"message":{"content":"42"}}]}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	result, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Usage.InputTokens != nil || result.Usage.OutputTokens != nil {
+		t.Errorf("an unreported amount must stay unknown: %+v", result.Usage)
+	}
+	if result.Usage.CostNanoUSD == nil {
+		t.Error("the declared zero is not an unknown amount")
+	}
+	if result.FinishReason != "length" {
+		t.Errorf("finish reason = %q", result.FinishReason)
+	}
+}
+
+func TestNewRejectsUnusableEndpoints(t *testing.T) {
+	for _, tc := range []struct{ name, endpoint string }{
+		{"empty", ""},
+		{"no scheme", "127.0.0.1:8080/v1"},
+		{"other scheme", "ftp://127.0.0.1:8080/v1"},
+		{"no port", "http://127.0.0.1/v1"},
+		{"credentials", "http://user:pass@127.0.0.1:8080/v1"},
+		{"query", "http://127.0.0.1:8080/v1?key=1"},
+		{"fragment", "http://127.0.0.1:8080/v1#x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{BaseURL: tc.endpoint, Model: testModel, ContextTokens: 1024,
+				CallTimeout: time.Second}
+			if _, err := New(cfg); err == nil {
+				t.Errorf("endpoint accepted: %q", tc.endpoint)
+			}
+		})
+	}
+}
+
+func TestNewRejectsUnusableModelConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tweak func(*Config)
+	}{
+		{"no model", func(cfg *Config) { cfg.Model = "" }},
+		{"no context", func(cfg *Config) { cfg.ContextTokens = 0 }},
+		{"no call timeout", func(cfg *Config) { cfg.CallTimeout = 0 }},
+		{"unknown effort", func(cfg *Config) { cfg.ReasoningEffort = "extreme" }},
+		{"bad allowed network", func(cfg *Config) { cfg.AllowedNets = []string{"not-a-network"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{BaseURL: "http://127.0.0.1:8080/v1", Model: testModel, ContextTokens: 1024,
+				CallTimeout: time.Second}
+			tc.tweak(&cfg)
+			if _, err := New(cfg); err == nil {
+				t.Error("configuration accepted")
+			}
+		})
+	}
+}
+
+func assertProviderError(t *testing.T, err error, code, scope string) {
+	t.Helper()
+	perr := mustProviderError(t, err)
+	if perr.Code != code || perr.Scope != scope {
+		t.Fatalf("got %s/%s, want %s/%s", perr.Code, perr.Scope, code, scope)
+	}
+}
+
+func mustProviderError(t *testing.T, err error) *provider.Error {
+	t.Helper()
+	var perr *provider.Error
+	if !errors.As(err, &perr) {
+		t.Fatalf("error is not a provider error: %v", err)
+	}
+	return perr
+}
+
+// assertZeroUsageAfterSend checks the ledger claim of a failed local order: the
+// call reached the endpoint and consumed no billable unit.
+func assertZeroUsageAfterSend(t *testing.T, err error) {
+	t.Helper()
+	perr := mustProviderError(t, err)
+	if !perr.Sent {
+		t.Fatalf("failure must be marked as sent: %+v", perr)
+	}
+	if perr.Usage == nil || perr.Usage.CostNanoUSD == nil || *perr.Usage.CostNanoUSD != 0 {
+		t.Fatalf("failed local call must report a declared zero: %+v", perr.Usage)
+	}
+	if perr.Usage.CostSource != CostSource {
+		t.Errorf("cost source = %q, want %q", perr.Usage.CostSource, CostSource)
+	}
+}
+
+// TestInferRefusesAnAnswerWithoutContentAfterReasoning covers the real behaviour
+// of a reasoning engine: it can spend the whole output budget on thinking tokens
+// and answer with a null content. That is a truncation, not an answer.
+func TestInferRefusesAnAnswerWithoutContentAfterReasoning(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"length",` +
+		`"message":{"role":"assistant","content":null,"reasoning_content":"We need"}}],` +
+		`"usage":{"prompt_tokens":58,"completion_tokens":2}}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if perr.Code != provider.CodeInvalidResponse || !perr.Sent {
+		t.Errorf("unexpected classification: %+v", perr)
+	}
+	assertZeroUsageAfterSend(t, perr)
+	if adapter.Chats() != 1 {
+		t.Errorf("chats = %d, want exactly one attempt", adapter.Chats())
+	}
+}
+
+// TestInferReturnsOnlyTheAnswerOfAReasoningEngine keeps the thinking text out of
+// the result while the answer stays intact.
+func TestInferReturnsOnlyTheAnswerOfAReasoningEngine(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"stop",` +
+		`"message":{"role":"assistant","content":"bereit","reasoning_content":"secret thinking"}}],` +
+		`"usage":{"prompt_tokens":58,"completion_tokens":120}}`
+	adapter := newTestAdapter(t, endpoint, nil)
+	result, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != "bereit" {
+		t.Errorf("content = %q, want only the answer", result.Content)
+	}
+	for _, statement := range result.Uncertainties {
+		if strings.Contains(statement, "thinking") {
+			t.Errorf("provider text leaked into a statement: %q", statement)
+		}
+	}
+	if result.Usage.InputTokens == nil || *result.Usage.InputTokens != 58 ||
+		result.Usage.OutputTokens == nil || *result.Usage.OutputTokens != 120 {
+		t.Errorf("reported tokens must be carried: %+v", result.Usage)
+	}
+	if result.Usage.CostNanoUSD == nil || *result.Usage.CostNanoUSD != 0 {
+		t.Errorf("a local order stays free even with reported tokens: %+v", result.Usage)
+	}
+}

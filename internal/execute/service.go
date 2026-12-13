@@ -267,14 +267,14 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	quota, qerr := prov.Quota(orderCtx)
-	quotaUnknown := false
+	quotaNote := ""
 	if credits != nil {
 		// A credit route has no headless quota interface. The missing
 		// information is never treated as an unlimited quota: the finite local
 		// credit limits stay the only bound and the gap is reported.
 		switch {
 		case qerr != nil || quota.RemainingNanoCredits == nil:
-			quotaUnknown = true
+			quotaNote = "quota: not retrievable, the local credit limit is the only bound"
 		case *quota.RemainingNanoCredits < boundCredits:
 			s.settle(outcome.AttemptPK, ledger.SettleInput{
 				State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "credits",
@@ -295,31 +295,39 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			s.settle(outcome.AttemptPK, ledger.SettleInput{
 				State: ledger.StateReleased, ErrorCode: code, ErrorScope: scope,
 				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-				Response: reject(in.RequestID, code, scope, "key check failed", 1).JSON(),
-			})
-			return s.logAndReturn(client, in, profile, reject(in.RequestID, code, scope, "key check failed", 1), started, code)
-		}
-		if !quota.Verified || quota.RemainingNano == nil {
-			s.settle(outcome.AttemptPK, ledger.SettleInput{
-				State: ledger.StateReleased, ErrorCode: CodeBudgetUnverified, ErrorScope: "key",
-				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-				Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
+				Response: reject(in.RequestID, code, scope, "pre-flight check failed", 1).JSON(),
 			})
 			return s.logAndReturn(client, in, profile,
-				reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1), started, CodeBudgetUnverified)
+				reject(in.RequestID, code, scope, "pre-flight check failed", 1), started, code)
 		}
-		available := *quota.RemainingNano
-		if quota.BudgetNano != nil && *quota.BudgetNano < available {
-			available = *quota.BudgetNano
-		}
-		if available < bound {
-			s.settle(outcome.AttemptPK, ledger.SettleInput{
-				State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "key",
-				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-				Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
-			})
-			return s.logAndReturn(client, in, profile,
-				reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started, CodeBudgetExceeded)
+		if quota.NoMetering {
+			quotaNote = "quota: the endpoint reports no metering, the local limits " +
+				"and the order rate limit are the only bounds"
+		} else {
+			if !quota.Verified || quota.RemainingNano == nil {
+				s.settle(outcome.AttemptPK, ledger.SettleInput{
+					State: ledger.StateReleased, ErrorCode: CodeBudgetUnverified, ErrorScope: "key",
+					DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+					Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
+				})
+				return s.logAndReturn(client, in, profile,
+					reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1), started,
+					CodeBudgetUnverified)
+			}
+			available := *quota.RemainingNano
+			if quota.BudgetNano != nil && *quota.BudgetNano < available {
+				available = *quota.BudgetNano
+			}
+			if available < bound {
+				s.settle(outcome.AttemptPK, ledger.SettleInput{
+					State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "key",
+					DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+					Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
+				})
+				return s.logAndReturn(client, in, profile,
+					reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started,
+					CodeBudgetExceeded)
+			}
 		}
 	}
 
@@ -385,7 +393,28 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 				resp.Uncertainties = append(resp.Uncertainties, "credits: unknown, reservation stays bound")
 			}
 		} else if sent {
-			resp.Uncertainties = append(resp.Uncertainties, "cost: unknown, reservation stays bound")
+			// A failed call can still report its consumption, for example a
+			// substituted model on a route that bills nothing at all. What the
+			// provider reports is booked with the failure; only a genuinely
+			// unknown amount keeps the reservation bound.
+			reported, source := reportedUSD(perr)
+			if reported == nil {
+				resp.Uncertainties = append(resp.Uncertainties, "cost: unknown, reservation stays bound")
+			} else {
+				amount := *reported
+				resp.Usage = &Usage{CostUSD: money.FormatUSD(amount), CostSource: source}
+				if bound > 0 {
+					resp.Usage.ReservedUSD = money.FormatUSD(bound)
+				}
+				settle.State = ledger.StateBooked
+				settle.ReportedNano = &amount
+				settle.RequestStatus = ledger.RequestFailed
+				if amount > bound {
+					settle.Overrun = true
+					resp.Uncertainties = append(resp.Uncertainties, "reported cost exceeded the reserved bound")
+					s.blockRoute(prov.Name(), profile.Model, "reported cost exceeded reserved bound")
+				}
+			}
 		}
 		// An attempt with unresolved billing keeps no stored answer, so that a
 		// replay reports UNRESOLVED_BILLING instead of repeating a transient
@@ -431,9 +460,8 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if in.Format == provider.FormatJSON && !json.Valid([]byte(result.Content)) {
 		resp.Uncertainties = append(resp.Uncertainties, "format: requested json, result is not valid JSON")
 	}
-	if quotaUnknown {
-		resp.Uncertainties = append(resp.Uncertainties,
-			"quota: not retrievable, the local credit limit is the only bound")
+	if quotaNote != "" {
+		resp.Uncertainties = append(resp.Uncertainties, quotaNote)
 	}
 	resp.Uncertainties = append(resp.Uncertainties, result.Uncertainties...)
 
@@ -519,6 +547,19 @@ func reportedCredits(perr *provider.Error) *provider.CreditUsage {
 		return nil
 	}
 	return perr.Usage.Credits
+}
+
+// reportedUSD returns the USD amount that a failed call still reported, or nil
+// when the consumption stayed unknown.
+func reportedUSD(perr *provider.Error) (*int64, string) {
+	if perr == nil || perr.Usage == nil || perr.Usage.CostNanoUSD == nil {
+		return nil, ""
+	}
+	source := perr.Usage.CostSource
+	if source == "" {
+		source = "unknown"
+	}
+	return perr.Usage.CostNanoUSD, source
 }
 
 func (s *Service) blockRoute(providerName, model, reason string) {

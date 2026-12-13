@@ -121,6 +121,11 @@ type QuotaState struct {
 	BudgetNano    *int64
 	ExpiresAt     time.Time
 	ExpiryKnown   bool
+	// NoMetering states that the route has no provider-side metering at all, so
+	// no remaining amount is retrievable in any unit. The finite local limits
+	// stay the only bound, and the gap is reported with every order. A route
+	// that sets it must not bill: the reservation is zero by construction.
+	NoMetering bool
 	// RemainingNanoCredits is the remaining amount in the separate credit unit.
 	// A nil value means that no quota information is retrievable.
 	RemainingNanoCredits *int64

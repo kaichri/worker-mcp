@@ -28,6 +28,7 @@ import (
 	"worker-mcp/internal/mcpx"
 	"worker-mcp/internal/policy"
 	"worker-mcp/internal/provider"
+	"worker-mcp/internal/provider/local"
 	"worker-mcp/internal/provider/mock"
 	"worker-mcp/internal/provider/openrouter"
 	"worker-mcp/internal/provider/qoderclient"
@@ -275,6 +276,8 @@ func buildProvider(cfg config.Config) (provider.Provider, error) {
 		}), nil
 	case "openrouter":
 		return openrouter.New(cfg.Provider.OpenRouter)
+	case "local":
+		return local.New(cfg.Provider.Local)
 	case "qoder":
 		return qoderclient.New(cfg.Provider.Qoder)
 	default:

@@ -12,6 +12,7 @@ import (
 	"worker-mcp/internal/auth"
 	"worker-mcp/internal/money"
 	"worker-mcp/internal/policy"
+	"worker-mcp/internal/provider/local"
 	"worker-mcp/internal/provider/openrouter"
 	"worker-mcp/internal/provider/qoderclient"
 	"worker-mcp/internal/qoderapi"
@@ -47,7 +48,9 @@ type Provider struct {
 	Kind        string
 	MockContent string
 	Mock        Mock
-	OpenRouter  openrouter.Config
+	// Local is one static OpenAI-compatible endpoint on the local network.
+	Local      local.Config
+	OpenRouter openrouter.Config
 	// Qoder is the control channel to the isolated adapter container. It
 	// carries no runtime path and no access token.
 	Qoder qoderclient.Config
@@ -213,6 +216,33 @@ func Load(get func(string) string) (Config, error) {
 		cfg.Provider.Mock = mock
 		profile.Provider = "mock"
 		profile.Model = text(get, "WORKER_MOCK_MODEL", "mock-model")
+	case "local":
+		l := local.Config{
+			BaseURL:         strings.TrimSpace(get("WORKER_LOCAL_BASE_URL")),
+			Model:           strings.TrimSpace(get("WORKER_LOCAL_MODEL")),
+			ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_REASONING_EFFORT"))),
+			AllowedNets:     list(get, "WORKER_LOCAL_ALLOWED_NETS", nil),
+		}
+		if v, ok := integer(get, "WORKER_LOCAL_CONTEXT_TOKENS", 0, &errs); ok {
+			l.ContextTokens = int(v)
+		}
+		l.CallTimeout = duration(get, "WORKER_LOCAL_CALL_TIMEOUT_MS", 120_000, &errs)
+		l.DialTimeout = duration(get, "WORKER_LOCAL_DIAL_TIMEOUT_MS", 2_000, &errs)
+		if l.BaseURL == "" {
+			bad("WORKER_LOCAL_BASE_URL is required for the local provider")
+		}
+		if l.Model == "" {
+			bad("WORKER_LOCAL_MODEL is required for the local provider")
+		}
+		if l.ContextTokens < 1 {
+			bad("WORKER_LOCAL_CONTEXT_TOKENS is required for the local provider")
+		}
+		if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
+			bad("WORKER_LOCAL_CALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS")
+		}
+		cfg.Provider.Local = l
+		profile.Provider = "local"
+		profile.Model = l.Model
 	case "openrouter":
 		apiKey := strings.TrimSpace(get("WORKER_OR_API_KEY"))
 		if apiKey == "" {
@@ -341,7 +371,7 @@ func Load(get func(string) string) (Config, error) {
 		profile.Provider = "qoder"
 		profile.Model = q.Expect.Model
 	default:
-		bad("WORKER_PROVIDER must be mock, openrouter or qoder")
+		bad("WORKER_PROVIDER must be mock, local, openrouter or qoder")
 	}
 	cfg.Profile = profile
 
