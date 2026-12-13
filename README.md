@@ -29,7 +29,7 @@ Kein abrechenbarer Aufruf, kein Deployment, kein Push. Der OpenRouter-Adapter is
 
 Ein Client-Token entsteht mit `docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:<Tag> token <client> [stunden] [scopes]`. Die Zeile `entry=...` gehört in die Token-Datei unter `secrets/`, das Token selbst nicht ins Repository.
 
-Zwei Zugangswege, ein Worker: Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) treffen die eigene Herkunftsadresse unter `/mcp`; ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client dasselbe Werkzeug auf dem Netz `ck-worker-internal` auf. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
+Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` unter `http://worker-mcp:8080/mcp` und auf `127.0.0.1:18082` der NAS; eine öffentliche Adresse hat er nicht. ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client das einzige Werkzeug auf. Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) haben in dieser Ausbaustufe keinen eigenen Weg zum Worker. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
 
 | Leserfrage | Dokument |
 | --- | --- |
