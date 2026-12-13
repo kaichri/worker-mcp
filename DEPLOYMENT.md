@@ -2,6 +2,8 @@
 
 **Nur Planung für den NAS-Betrieb.** Alle Schritte gelten für spätere, freigegebene Arbeiten. Keine Feststellung über den laufenden NAS-Zustand. Projektvorschlag auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`. Eigenes GitHub-Repository, eigener Compose-Projektname und Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
 
+**Verbindlich für die produktive Version:** Worker MCP muss wie das bestehende CK MCP sowohl im lokalen Netzwerk als auch von außen über HTTPS erreichbar sein. Das ist keine optionale Erweiterung; siehe Abschnitt „LAN und WAN über HTTPS“. Aktuell werden keine Netzwerk-, Router- oder NAS-Änderungen durchgeführt, und die lokale Qualifikation von v0.0.1 wird dadurch nicht unterbrochen.
+
 ## Stand v0.0.1
 
 Die lokale Implementierung ist abgeschlossen und im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) mit tatsächlichen Werten dokumentiert. Sie ersetzt keine NAS-Prüfung.
@@ -12,7 +14,7 @@ Lokal geprüft sind Build, Compose-Konfiguration, Healthcheck, Nicht-Root-Betrie
 
 **Restore-Voraussetzung.** Ein wiederhergestelltes Datenverzeichnis muss dem Benutzer 10001 gehören, das Verzeichnis mit `0700` und die Datenbank mit `0600`. Ein von Hand angelegtes Volume mit `root`-Eigentümer führt beim Start zu `attempt to write a readonly database (1544)`; der Dienst bricht ab, statt fehlerhaft zu laufen. Die ausführbare Befehlsfolge steht im [Restore-Runbook](docs/runbooks/RESTORE.md).
 
-Offen für den NAS-Einsatz sind TLS- und Proxy-Pfad, Zugriff aus einem zweiten LAN-Gerät und aus einem gesperrten Netz, Restore-Probe auf der NAS mit Prüfsummen und Zeilenzahlen, Lastprofile mit einem und zwei Aufträgen, 24-Stunden-Beobachtung sowie Portkonfliktprüfung für 18082. Der Go-Patchstand ist seit dem Review auf 1.27.5 angehoben.
+Offen für den NAS-Einsatz sind TLS- und Proxy-Pfad, Zugriff aus einem zweiten LAN-Gerät und aus einem gesperrten Netz, Restore-Probe auf der NAS mit Prüfsummen und Zeilenzahlen, Lastprofile mit einem und zwei Aufträgen, 24-Stunden-Beobachtung sowie Portkonfliktprüfung für 18082. Der Go-Patchstand ist seit dem Review auf 1.27.5 angehoben. Zusätzlich offen und verbindlich ist die LAN- und WAN-Erreichbarkeit über den bestehenden HTTPS-Port 443 samt Reverse Proxy, DDNS- und Zertifikatskonzept, NAT-Loopback, eigener konfliktfreier MCP-URL und der vorab zu erhebenden CK-MCP-Konfiguration.
 
 ## Abgleich mit CK MCP
 
@@ -41,11 +43,56 @@ Privilegien entziehen (cap_drop ALL, no-new-privileges, kein privileged, kein Do
 - Vor jedem Update und vorgeschlagen täglich konsistent sichern. Aufträge sperren und abschließen, dann `worker-mcp backup` (konsistente Einzeldatei) oder nach sauberem Stopp das komplette Datenverzeichnis sichern. `backup` und `verify` öffnen das Ledger mit `journal_mode(WAL)` und brauchen deshalb ein beschreibbares Verzeichnis bei gestopptem Dienst; die ausführbare Befehlsfolge steht im [Restore-Runbook](docs/runbooks/RESTORE.md). Keine einzelne Live-Datei bei WAL kopieren. Konfiguration, Secret-Dateien getrennt verschlüsselt, ACL, SHA, Schema, Image-ID und Compose-Definition demselben Sicherungsstand zuordnen. Prüfsummen, zugriffsbeschränkte Kopie außerhalb der NAS, sieben Tagesstände und letzten qualifizierten Stand vorhalten. Aufbewahrung durch Betreiber bestätigen.
 - Rücksicherung vor Erstfreigabe und vor Schemawechsel in neues isoliertes Volume nach [Restore-Runbook](docs/runbooks/RESTORE.md) proben, `verify` mit `integrity_check = ok`, Schema, Zeilenzahlen, gebundenen Beträgen und offenen Reservierungen vergleichen. Ohne Providerzugriff starten. Wiederherstellungszeit messen. Bei verlorenem Buchungszeitraum Ausführung bis zum externen Kostenabgleich sperren.
 
-## LAN und HTTPS
+## LAN und WAN über HTTPS
 
-Vorschlag `https://worker.example.com/mcp` über einen separat freizugebenden DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080. LAN-DNS, gültige Zertifikatskette und explizite Quellnetzfreigabe. Kein WAN, keine Wildcard-Publikation. Vor Festlegung Host-Listener, Docker-Bindings, DSM-Regeln und reservierte Ports vergleichen. 18082 ist ungeprüft. Konflikt erfordert neue Zuordnung vor Start. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen. Direktzugriff aus zweitem LAN-Gerät sowie nicht erlaubtem Netz negativ testen, bei Erreichbarkeit Freigabe stoppen. Authentifizierung auch am Backend erzwingen.
+**Verbindliche Anforderung der produktiven Version, keine optionale Erweiterung.** Worker MCP muss später wie das bestehende CK MCP sowohl im lokalen Netzwerk als auch von außen über das Internet erreichbar sein. Die Einrichtung erfolgt erst im Rahmen der produktiven Freigabe. Bis dahin werden keine Netzwerk-, Router- oder NAS-Änderungen durchgeführt; die lokale Qualifikation von v0.0.1 bleibt unverändert.
 
-Proxy muss Host, Autorisierung, MCP-Header, Abbruch und ggf. SSE korrekt übertragen. Keine Pufferung langer Antworten, Proxy-Frist über Anwendungsfrist. Erst DNS, TLS und Pfad, danach [Authentifizierung](SECURITY.md) testen. Keine Änderung an DNS, Netzwerk, Zertifikaten, Firewall, Proxy oder Login ohne Freigabe.
+### Vorgaben
+
+| Vorgabe | Festlegung |
+| --- | --- |
+| Container | eigenständig, 24/7, `restart: unless-stopped`, eigener Compose-Projektname, kein eingeschalteter Windows-PC als Voraussetzung |
+| LAN | Zugriff über die lokale NAS-IP, authentifiziert |
+| WAN | ausschließlich HTTPS über den bestehenden Port 443; keine direkte WAN-Freigabe interner Worker-MCP-Ports |
+| Reverse Proxy | Synology Reverse Proxy, bestehendes DDNS- und TLS-Zertifikatskonzept |
+| NAT-Loopback | kompatibel mit der vorhandenen Lösung; LAN-Clients erreichen denselben Dienst über die externe URL |
+| URL | eigene, konfliktfreie MCP-URL ohne Überschneidung mit der CK-MCP-URL; Hostname und Pfad sind bei der Vorbereitung festzulegen |
+| Authentifizierung | eigene Identitäten, eigene Secrets, eigenes Token- und OAuth-Konzept; auch im LAN verpflichtend, weil Modellaufrufe Kosten verursachen |
+| Datenbank | eigene persistente Instanz, getrennt von CK MCP |
+| Nachbardienst | keine Beeinträchtigung des bestehenden CK MCP |
+
+Vorschlag für die interne Bindung: DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080. 18082 ist ungeprüft; ein Konflikt erfordert eine neue Zuordnung vor dem Start. Vor Festlegung sind Host-Listener, Docker-Bindungen, DSM-Regeln und reservierte Ports zu vergleichen. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen.
+
+**Offener Punkt LAN-Bindung.** Die aktuelle Bindung `127.0.0.1:18082` ist aus dem LAN nicht erreichbar. Für den geforderten LAN-Zugriff über die NAS-IP muss die Bindung bei der Vorbereitung neu festgelegt werden: entweder ein LAN-Listener auf einem freien Port oder ein DSM-Reverse-Proxy-Eintrag, über den auch LAN-Clients die externe URL nutzen. Diese Entscheidung fällt bei der Vorbereitung; jetzt wird nichts geändert. In keinem Fall wird ein interner Port direkt im WAN freigegeben.
+
+### Vorbereitungsschritt vor der Umsetzung
+
+Vor jeder Netzkonfiguration ist die tatsächlich vorhandene CK-MCP-Konfiguration zu analysieren: Netzwerk- und Portbindung, Authentifizierung, Reverse-Proxy-Regeln, Zertifikats- und DDNS-Konzept sowie OAuth-Endpunkte, Resource-URLs und Token-Audiences. Quellen sind der bestehende Dienst unter `/volume1/NAS/docker/mcp-server` und das [Referenzrepository](https://github.com/kaichri/synology-mcp-server). Bewährte Konventionen werden übernommen, soweit sie für Worker MCP geeignet sind; Abweichungen werden begründet dokumentiert. Das Referenzverzeichnis auf der NAS bleibt unberührt.
+
+Konflikte zwischen beiden Diensten sind ausdrücklich zu prüfen und auszuschließen: OAuth-Endpunkte, Resource-URLs, Token-Audiences, Reverse-Proxy-Regeln, Ports und Zertifikate. Keine gemeinsam genutzten Tokens, OAuth-Schlüssel, Datenbanken oder Mounts.
+
+### Clientkompatibilität
+
+Vor der Freigabe ist die Authentifizierung mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients zu prüfen. Für externe Clients ist langfristig dasselbe kompatible OAuth- beziehungsweise Bearer-Konzept wie beim bestehenden CK MCP vorgesehen; die Auswahl des Ausstellers bleibt offen und wird anhand der Clientmatrix qualifiziert. Siehe [Sicherheit](SECURITY.md).
+
+### Proxy-Anforderungen
+
+Proxy muss Host, Autorisierung, MCP-Header, Abbruch und ggf. SSE korrekt übertragen. Keine Pufferung langer Antworten, Proxy-Frist über Anwendungsfrist. Authentifizierung auch am Backend erzwingen. Erst DNS, TLS und Pfad, danach [Authentifizierung](SECURITY.md) testen. Direktzugriff aus zweitem LAN-Gerät sowie nicht erlaubtem Netz negativ testen, bei unerlaubter Erreichbarkeit Freigabe stoppen. Keine Änderung an DNS, Netzwerk, Zertifikaten, Firewall, Proxy oder Login ohne Freigabe.
+
+### Produktive Netzabnahme
+
+| Kriterium | Nachweis |
+| --- | --- |
+| MCP-Zugriff aus dem LAN | autorisierter `tools/list`- und Testaufruf von einem zweiten LAN-Gerät |
+| MCP-Zugriff aus einem externen Netz | derselbe Nachweis aus einem gesperrten Netz über Port 443 |
+| Gültiges HTTPS-Zertifikat | vollständige Kette, Hostname, Ablaufdatum |
+| Korrekte Authentifizierung | gültige Zugangsdaten ergeben 200 |
+| Ablehnung fehlender oder ungültiger Zugangsdaten | 401 ohne Token, 403 bei falschem Scope oder Origin, kein Provideraufruf |
+| Keine direkte externe Erreichbarkeit interner Ports | Negativtest auf 18082 und den Container-Port von außen |
+| Funktionierende NAT-Loopback-Lösung | LAN-Client erreicht die externe URL |
+| Zugriff bei ausgeschaltetem Windows-PC | Nachweis ohne Beteiligung des Entwicklungsrechners |
+| Unveränderte Funktion des bestehenden CK MCP | CK-MCP-Prüfung vor und nach der Einrichtung |
+| Einhaltung aller bisherigen Budget- und Sicherheitsanforderungen | unveränderte Grenzen aus [Sicherheit](SECURITY.md) |
 
 ## Update in zwölf Schritten
 

@@ -7,6 +7,19 @@
 - Zielbetrieb nach [MCP-Autorisierung](docs/QUELLEN.md) als OAuth-2.1-Ressourcenserver mit eigenem Resource Identifier, Protected Resource Metadata, passendem WWW-Authenticate und geprüftem Authorization Server. Aussteller, Signatur, Audience, Ablauf, Widerrufskonzept und Scopes prüfen. PKCE für interaktive Clients. Kein Token-Passthrough. Auswahl des Ausstellers offen.
 - Für isolierte frühe Tests explizit provisionierte, kurzlebige Test-Bearer je Client über TLS zulässig. Keine Annahme vollständiger OAuth-Kompatibilität. Getrennte Rechte worker:read für list/status und worker:execute für kostenwirksame Aufträge. Pro Client zusätzliche Limits. Session-ID ersetzt keine Authentifizierung. Ein Ablauf ist in v0.0.1 Pflicht: ein Eintrag ohne Ablauf wird beim Start abgelehnt, ein abgelaufener Token ergibt 401. Tokens werden nur beim Start geladen; Widerruf und Rotation erfordern einen Neustart.
 - Jede Methode schützen. Host-Allowlist, vorhandenen Origin strikt validieren, ungültigen Origin mit 403 abweisen. Forwarded-Header nur vom bekannten Proxy. Größen-, Raten- und Zeitlimits vor teurer Verarbeitung. Keine externen Debug- oder Health-Endpunkte.
+- **Authentifizierung auch im LAN.** Der Dienst ist im lokalen Netzwerk nicht anonym erreichbar. Modellaufrufe verursachen Kosten, deshalb gilt dieselbe Authentifizierungspflicht wie für externe Clients. Ein anonymer LAN-Listener ist ausgeschlossen.
+- **Eigene Authentifizierung, eigene Secrets.** Keine gemeinsam genutzten Tokens, OAuth-Schlüssel, Datenbanken oder Mounts mit dem bestehenden CK MCP. Konflikte zwischen beiden Diensten sind ausdrücklich auszuschließen: OAuth-Endpunkte, Resource-URLs, Token-Audiences und Reverse-Proxy-Regeln.
+- **Clientkompatibilität.** Vor der produktiven Freigabe ist die Authentifizierung mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients zu prüfen. Für externe Clients ist langfristig dasselbe kompatible OAuth- beziehungsweise Bearer-Konzept wie beim bestehenden CK MCP vorgesehen; der Aussteller bleibt offen und wird anhand der Clientmatrix qualifiziert.
+
+## Netzexposition und Erreichbarkeit
+
+Verbindliche Anforderung der produktiven Version: Worker MCP muss wie das bestehende CK MCP sowohl im LAN als auch von außen erreichbar sein. Die Einrichtung erfolgt erst mit der produktiven Freigabe; bis dahin keine Netzwerk-, Router- oder NAS-Änderungen. Details stehen in [Deployment](DEPLOYMENT.md).
+
+- Nach außen ausschließlich HTTPS über den bestehenden Port 443, vermittelt durch den Synology Reverse Proxy mit dem bestehenden DDNS- und TLS-Zertifikatskonzept. Keine direkte WAN-Freigabe interner Worker-MCP-Ports.
+- Eigene, konfliktfreie MCP-URL. Kompatibilität mit der vorhandenen NAT-Loopback-Lösung; die Authentifizierungspflicht gilt auf beiden Wegen.
+- Der Proxy überträgt Host, Autorisierung, MCP-Header, Abbruch und ggf. SSE unverändert und schwächt keine Prüfung ab. Authentifizierung wird auch am Backend erzwungen, nicht nur am Proxy.
+- Keine Abhängigkeit vom eingeschalteten Windows-PC, keine Beeinträchtigung des bestehenden CK MCP, eigene persistente Datenbank.
+- Die bestehenden Budget- und Sicherheitsgrenzen bleiben unverändert: Ratenlimits, Kostenlimits, Datenklassen, Cloud-Verbot ohne ausdrückliche Freigabe und die Regeln für Worker-Ergebnisse.
 
 ## Worker → Provider
 
@@ -65,4 +78,4 @@ Für v0.0.1 nur isolierter Testbetrieb mit kurzlebigen zufälligen Bearern über
 | Containergrenzen | UID 10001, `cap_drop ALL`, `no-new-privileges`, schreibgeschütztes Rootfs, kein Docker-Socket, kein Host-Netz |
 | Verwaltung ohne öffentlichen Endpunkt | Lokale Unterbefehle `backup`, `verify`, `blocks`, `unblock`; kein zusätzlicher MCP-Endpunkt, `unblock` verweigert bei ungeklärten Versuchen ohne `--force` und schreibt einen Audit-Eintrag |
 
-Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und die Aufbewahrungsregel für andere Datenklassen. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und im [Remediation-Bericht](docs/reviews/V0_0_1_REMEDIATION_REPORT.md).
+Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, die LAN- und WAN-Erreichbarkeit über Port 443 mit eigener konfliktfreier URL und NAT-Loopback, die vorab zu erhebende CK-MCP-Konfiguration, die Clientmatrix für Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weitere Streamable-HTTP-Clients, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und die Aufbewahrungsregel für andere Datenklassen. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und im [Remediation-Bericht](docs/reviews/V0_0_1_REMEDIATION_REPORT.md).
