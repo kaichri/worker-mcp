@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -129,7 +130,12 @@ func (p *closingProvider) Close() { p.once.Do(func() { close(p.closed) }) }
 func attemptState(t *testing.T, side *sql.DB) string {
 	t.Helper()
 	var state string
-	if err := side.QueryRow(`SELECT state FROM attempts ORDER BY id DESC LIMIT 1`).Scan(&state); err != nil {
+	err := side.QueryRow(`SELECT state FROM attempts ORDER BY id DESC LIMIT 1`).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The order has not recorded its attempt yet. Polling continues.
+		return ""
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return state

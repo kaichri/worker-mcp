@@ -181,14 +181,8 @@ func (s *Server) Listen() error {
 		return fmt.Errorf("adapter: socket mode not settable: %w", err)
 	}
 	s.ln = ln
-	return nil
-}
-
-// Serve accepts connections until the listener is closed.
-func (s *Server) Serve() error {
-	if s.ln == nil {
-		return errors.New("adapter: listener is not open")
-	}
+	// Built before Serve can run, because Shutdown reads the server from the
+	// shutdown goroutine while Serve only uses it.
 	s.srv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -197,6 +191,14 @@ func (s *Server) Serve() error {
 	}
 	// One order per connection: a connection is never reused for a second order.
 	s.srv.SetKeepAlivesEnabled(false)
+	return nil
+}
+
+// Serve accepts connections until the listener is closed.
+func (s *Server) Serve() error {
+	if s.ln == nil || s.srv == nil {
+		return errors.New("adapter: listener is not open")
+	}
 	if err := s.srv.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
