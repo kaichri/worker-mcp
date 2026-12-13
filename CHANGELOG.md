@@ -1,0 +1,100 @@
+# Änderungsgeschichte
+
+Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dienststand“
+ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
+den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
+
+## v0.0.5 — 13.12.2026
+
+Dienststand nach dem Umschalten: Quelle `07063f3`, Image
+`sha256:5b4127650ffa…`, produktiver Lauf `v005-20261213-184006-c3`. CK MCP gleichzeitig
+auf Quelle `55fccc7`, Image `sha256:f03c96e5d00b…`. [Umschaltung und Rückweg](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
+
+**Phase 1 — Ergebnisvertrag.** `status: ok` verlangt ein vollständiges Ergebnis mit
+bestätigtem Abschluss; `format: json` verlangt zusätzlich gültige Syntax. Unbrauchbare
+Modellergebnisse erscheinen maschinenlesbar als `truncated`, `invalid` oder `unconfirmed`,
+ohne Teiltext und mit `status: error`. `provider_dispatch` unterscheidet `not_sent`,
+`possibly_sent`, `sent` und `unknown`. Berichteter Verbrauch bleibt verbucht, und dieselbe
+Auftrags-ID löst bei einem verbuchten Ergebnis keinen zweiten Versuch aus.
+[Ergebnisvertrag](README.md#ergebnisvertrag-ab-v005-phase-1) · Commit `d031b67`
+
+**Phase 2 — Budgets und Reasoning.** Lokaler Standard ist 8.192 Gesamtausgabetokens,
+Höchstwert 16.384, beides konfigurierbar; kleinere Budgets bleiben ausdrücklich wählbar.
+Der Reasoning-Aufwand ist je Auftrag setzbar. CK übernimmt gültige Worker-Defaults aus der
+Discovery, verhandelt kleinere Grenzen und lässt ausdrücklich gesetzte Werte unverändert
+oder lehnt sie vor dem Versand ab. Ohne gültigen Schema-Default bleiben 2.000 Tokens und
+60.000 ms als Rückfall innerhalb der bekannten Obergrenzen. Der Ledger-Fingerprint umfasst
+die aufgelösten Werte; geänderte Werte unter derselben ID ergeben
+`DUPLICATE_REQUEST_MISMATCH` ohne zweite Inferenz. Commits `dcc5609`, `07063f3`
+
+**Abrechnung auf der lokalen Route.** Keine Providermessung und keine
+USD-Kostenreservierung bei deklarierter Null. Token-, Kontext-, Zeit-, Größen- und
+Ratenlimits bleiben wirksam; Cloud- und Credit-Grenzen sind unverändert.
+
+**Qualifikation.** Gesamtreview ohne kritischen Befund gemeldet. Regression: 665 Go-Tests
+und Subtests in 19 Paketen, 534 CK-Tests, `go vet` und CK-Schemaabgleich bestanden; fünf
+Go- und drei CK-Prüfungen auf diesem Host plattformbedingt übersprungen. Isolierte
+Laborsimulation mit Modellstubs für Wechsel und Rückbau, Nachweise zu 210/240/270 s
+Fristkette, Duplikatsschutz über beide Dienste und `integrity_check=ok`.
+[Gesamtreview](docs/reviews/V0_0_5_RELEASE_REVIEW.md) ·
+[Paket- und Rückbauplan](docs/runbooks/V0_0_5_PACKAGES.md) ·
+[Phase-2-Protokoll](docs/benchmarks/V0_0_5_PHASE2.md)
+
+**Deployment.** Erstmals produktive Umschaltung über vorbereitete Pakete mit
+Wiederherstellungsprobe, gesicherten Datenvolumes und erhaltenen Vorgängerimages. Beide
+Container nach dem Wechsel `healthy`. Rückbau über die festgehaltenen Bilder
+`worker-mcp:0.0.4` (`sha256:682279990e91…`) und `mcp-server-mcp-server:12543c426842`
+(`sha256:e7c2b2f53316…`). Launcher, Nachweise und Rückbauanleitungen liegen dauerhaft
+außerhalb der Repositories unter `D:\worker-ck-deployment\v0.0.5`.
+
+**Clientprofil.** Für verwaltete Clients gilt konservativ 2.000 Ausgabetokens und
+30 Sekunden als ausdrückliche Auftragsvorgabe; Budgets werden nie ausgelassen. Das größere
+Worker-Fenster bleibt die bewusste Wahl für umfangreiche Aufträge.
+
+**Offen nach dieser Stufe.** Basalts mehrdeutiger Abschlussgrund `stop` und der generische
+Provider-Capability-Vertrag gehen in v0.0.6. Beide Worker-Client-Tokens vor dem
+12. Januar 2027 rotieren.
+
+## v0.0.4 — 13.12.2026
+
+Erstes Synology-Deployment auf der DS423+: eigener Container im Dauerbetrieb, eigene
+persistente Ledger-Datenbank, eigene Bearer-Tokens, Bindung `127.0.0.1:18082`, keine
+öffentliche Adresse und keine zweite Reverse-Proxy-Regel. Gemeinsamer Zugang über CK MCP
+(Variante B): CK MCP wird interner MCP-Client des Workers über das Netz
+`ck-worker-internal`, mit eigenem Klienten und dem einzigen Scope `worker:execute`. Erste
+produktive Delegation aus ChatGPT über CK MCP an Basalt: ein Versuch, 216 Eingabe- und
+2.000 Ausgabetokens, 14.309 ms, 0 USD, kein Cloud-Fallback. Korrektur der
+Ressourcenbindung: die DS423+ kann keine CPU-Quota und keine Prozessgrenze setzen
+(`646e819`). [Erstinstallation](DEPLOYMENT.md#erstinstallation-auf-der-ds423-v004) ·
+[Gemeinsamer Zugang](DEPLOYMENT.md#gemeinsamer-zugang-über-ck-mcp-v004) ·
+[Betriebsnachweis](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt)
+
+## v0.0.3 — 13.12.2026
+
+Lokale Modellintegration über einen statischen OpenAI-kompatiblen Endpunkt je Instanz
+(`/v1/models` und `/v1/chat/completions`), Modellidentität aus der Antwort bestätigt, ohne
+Abrechnung in USD oder Credits, ohne Retry, ohne Fallback, ohne Modellumschaltung.
+SSRF-Absicherung auf den konfigurierten Ursprung, Metadaten-Range gesperrt. Eine
+synthetische Delegation lief nativ unter Windows gegen Basalt. Zwei Engines gleichzeitig
+brauchen zwei Instanzen.
+[Implementierungsbericht](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) ·
+[Nachprüfung](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md)
+
+## v0.0.2 — 13.12.2026
+
+Credits, Qoder-Adapter und der isolierte Adaptercontainer mit Unix-Domain-Socket als
+eigener Container; Offline-Qualifikation mit 193 von 193 Prüfungen. Die Qoder-Route bleibt
+standardmäßig deaktiviert: Egress-Nachweis, Aussage über die echte Laufzeit und Stufe B
+stehen aus. [Implementierung](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md) ·
+[Remediation](docs/reviews/V0_0_2_REMEDIATION_REPORT.md) ·
+[Isolation](docs/reviews/V0_0_2_ISOLATION_REPORT.md)
+
+## v0.0.1 — 12.12.2026
+
+Kern mit genau einem Werkzeug `worker_execute`: Streamable HTTP unter `/mcp`,
+Host- und Origin-Prüfung, kurzlebige Client-Bearer mit Scope und Ablauf, ein serieller
+Versuch je Auftrag, SQLite-Ledger mit Kostenrahmen, Container als UID 10001 mit
+schreibgeschütztem Rootfs. Crash-, Restore-, Shutdown- und Siedlungstests bestanden;
+Befund N-1 behoben. [Implementierung](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) ·
+[Remediation](docs/reviews/V0_0_1_REMEDIATION_REPORT.md) ·
+[Nachprüfung](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md)

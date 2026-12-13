@@ -2,6 +2,20 @@
 
 Der Betreiber meldet den Gesamtreview durch GLM 5.3 Flash ohne kritischen Befund. Diese Unterlage erfasst die Abschlusskorrekturen zu H2/M4 und die Simulation. Sie ist keine Produktionsfreigabe. Basalts mehrdeutiger Abschlussgrund und der generische Provider-Capability-Vertrag bleiben in v0.0.6.
 
+**Nachtrag 13.12.2026 nach dem Umschalten.** Die Umschaltung ist im Lauf
+`v005-20261213-184006-c3` erfolgt; die Kandidaten sind produktiv (Worker `07063f3`,
+Bild `sha256:5b4127650ffa…`, CK `55fccc7`, Bild `sha256:f03c96e5d00b…`). Die Tabelle
+„Bezug zum installierten Stand“ beschreibt den Stand **vor** dem Wechsel und damit den
+Rückbau-Zielzustand. Die Rückbau-Bilder sind gemessen: Worker
+`sha256:682279990e9179375594012f271ec49a40a289ac60c6f77716718718aba8a902`
+(`worker-mcp:0.0.4`) und CK
+`sha256:e7c2b2f533163acffdaacd3c45f35772cded06c51c69b2c144a13c3099a32778`
+(`mcp-server-mcp-server:12543c426842`), beide vor dem Wechsel `running` und `healthy` mit
+null Neustarts. Die vier Pakete des finalen Laufs liegen mit ihren SHA-256-Werten in der
+Ablage `D:\worker-ck-deployment\v0.0.5`; dort stehen auch Launcher, Fristnachweise und
+Wiederherstellungsbelege. Umschaltung, Clientprofil und Rückweg in Kurzform:
+[Deployment](../../DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
+
 ## Bezug zum installierten Stand
 
 | Dienst | Dokumentierter Produktionsstand | Inhalt des Rückbaupakets |

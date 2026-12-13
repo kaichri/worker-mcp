@@ -1,6 +1,18 @@
 # Worker MCP v0.0.5 · Gesamtreview und Deployment-Qualifikation
 
-Ausgangsbasis des Gesamtreviews waren Worker MCP `dcc5609` und CK MCP `4306e28`. Der Betreiber meldet den unabhängigen Review durch GLM 5.3 Flash als abgeschlossen, ohne kritische Befunde. Die Abschlussänderungen zu H2/M4 und die Laborsimulation sind im [Paket- und Rückbauplan](../runbooks/V0_0_5_PACKAGES.md) nachvollziehbar. Der lokale Basispfad wurde mit Basalt 0.7.2, Qwen3.8-Flash-Next NVIDIA-NVFP4, einem Slot und 262.144 Kontexttokens gemessen. Die NAS-Deployment-Qualifikation und die eigenständige Produktionsfreigabe bleiben offen.
+Ausgangsbasis des Gesamtreviews waren Worker MCP `dcc5609` und CK MCP `4306e28`. Der Betreiber meldet den unabhängigen Review durch GLM 5.3 Flash als abgeschlossen, ohne kritische Befunde. Die Abschlussänderungen zu H2/M4 und die Laborsimulation sind im [Paket- und Rückbauplan](../runbooks/V0_0_5_PACKAGES.md) nachvollziehbar. Der lokale Basispfad wurde mit Basalt 0.7.2, Qwen3.8-Flash-Next NVIDIA-NVFP4, einem Slot und 262.144 Kontexttokens gemessen.
+
+**Abschluss 13.12.2026.** Die Deployment-Qualifikation ist abgeschlossen und der gesonderte
+Produktionsentscheid ist erfolgt: Umschaltung im Lauf `v005-20261213-184006-c3` auf Worker
+`07063f3` und CK `55fccc7`, beide Container danach laut Betreiber `healthy`, Sicherungen,
+Wiederherstellungsprüfungen und die Abnahme über ChatGPT und Codex laut Betreiber
+erfolgreich. Das Restrisiko aus Abschnitt „Einschränkung der Vollständigkeitsprüfung“ wird
+bewusst getragen: delegiert werden abgrenzbare Entwürfe und Analysen, deren fachliche
+Vollständigkeit das Master-Modell vor einer Übernahme prüft. Als Betriebsgrenze ist für
+verwaltete Clients konservativ 2.000 Ausgabetokens und 30 Sekunden ausdrücklich zu setzen.
+Die Punkte 1 bis 3 der Deployment-Qualifikation unten sind damit abgearbeitet; offen bleiben
+Provider-Capability-Vertrag und Behandlung des Basalt-Abbruchs in v0.0.6.
+[Umschaltung und Rückweg](../../DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
 
 ## Einschränkung der Vollständigkeitsprüfung
 

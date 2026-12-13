@@ -1,10 +1,69 @@
 # Synology-Betriebsdokumentation
 
+## Produktivumstieg auf v0.0.5 (13.12.2026)
+
+**Der Umschaltlauf `v005-20261213-184006-c3` ist abgeschlossen.** Beide Dienste laufen auf
+der DS423+ mit den Kandidatenbildern; der Betreiber meldet beide Container `healthy`, die
+produktiven Sicherungen, die Wiederherstellungsprüfungen und die Abnahme über ChatGPT und
+Codex als erfolgreich. Der Worker hat weiterhin keine öffentliche Adresse; Zugang bleibt
+ausschließlich über CK MCP.
+
+| Dienst | Quelle | Bild nach Umschaltung | Rückbau-Bild |
+| --- | --- | --- | --- |
+| Worker MCP | `07063f38059fdd129d372abb58de49ff8057222a` | `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5` | `sha256:682279990e9179375594012f271ec49a40a289ac60c6f77716718718aba8a902` · `worker-mcp:0.0.4` · Quelle `e26a2e4` plus Core-Compose aus `646e819` |
+| CK MCP | `55fccc74ed4ae0ea1fb96e24e602e1c962f967f5` | `sha256:f03c96e5d00b3e56f35c1e40141e9793ebf96c1e6e6e919fadc77b126932ba56` | `sha256:e7c2b2f533163acffdaacd3c45f35772cded06c51c69b2c144a13c3099a32778` · `mcp-server-mcp-server:12543c426842` |
+
+Die Rückbau-Bilder sind das vor dem Wechsel gemessene Wurzelinventar der laufenden
+Container, beide `running` und `healthy` mit jeweils null Neustarts. Die Kandidatenbilder
+stammen aus den Quellen der beiden freigegebenen Commits; Paketarchive, Prüfsummen und
+Baustufen sind in der Ablage unter Abschnitt „Nachweise“ belegt.
+
+**Wirksame Grenzen nach dem Wechsel.** Der lokale Worker veröffentlicht 8.192
+Standard-Ausgabetokens und 16.384 als Maximum. **Für verwaltete Clients ist konservativ
+2.000 Ausgabetokens und 30 Sekunden als ausdrückliche Auftragsvorgabe zu setzen; Budgets
+werden nie ausgelassen.** Das größere Fenster ist die bewusste Wahl für Umfangsaufträge mit
+dazu passender Frist. Basalt kann bei internem Abbruch `stop` melden; die fachliche
+Vollständigkeitsprüfung durch das Master-Modell bleibt Voraussetzung
+([Review](docs/reviews/V0_0_5_RELEASE_REVIEW.md#einschränkung-der-vollständigkeitsprüfung)).
+
+**Rückweg.** Reihenfolge CK vor Worker, jeweils mit dem **verifizierten vorhandenen**
+Vorgängerbild über die geprüfte Override-Datei, `--no-build --pull never`, gleiches
+Projekt, gleiches Netz, gleiche Mounts. Die Datenvolumes bleiben erhalten; ein
+Einspielen der Sicherung ist eine eigene Entscheidung über zwischenzeitliche Ledger- und
+OAuth-Änderungen. Vor einem Wechselphase gilt der Sperrvermerk aus Abschnitt
+„Update in zwölf Schritten“. Ein impliziter Replay nach der Umstellung wird bei
+geändertem effektivem Budget vor der Inferenz abgewiesen; zum Wiederholen die
+ursprüngliche Klienten-ID und die ursprünglichen ausdrücklichen Werte verwenden.
+
+**Nachweise.** Launcher, Bau- und Prüfnachweise, die vier Pakete für Wechsel und Rückbau,
+die Fristnachweise und die Messreihen liegen dauerhaft unter
+`D:\worker-ck-deployment\v0.0.5` (nicht in Git, enthält private Infrastrukturangaben,
+Prüfliste `MANIFEST.sha256`). Die NAS-Ablage des Laufs ist
+`/volume1/@worker-ck-v005/<lauf>`.
+
+**Der für v0.0.4 offene erneute Root-Abgleich ist damit nachgeholt**, soweit ihn das
+lesende Wurzelinventar vom 13.12.2026 abdeckt: laufende Bilder, Revisionen, Compose-Dateien
+mit Prüfsummen, Mounts, Health, Neustartzähler, Modi und Eigentümer der geheimen Dateien
+sowie Loopback-Proben beider Dienste. Der Quellvergleich meldete für die geprüften
+Worker-Dateien Übereinstimmung bytegenau und für die CK-Dateien Übereinstimmung nach
+LF-Normalisierung. Nicht abgedeckt bleiben die effektive DSM-Proxy-Frist und jede Aussage
+über Inhalte der geheimen Dateien.
+
+**Offen nach dem Umschalten:** Token-Rotation vor dem 12. Januar 2027 (Abschnitt
+„Betrieb nach Abschluss von v0.0.4“, Frist unverändert), Basalts mehrdeutiger
+Abschlussgrund und der Provider-Capability-Vertrag in v0.0.6, sowie die in Abschnitt
+„Betriebsabnahme“ vorgesehene 24-Stunden-Beobachtung unter Nachbarlast.
+
 ## Qualifikationsvorbereitung für v0.0.5
 
 Für die isolierte Qualifikation gelten die [Review- und Freigabekriterien für v0.0.5](docs/reviews/V0_0_5_RELEASE_REVIEW.md#deployment-qualifikation-vor-einer-freigabe) und der [Paket- und Rückbauplan](docs/runbooks/V0_0_5_PACKAGES.md). Der lokale Standard beträgt 8.192 Gesamtausgabetokens und CK übernimmt ihn aus der Worker-Discovery. Maßgeblich für umfangreiche Aufträge ist die kleinere bestätigte Obergrenze, höchstens 16.384. Zeit- und Antwortgrößengrenzen sind für die tatsächlich eingesetzte Engine und End-to-End-Strecke zu messen. Cloud- und Credit-Grenzen werden gesondert geprüft.
 
 Die Produktionsfreigabe bleibt vom Gesamtreview und von der Deployment-Qualifikation getrennt. Sie muss dokumentieren, für welche Aufgaben die Mehrdeutigkeit von Basalts `finish_reason=stop` tragbar ist und welche fachliche Vollständigkeitsprüfung dabei vorausgesetzt wird.
+
+**Diese Vorbereitung ist abgeschlossen.** Review, Deployment-Qualifikation und der
+gesonderte Produktionsentscheid liegen vor; die Umschaltung ist am 13.12.2026 erfolgt.
+Maßgeblich ist der Abschnitt „Produktivumstieg auf v0.0.5 (13.12.2026)“ oben, einschließlich
+des dort dokumentierten Clientprofils und des dokumentierten Restrisikos.
 
 ## Erste produktive Delegation aus ChatGPT
 
@@ -27,7 +86,7 @@ Die Produktionsfreigabe bleibt vom Gesamtreview und von der Deployment-Qualifika
 
 ## Betrieb nach Abschluss von v0.0.4
 
-**Token-Rotation vor dem 12. Januar 2027.** Für die beiden Worker-Clients `ck` und `operator` sind 720 Stunden Gültigkeit vorgesehen. Spätestens am 11. Januar 2027 rotieren, bei früherem tatsächlichem Ablauf entsprechend früher. Die Rotation ist noch offen und erfordert ein gesondert freigegebenes Wartungsfenster.
+**Token-Rotation vor dem 12. Januar 2027.** Für die beiden Worker-Clients `ck` und `operator` sind 720 Stunden Gültigkeit vorgesehen. Spätestens am 11. Januar 2027 rotieren, bei früherem tatsächlichem Ablauf entsprechend früher. Die Rotation ist noch offen und erfordert ein gesondert freigegebenes Wartungsfenster. Der Umschaltlauf auf v0.0.5 hat die Rotation nicht ausgeführt; Clients, Fristen und Ablauf bleiben unverändert, nur der Stand danach ist v0.0.5.
 
 1. Ablaufzeiten im geschützten Bestand prüfen. Für jeden Client einen eigenen Ersatz mit ausschließlich `worker:execute` vorbereiten. Keine Tokenwerte in Git, Berichten oder Logs ablegen.
 2. Die neuen Prüfsummen und Ablaufzeiten im Worker mit den zugehörigen Client-Secrets koordiniert aktualisieren. Eigentümer und restriktive Rechte beibehalten. Der Worker liest seine Token-Datei beim Start. Den dafür nötigen Neustart und das erneute Einbinden eines ausgetauschten CK-Secrets im Wartungsfenster berücksichtigen.

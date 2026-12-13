@@ -1,8 +1,8 @@
 # Worker MCP
 
-**v0.0.4 vorbereitet: erstes Synology-Deployment.** [Erstinstallation und Abnahmetests](DEPLOYMENT.md) · [Übergabe](HANDOFF.md) · [Nachprüfung v0.0.3](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md) · [Implementierungsbericht v0.0.3](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
+**v0.0.5 ist produktiv gesetzt.** Ergebnisvertrag, verhandelte Ausgabelimits und Reasoning je Auftrag laufen auf der DS423+; verwaltete Clients arbeiten konservativ mit 2.000 Tokens und 30 Sekunden. [Umschaltung und Rückweg](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026) · [Änderungsgeschichte](CHANGELOG.md) · [Übergabe](HANDOFF.md) · [Gesamtreview v0.0.5](docs/reviews/V0_0_5_RELEASE_REVIEW.md) · [Nachprüfung v0.0.3](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
 
-v0.0.3 ist implementiert und qualifiziert: lokale Modelle über einen statischen Endpunkt, Modellidentität aus der Antwort, keine Abrechnung in USD oder Credits.
+v0.0.3 brachte die lokale Modellintegration über einen statischen Endpunkt mit Modellidentität aus der Antwort und ohne Abrechnung in USD oder Credits. v0.0.4 brachte das erste Synology-Deployment und den Zugang ausschließlich über CK MCP.
 
 Astra soll geeignete Aufgaben früh delegieren und bei gleicher Qualität weniger Premium-Kontingent verbrauchen. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
 
@@ -42,7 +42,7 @@ Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` u
 | Wie wurden die 16 Befunde bewertet? | [DeepSeek Flash](docs/reviews/PHASE_0A_DEEPSEEK_REVIEW.md) und [Entscheidungen](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md) |
 | Was wird übergeben? | [Übergabe](HANDOFF.md) und [Quellen](docs/QUELLEN.md) |
 
-Dieses lokale Repository enthält die Implementierung bis v0.0.3, die gesicherte Planung und isolierte Testprogramme für Phase 0B. Kein Remote eingerichtet, kein Release, keine NAS-Installation und keine Netzwerkänderung; die Erstinstallation liegt zur Freigabe vor. Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne die Freigaben aus [Deployment](DEPLOYMENT.md) endet die Arbeit hier.
+Dieses Repository enthält die Implementierung bis v0.0.5, die gesicherte Planung und isolierte Testprogramme für Phase 0B. Die produktiven Launcher, Nachweise und Rückbauanleitungen liegen bewusst nicht hier, sondern dauerhaft in der privaten Ablage des Betreibers (siehe [Deployment](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026), Abschnitt „Nachweise“). Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne ausdrücklichen Auftrag keine Implementierung, keine Live-Tests, keine Provider-Aufrufe, keine Veröffentlichung und keine NAS-Arbeiten.
 ### Ergebnisvertrag ab v0.0.5 Phase 1
 
 `status: ok` setzt `result_status: complete` und einen bestätigten Abschluss (`finish_reason: stop`) voraus. Bei `format: json` muss `result` außerdem genau einen syntaktisch gültigen JSON-Wert enthalten. Das Feld bleibt ein String.
