@@ -63,7 +63,19 @@ Privilegien entziehen (cap_drop ALL, no-new-privileges, kein privileged, kein Do
 
 Vorschlag für die interne Bindung: DSM-Reverse-Proxy auf `127.0.0.1:18082` → Container-Port 8080. 18082 ist ungeprüft; ein Konflikt erfordert eine neue Zuordnung vor dem Start. Vor Festlegung sind Host-Listener, Docker-Bindungen, DSM-Regeln und reservierte Ports zu vergleichen. Docker vor 28 kann Loopback-Ports im selben L2-Netz erreichbar machen.
 
-**Offener Punkt LAN-Bindung.** Die aktuelle Bindung `127.0.0.1:18082` ist aus dem LAN nicht erreichbar. Für den geforderten LAN-Zugriff über die NAS-IP muss die Bindung bei der Vorbereitung neu festgelegt werden: entweder ein LAN-Listener auf einem freien Port oder ein DSM-Reverse-Proxy-Eintrag, über den auch LAN-Clients die externe URL nutzen. Diese Entscheidung fällt bei der Vorbereitung; jetzt wird nichts geändert. In keinem Fall wird ein interner Port direkt im WAN freigegeben.
+**Offener Punkt LAN-Bindung.** Die aktuelle Bindung `127.0.0.1:18082` ist aus dem LAN nicht erreichbar. Für den geforderten LAN-Zugriff über die NAS-IP muss die Bindung bei der Vorbereitung neu festgelegt werden. Bevorzugt ist ein DSM-Reverse-Proxy-Eintrag, über den auch LAN-Clients die externe URL nutzen; ein zusätzlicher LAN-Listener nur, wenn technisch erforderlich. Diese Entscheidung fällt bei der Vorbereitung; jetzt wird nichts geändert. In keinem Fall wird ein interner Port direkt im WAN freigegeben.
+
+### Bevorzugte Netzwerkarchitektur mit Entscheidungsvorbehalt
+
+Bevorzugt wird eine einheitliche externe HTTPS-URL, über die LAN- und WAN-Clients denselben Dienst erreichen:
+
+- Synology Reverse Proxy über den bestehenden Port 443.
+- Nutzung des bestehenden NAT-Loopback-Konzepts.
+- Einheitliche OAuth-Resource-URL und Token-Audience für beide Zugriffswege.
+- Kein zusätzlicher LAN-Port, sofern technisch nicht erforderlich.
+- Keine Beeinträchtigung bestehender NAS-Dienste.
+
+Das ist eine Zielrichtung, keine Festlegung. Die endgültige Entscheidung fällt erst nach der Analyse der tatsächlichen CK-MCP-Infrastruktur: Netzwerk- und Portbindung, Authentifizierung, Reverse-Proxy-Regeln, Zertifikats- und DDNS-Konzept sowie OAuth-Endpunkte, Resource-URLs und Token-Audiences. Erzwingt die CK-MCP-Konfiguration einen anderen Weg, wird die Abweichung begründet dokumentiert. Die verbindlichen Anforderungen oben gelten unverändert.
 
 ### Vorbereitungsschritt vor der Umsetzung
 
