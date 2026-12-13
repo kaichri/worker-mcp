@@ -1,6 +1,6 @@
 # Übergabe · v0.0.1 und v0.0.2 nach der Adapterqualifikation
 
-**13.12.2026 · STOP nach lokaler Mock-Qualifikation des Qoder-Adapters.** Genau ein abrechenbarer Qoder-Aufruf ist erfolgt und ausgewertet (Messschritt 3); der frühere OpenRouter-Aufruf aus v0.0.1 bleibt unverändert. Messschritt 1 und 2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Der Qoder-Adapter ist seit dem letzten Stand mit Mock-Prozessen implementiert und lokal qualifiziert; Messschritt 4 ist vorbereitet und nicht ausgeführt. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung von v0.0.3. Die Qoder-Route bleibt standardmäßig deaktiviert. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
+**13.12.2026 · STOP nach Container-Isolation und teilweise ausgeführter Offline-Qualifikation.** Stand: `ee1a40b` (unabhängiger DeepSeek-Review, unverändert), `71ed02e` (Review-Remediation), `5851c37` (Adapter über internen UDS-Kontrollkanal), `d42dbfc` (Adaptercontainer, Compose-Isolation, Offline-Qualifikationsskript) und dieser Commit (Übergabe). Seit Messschritt 3 kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine NAS- oder Netzwerkänderung, keine Implementierung von v0.0.3. Die Qoder-Route bleibt deaktiviert. Die Berichte und Betriebsdokumente zu v0.0.2 sind noch nicht geschrieben; die offenen Punkte stehen im Abschnitt „Offen“. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
 
 ## Stand nach der Adapterqualifikation
 
@@ -17,6 +17,25 @@ Vollständig im [Implementierungs- und Qualifikationsbericht](docs/reviews/V0_0_
 | Gefunden und behoben | Data Race und Überlebensrisiko eines Prozesses beim Abschalten während des Starts; Wiederholung eines verbuchten, fehlgeschlagenen Creditauftrags als „in Arbeit“ |
 | Nicht erzwungen | Sicherheitsgrenzen für den Qoder-Prozess: er erbt UID, Dateisystem und Netzwerk-Namespace des Core. Ein isolierter Adaptercontainer ist erforderlich und nicht implementiert |
 | Freigaben | Aus Messschritt 4 ist nur A-offline (A1–A4, A9–A11) offline ausführbar; A-container (A5–A8, A12) sowie Stufe B und C erfordern den Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben |
+
+Überholt: Die Zeilen „Nicht erzwungen“ und „Freigaben“ beschreiben den Stand vor `d42dbfc`. Der isolierte Adaptercontainer ist seit `d42dbfc` implementiert; siehe den folgenden Abschnitt.
+
+## Stand nach der Container-Isolation
+
+Vollständig implementiert, aber ohne Berichtsdokument: Der Adapter läuft als zweiter Container `worker-mcp-qoder` im selben Compose-Projekt. Nur der Core veröffentlicht einen Port, der Adapter hat keinen, hängt an einem internen Netz ohne Egress, nutzt eigene Secret-Pfade (`secrets`, `secrets.shared`, `secrets.qoder`), läuft als UID 10001 mit schreibgeschütztem Rootfs, `cap_drop ALL`, `no-new-privileges`, `pids_limit 128` und `mem_limit 768m`. Das Compose-Profil `qoder` hält die Standardbereitstellung unverändert. Der Kontrollkanal bleibt der UDS im gemeinsamen Socket-Volume.
+
+Die Offline-Qualifikation erfolgte ausschließlich mit Mock-Prozessen und lokalen Testendpunkten, ohne abrechenbaren Aufruf und ohne produktive Zugangsdaten.
+
+| Lauf | Ergebnis |
+| --- | --- |
+| Lauf 2, vollständig | 171 Prüfungen bestanden, 8 fehlgeschlagen |
+| Lauf 3, abgebrochen | 174 Prüfungen bestanden, 0 fehlgeschlagen bis zum Abschnitt „restart, outage and recovery“ |
+
+Die 8 Fehlschläge aus Lauf 2 sind vollständig zugeordnet: vier waren falsche Erwartungen im Skript (Docker meldet eine leere Portbindung als `{}` statt `null`; JSON-Booleans erscheinen als `False`/`True`), vier waren Folgen davon, dass der Adaptercontainer nach `docker kill` nicht neu startete und die anschließenden Prüfungen gegen einen stehenden Container liefen. Die Erwartungen sind korrigiert und in Lauf 3 bestätigt; der Ausfall- und Wiederherstellungsabschnitt ist nach der Korrektur nicht mehr durchgelaufen.
+
+Belegt in Lauf 2 und Lauf 3: Containerform des Adapters, Kontrollkanal mit 401, 404, 405, 400 und 409, Negativmodi der Mock-Laufzeit, Abrechnungszustände, Prozesssicht ohne Prompt in `argv` und Umgebung, Sonden auf Core-Datenbank, Token, OpenRouter-Schlüssel und Docker-Socket, blockiertes DNS und TCP, Sitzungs- und Diagnosedateien nur im Auftragsverzeichnis, Neustart und Duplikatschutz.
+
+Nicht belegt: automatischer Neustart nach unerwartetem Prozessabbruch, der neue Ausfall-, Wiederherstellungs- und Abbruchabschnitt, jede Aussage über die echte Qoder-Laufzeit.
 
 ## Stand nach Messschritt 3
 
@@ -93,6 +112,18 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 14. **Statistik.** Die Zehn-Lauf-Statistik für Start, Discovery und Ende aus [v0.0.2](docs/V0_0_2.md) ist mit einem freigegebenen Aufruf nicht erzeugbar; es liegen nur Einzelwerte vor.
 15. **Verbrauchsdaten.** Tokenverbrauch und Kontingent sind headless nicht ermittelbar; belastbar ist allein der gemeldete Creditwert.
 
+### Offen aus der Container-Isolation
+
+16. **Qualifikationslauf.** Der letzte Abschnitt von `scripts/container_isolation_check.sh` (Ausfall, Wiederherstellung, Abbruch) ist nach der Korrektur nicht durchgelaufen; der Lauf wurde beendet. Vor jeder Freigabe erneut ausführen und die Ergebnisse prüfen.
+17. **Automatischer Neustart.** `docker kill` ist eine Betreiberaktion und löst die Restart-Policy `unless-stopped` nicht aus (gemessen: `RestartCount` 0, Exit 137); ein Signal an die Init des Containers aus dessen eigenem PID-Namespace wird vom Kernel ignoriert. Der automatische Neustart nach unerwartetem Prozessabbruch ist damit nicht gemessen, die Wiederherstellung nach Betreiberkill ist vorgesehen, aber nicht bestätigt.
+18. **Berichte und Betriebsdokumente.** `docs/reviews/V0_0_2_REMEDIATION_REPORT.md` und `docs/reviews/V0_0_2_ISOLATION_REPORT.md` sind nicht erstellt. ARCHITECTURE.md, SECURITY.md, DEPLOYMENT.md, AGENTS.md, ROADMAP.md und `docs/poc/V0_0_2_STEP4_TEST_PLAN.md` sind nicht auf den Stand von `d42dbfc` gebracht; Zwei-Container-Topologie, neue Secret-Pfade, Migrationsgrenzen v0.0.1↔v0.0.2 und der reduzierte Live-Plan fehlen dort.
+19. **Regression.** Nach `d42dbfc` wurden gofmt, go vet, `go test -count=1 ./...`, der frische Linux-Race-Lauf, govulncheck, die Linux-AMD64-Builds und die übrigen Prüfungen des Auftrags nicht erneut ausgeführt. Für `testdata/mockcli` und `testdata/udsdial` liegen vor: gofmt ohne Befund, go vet ohne Befund, Build für linux/amd64 erfolgreich.
+20. **Live-Testschritte.** Die vier verbleibenden Schritte (drei abrechenbare Negativtests und ein nicht abrechenbarer Test) sind nicht als Freigabevorlage mit Prompts, Reihenfolge, Abbruchkriterien, erwarteten Credits und Restrisiko ausgearbeitet.
+21. **Egress der echten Route.** Das qualifizierte Netz ist ohne Egress; die echte Laufzeit benötigt api.qoder.sh. Ein durchsetzender Mechanismus für ein freigegebenes Ziel ist weder entworfen noch geprüft. Die Qoder-Route bleibt gesperrt.
+22. **Reasoning-Stufe.** Der Adapter nimmt nur die konfigurierte Stufe `WORKER_QODER_EFFORT` an; der Handshake meldet die Liste aus `WORKER_QODER_EFFORTS`. Ob der Core aus dieser Liste wählt, ist vor den Live-Tests zu prüfen.
+23. **`control_response`.** In Messschritt 3 wurde keine `control_response` beobachtet, weil der Prompt als Argument übergeben wurde; der Adapter verlangt sie nicht. Ob die gepinnte CLI im stream-json-stdin-Modus eine sendet, ist ein offenes Annahmekriterium des Live-Tests.
+24. **Speichergrenze des Adapters.** `mem_limit 768m` ist eine Hypothese; die Adapterleistung mit der echten Laufzeit ist nicht gemessen.
+
 ## Nächste Schritte nach Freigabe
 
 1. Testschlüssel widerrufen und lokale Schlüsseldatei entfernen.
@@ -101,7 +132,7 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 4. Vor einem NAS-Einsatz die Schritte aus [Deployment](DEPLOYMENT.md) abarbeiten, einschließlich Restore-Probe nach [Runbook](docs/runbooks/RESTORE.md) und 24-Stunden-Beobachtung.
 5. Vor der Netzkonfiguration die CK-MCP-Konfiguration analysieren und die [Netzabnahme](DEPLOYMENT.md) vollständig bestehen.
 6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen und der Adapter ist mit Mock-Prozessen qualifiziert. Messschritt 4 ist vorbereitet: nur A-offline (A1–A4, A9–A11) ist offline ausführbar; A-container (A5–A8, A12) sowie Stufe B und C erfordern zuerst den isolierten Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben.
-7. Vor jeder Live-Freigabe der Qoder-Route: Adaptercontainer implementieren, Stufe C bestehen, danach Stufe B mit den Voraussetzungen aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md) durchführen.
+7. Vor jeder Live-Freigabe der Qoder-Route: der Adaptercontainer ist seit `d42dbfc` implementiert; die Offline-Qualifikation ist teilweise belegt und noch nicht abgeschlossen (siehe „Offen aus der Container-Isolation“), Stufe C ist mit der echten Laufzeit nicht geprüft, danach folgt Stufe B mit den Voraussetzungen aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md).
 
 ## Betreiberentscheidungen
 
@@ -112,7 +143,7 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 - Start der Qoder-Anbindung nach [v0.0.2](docs/V0_0_2.md), je Messschritt einzeln
 - Widerruf des in Messschritt 3 verwendeten Qoder-PAT
 - Freigabe von Messschritt 4 und Art der Bereitstellung des Qoder-Zugangs
-- Entscheidung zum isolierten Qoder-Adaptercontainer: Umsetzung, Zeitpunkt und Ressourcengrenzen
+- Entscheidung zum isolierten Qoder-Adaptercontainer: seit `d42dbfc` umgesetzt; offen sind Egress-Konzept für die echte Route, Ressourcengrenzen und Zeitpunkt der Produktivsetzung
 - Entscheidung zum Budgetvorschlag für Stufe B aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md), Abschnitt 8
 - Zeitpunkt und Inhalt der Herstelleranfrage aus [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8
 
