@@ -1,6 +1,37 @@
-# Synology-Betriebsplan
+# Synology-Betriebsdokumentation
 
-**Stand v0.0.4 — Freigabe erteilt, Erstinstallation in Ausführung.** Die lesenden Prüfungen sind abgeschlossen, der Ablauf steht in Abschnitt „Erstinstallation auf der DS423+“. Freigegeben am 13.12.2026: öffentliches Repository samt Push nach Historienprüfung, Zugang ausschließlich über CK MCP — die zuvor freigegebene eigene Herkunftsadresse über Port 443 samt zugehöriger Reverse-Proxy-Regel ist am selben Tag widerrufen, interne Bindung 18082, Windows-Weiterleitung 18080 auf `127.0.0.1:8080`, Firewall-Einlass nur für die NAS-Adresse, Klartext-HTTP im LAN vorläufig für synthetische und unkritische Testdaten. Weiterhin verboten: zusätzliche WAN-Portfreigaben, Qoder-Aktivierung, Cloud-Fallbacks und jeder Eingriff in CK MCP, Plex, JDownloader oder OpenClaw. Ziel ist der Dauerbetrieb auf der DS423+ mit 18 GB RAM unter `/volume1/NAS/docker/worker-mcp`, eigener Compose-Projektname, Container `worker-mcp`, 24/7 mit `restart: unless-stopped`. Linux AMD64, Synology Container Manager und Docker Compose. Compose-Datei als einzige Betriebsdefinition, keine parallele Pflege im GUI.
+## Erste produktive Delegation aus ChatGPT
+
+**13.12.2026 · Worker MCP v0.0.4 ist erfolgreich integriert und für den lokalen Pfad funktional qualifiziert.** ChatGPT rief `worker_execute` über das bestehende CK-Gateway auf. CK MCP fungiert als interner Client des Workers. Der Worker läuft auf der DS423+, die lokale Basalt-Inferenz benötigt den erreichbaren Windows-PC.
+
+| Merkmal | Ergebnis |
+| --- | --- |
+| CK-Stand | `12543c426842` |
+| Ledger | Client `ck`, Datenklasse `synthetic`, Anfrage `completed`, genau ein Versuch, Buchung `booked`, kein Fehlercode |
+| Route | Provider `local`, Engine Basalt (`basalt`), `cloud_allowed=0`, kein Cloud-Fallback |
+| Angefordertes und geliefertes Modell | `Qwen3.8-Flash-Next NVIDIA-NVFP4` |
+| Verbrauch | 216 Eingabetokens, 2.000 Ausgabetokens, 14.309 ms gemeldete Laufzeit, 0 USD |
+| Abschluss | 13.12.2026, Antwortstatus in ChatGPT `ok` |
+
+**Nachweis.** Die lesende SQLite-Abfrage im produktiven Worker-Volume mit `mode=ro` und `PRAGMA query_only=ON` verknüpfte `requests` und `attempts` über die interne Anfrage-ID. Der Filter auf die im privaten Betriebsnachweis hinterlegte Request-ID ergab genau eine Zeile. Die Verbrauchs- und Routendaten stimmen mit der ChatGPT-Rückmeldung überein. Prompt und Antwortinhalt wurden nicht ausgelesen.
+
+**Auftragsqualität.** Laut Betreiber bestanden alle 14 unabhängig geprüften Testfälle des synthetischen Java-17-Programmierauftrags. Die Begründung wurde am Ausgabelimit von 2.000 Tokens abgeschnitten. Bei vergleichbaren Aufgaben sollten Code und Tests vor einer kurzen Begründung stehen.
+
+**Offene Betriebsprüfung.** Der erneute Root-Abgleich bleibt ausdrücklich offen. Die gezielte Ledger-Abfrage ersetzt weder einen aktuellen Docker-Inspect noch den Vergleich geschützter Dateien und der OAuth-Datenbank mit dem Backup. Für deren Erhalt beim Wechsel gilt der erfolgreiche Deployment-Bericht.
+
+## Betrieb nach Abschluss von v0.0.4
+
+**Token-Rotation vor dem 12. Januar 2027.** Für die beiden Worker-Clients `ck` und `operator` sind 720 Stunden Gültigkeit vorgesehen. Spätestens am 11. Januar 2027 rotieren, bei früherem tatsächlichem Ablauf entsprechend früher. Die Rotation ist noch offen und erfordert ein gesondert freigegebenes Wartungsfenster.
+
+1. Ablaufzeiten im geschützten Bestand prüfen. Für jeden Client einen eigenen Ersatz mit ausschließlich `worker:execute` vorbereiten. Keine Tokenwerte in Git, Berichten oder Logs ablegen.
+2. Die neuen Prüfsummen und Ablaufzeiten im Worker mit den zugehörigen Client-Secrets koordiniert aktualisieren. Eigentümer und restriktive Rechte beibehalten. Der Worker liest seine Token-Datei beim Start. Den dafür nötigen Neustart und das erneute Einbinden eines ausgetauschten CK-Secrets im Wartungsfenster berücksichtigen.
+3. Health und authentifizierte MCP-Discovery für beide Clients prüfen. Alte Tokens müssen abgewiesen werden. Anschließend Altwerte sicher entfernen und nur Ablaufdatum und Prüfergebnis festhalten. Keine Inferenz zur Rotationsprüfung erforderlich.
+
+**Grenzen.** Der produktive Pfad setzt den erreichbaren Basalt-PC voraus. Die lokale Modellverbindung über HTTP bleibt auf synthetische und unkritische Daten beschränkt. Qoder und Cloud-Fallbacks bleiben deaktiviert. Der fehlende Scope und die Ratenbegrenzung wurden auf dem produktiven Worker nicht gezielt provoziert. Der vollständige erneute Root-Abgleich steht aus.
+
+**Versionszuordnung.** Das Worker-Quellarchiv beruht auf `e26a2e4`. Die separat installierte `docker-compose.core.yml` ist seit `646e819` versioniert. Die normalisierten Prüfsummen von Core-Compose, Dockerfile und `go.mod` auf der NAS stimmen mit dem Abschlussstand überein. Das Archiv enthielt die Core-Compose-Datei noch nicht. Ein Tag auf dem Abschlussstand würde die zusammengehörigen Quellen und Betriebsdateien kennzeichnen. Die im installierten Build hinterlegte Quellrevision bleibt davon unberührt.
+
+## Historische Planung und Anforderungen
 
 **Verbindlich für die produktive Version:** Worker MCP muss wie das bestehende CK MCP sowohl im lokalen Netzwerk als auch von außen über HTTPS erreichbar sein. Das ist keine optionale Erweiterung; siehe Abschnitt „LAN und WAN über HTTPS“. Aktuell werden keine Netzwerk-, Router- oder NAS-Änderungen durchgeführt, und die lokale Qualifikation von v0.0.1 wird dadurch nicht unterbrochen.
 
@@ -301,7 +332,7 @@ Rückbau: dieselben Befehle mit `delete` statt `add`. Was diese Wahl trägt: kei
 
 ## Gemeinsamer Zugang über CK MCP (v0.0.4)
 
-Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt ein eigenständiges Compose-Projekt mit eigener Datenbank, eigenen Secrets, eigenem Budget und eigenen Anbietern; er bekommt keine eigene Herkunftsadresse (Schritt 7 bleibt ohne Regel). ChatGPT spricht weiterhin ausschließlich CK MCP über die bestehende CK-Regel auf Port 443 an, und CK MCP ruft das einzige Worker-Werkzeug `worker_execute` intern über das Netz `ck-worker-internal` auf. Dafür entstehen keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel und kein zweiter Port. Der Worker wird dort zum CLIENT von CK MCP — eine Richtung, keine Gegenrichtung, keine Weitergabe von OAuth-Marken an den Worker, keine rekursive Delegation.
+Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt ein eigenständiges Compose-Projekt mit eigener Datenbank, eigenen Secrets, eigenem Budget und eigenen Anbietern; er bekommt keine eigene Herkunftsadresse (Schritt 7 bleibt ohne Regel). ChatGPT spricht weiterhin ausschließlich CK MCP über die bestehende CK-Regel auf Port 443 an, und CK MCP ruft das einzige Worker-Werkzeug `worker_execute` intern über das Netz `ck-worker-internal` auf. Dafür entstehen keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel und kein zweiter Port. CK MCP ist dort der Client des Workers — eine Richtung, keine Gegenrichtung, keine Weitergabe von OAuth-Marken an den Worker, keine rekursive Delegation.
 
 **Vorbereitung.** Das Netz entsteht einmalig (Schritt 3 der Erstinstallation) und muss vor jedem Compose-Befehl beider Projekte bestehen, weil beide es als `external` führen. Es wird von keinem der beiden Projekte gelöscht; `docker network rm` erst, wenn das letzte Projekt es nicht mehr braucht.
 

@@ -1,6 +1,8 @@
-# Übergabe · v0.0.4 nach der Vorbereitung des Synology-Deployments
+# Übergabe · Worker MCP v0.0.4
 
-**13.12.2026 · Freigabe für das kontrollierte Deployment erteilt, Installation läuft.** Stand: `c3cfc06` (unabhängige Nachprüfung zu v0.0.3, unverändert gesichert) und dieser Commit (Erstinstallation vorbereitet, Ausgang `6443fa4`). Bis zu diesem Commit kein Code geändert, keine NAS-, Router- oder Firewall-Änderung, kein Push, kein Inferenzauftrag, keine Zugangsdaten gelesen.
+**13.12.2026 · v0.0.4 erfolgreich integriert und funktional qualifiziert.** Die erste produktive Delegation aus ChatGPT über CK MCP an Worker MCP und Basalt war erfolgreich. Der Ledger bestätigt für den ersten ChatGPT-Auftrag genau einen lokalen Versuch mit `Qwen3.8-Flash-Next NVIDIA-NVFP4`, 216 Eingabe- und 2.000 Ausgabetokens, 14.309 ms und 0 USD ohne Cloud-Fallback. Laut Betreiber bestanden alle 14 Java-17-Testfälle. Die Begründung endete am Ausgabelimit. Der erneute Root-Abgleich bleibt offen. **Beide Worker-Client-Tokens vor dem 12. Januar 2027 rotieren.** [Wartungsablauf](DEPLOYMENT.md#betrieb-nach-abschluss-von-v004). [Betriebsnachweis](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt).
+
+## Historischer Stand vor der Installation
 
 | Merkmal | Wert |
 | --- | --- |
@@ -12,7 +14,7 @@
 | Abrechnung | CK MCP ruft als ein Worker-Klient: die Aufträge laufen unter diesem Klienten, nicht je OAuth-Nutzer. Für den persönlichen Betrieb angenommen, mietbare Trennung wäre eine eigene Stufe |
 | Zugang zur NAS | SSH ist aktiv, auf einem Nicht-Standard-Port (Wert in der lokalen Konfiguration des Betreibers, nicht in Git) und darf nach dem Deployment nicht deaktiviert werden. Der erste Prüfversuch nur auf 22 und 2222 führte zu der falschen Annahme, der Dienst sei deaktiviert; berichtigt am 13.12.2026. Der temporäre Deployment-Schlüssel wird nach Abschluss entfernt, der Dienst bleibt |
 | Freigaben | Betreiber hat am 13.12.2026 freigegeben: öffentliches Repository `kaichri/worker-mcp` samt Push nach Prüfung der gesamten Historie, Zugang ausschließlich über CK MCP — die zuvor freigegebene eigene Herkunftsadresse über Port 443 samt Regel ist widerrufen, interne Bindung 18082, Windows-Weiterleitung 18080 auf `127.0.0.1:8080`, Firewall-Einlass nur für die NAS-Adresse, Klartext-HTTP im LAN vorläufig für synthetische und unkritische Testdaten; zusätzlich CK MCP als Gateway einschließlich des einmaligen kontrollierten CK-MCP-Neubaus |
-| Offen | Bau und Start auf der NAS, Abnahmetests aus [Deployment](DEPLOYMENT.md) — auch die Zeilen des Abschnitts „Gemeinsamer Zugang über CK MCP“ —, Maya-Qualifikation, OAuth-Stufe im Worker selbst, erste synthetische Live-Delegation über ChatGPT (eigene Freigabe) |
+| Damals offen | NAS-Installation, Gateway-Abnahme und ChatGPT-Delegation sind inzwischen erfolgt. Maya und OAuth im Worker selbst bleiben gesonderte Schritte. |
 
 Die Übergaben zu v0.0.1, v0.0.2 und v0.0.3 bleiben als Stand dieser Stufen gültig.
 
