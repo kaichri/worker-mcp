@@ -1,6 +1,6 @@
 # Roadmap mit Abnahmekriterien
 
-[v0.0.1 lokal qualifiziert](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) · [Qoder-Folgeplan](docs/V0_0_2.md) · [0B.4](docs/poc/PHASE_0B4.md).
+[v0.0.1 lokal qualifiziert](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) · [Nachprüfung](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md) · [Qoder-Folgeplan](docs/V0_0_2.md) · [0B.4](docs/poc/PHASE_0B4.md).
 
 Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vorschläge für Abnahmeschwellen. Live-Tests brauchen Freigabe. Frühere Tests bleiben verpflichtend.
 
@@ -34,6 +34,8 @@ Bei fehlender direkter Kontingentmessung bleibt der wirtschaftliche Nachweis off
 | Restore in neues Volume | lokal erfüllt, NAS offen |
 | Migrations-Test | offen, es existiert nur Schema 1 |
 | TLS | offen, Terminierung am Proxy ist ungeprüft |
+| Unabhängige Nachprüfung der Remediation | erfüllt, alle HIGH- und MEDIUM-Befunde geschlossen |
+| Dokumentierter Ablauf der ersten Delegation ausführbar | erfüllt, N-1 behoben und mit isoliertem Testvolume geprüft |
 | Akzeptierter Testentwurf aus Codex | offen, der erste echte Aufruf ist [vorbereitet](docs/V0_0_1_FIRST_DELEGATION.md) und nicht freigegeben |
 
 Wirtschaftlich ist v0.0.1 nicht abgenommen. Ohne direkte Kontingentmessung bleibt der Nutzen offen.

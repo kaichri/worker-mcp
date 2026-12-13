@@ -22,6 +22,15 @@ Nur erlaubte Metadaten strukturiert protokollieren (zufällige ID, Profilcode, R
 
 **Aufbewahrung des Ergebnis-JSON.** `attempts.result_json` hält die kompakte Antwort für den Replay fest und kann Fragmente des Auftrags enthalten. Prompts selbst werden nicht gespeichert. Für synthetische und ausdrücklich freigegebene Daten gilt: Aufbewahrung zusammen mit dem Ledger, Löschung nur über den Betreiber nach abgeschlossener Abrechnung und Deduplizierung, kein automatisches Kürzen. Für andere Datenklassen bleibt die Regelung vor der ersten Nutzung offen; bis dahin sind sie gesperrt. Ein Löschpfad ist in v0.0.1 nicht automatisiert.
 
+**Lebenszyklus der lokalen Entwicklungsdatenbank.** Für beaufsichtigtes lokales Dogfooding gilt eine schlanke, manuelle Regel. Sie ist kein Löschmechanismus und keine produktive Retentionsgarantie.
+
+1. **Eigene Datenbank.** Eine getrennte, verzichtbare Instanz nur für die Entwicklungsphase, zum Beispiel ein eigenes Volume `worker-mcp-dev-data`. Keine Vermischung mit späteren Produktivdaten.
+2. **Datenklassen.** Ausschließlich `synthetic` oder schriftlich `approved`. `business`, `confidential` und `personal` bleiben im Code gesperrt.
+3. **Höchstens 30 Tage.** Ergebnisdaten in `attempts.result_json` und die zugehörigen Sicherungen werden höchstens 30 Tage aufbewahrt oder bis Abrechnung und Deduplizierung abgeschlossen sind, je nachdem was früher eintritt.
+4. **Keine Einzelzeilen löschen.** Es gibt keinen Löschbefehl. Der Betreiber verwirft die gesamte Entwicklungsinstanz samt Sicherungen und legt eine neue an, statt einzelne Buchungen, Reservierungen oder Deduplizierungseinträge anzufassen.
+5. **Ungeklärte Buchungen bleiben.** Versuche im Zustand `held`, offene Reservierungen und die Monatsbindung werden nie gelöscht. Solange ungeklärte Versuche bestehen, bleibt die Instanz gesperrt, bis der externe Kostenabgleich erfolgt ist.
+6. **Kein automatischer Pfad.** v0.0.1 löscht nichts selbst. Eine produktive Aufbewahrungsgarantie wird erst mit einem geprüften Löschmechanismus ausgesprochen.
+
 Bei Verdacht auf Leak, Fehlbuchung oder Toolzugriff Route sperren, laufende Aufträge abbrechen, Betreiber informieren, bereinigte Nachweise sichern. Zugang über Betreiber widerrufen oder rotieren, Verbrauch abgleichen und vor erneuter Freigabe Negativtests wiederholen. Entwicklungsagenten ändern keine produktiven Rechte.
 
 ## Verbindliches Qoder-Profil nach Review

@@ -1,10 +1,10 @@
 # Arbeitsregeln für Worker MCP
 
-Aktueller Stand ist v0.0.1, lokal qualifiziert und in sechs Commits gesichert. Siehe [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und [Übergabe](HANDOFF.md). Die Freigaben für A, B und C sind verbraucht. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
+Aktueller Stand ist v0.0.1, lokal qualifiziert. Die unabhängige [Nachprüfung](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md) hat alle HIGH- und MEDIUM-Befunde geschlossen bestätigt; der einzige neue Befund N-1 betraf die Dokumentation der ersten Delegation und ist behoben und geprüft. Siehe [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md), [Remediation-Bericht](docs/reviews/V0_0_1_REMEDIATION_REPORT.md) und [Übergabe](HANDOFF.md). Die Freigaben für A, B und C sind verbraucht. Ohne neuen Auftrag keine Implementierung, Live-Tests, Provider-Aufrufe, Veröffentlichung oder NAS-Arbeiten. Keine Zugangsdaten lesen. Fremde Repositories und private Dateien unangetastet lassen.
 
 ## Zuständigkeiten
 
-Astra führt Architektur, kritischen Core, Integration, Tests und technische Abnahme. DeepSeek Flash hat den unabhängigen 0A-Review anstelle von Neon durchgeführt. Künftige Prüfungen bleiben unabhängig von der Umsetzung. Hydrogen ist der native Executor in Antigravity. Manuell koordinierte Kandidaten nach Freigabe sind MiniMax M4 für Entwürfe, MiMo V2.6 Pro für Tests und Adapter sowie Qwen4-Max, DeepSeek V4 Pro und Kimi K3.1 Pro für Eskalation oder Gegenprüfung. Namen sind Nutzerpräferenzen, keine programmierten Routen. Betreiber entscheidet über Veröffentlichung und Produktion.
+Astra führt Architektur, kritischen Core, Integration, Tests und technische Abnahme. DeepSeek Flash hat den unabhängigen 0A-Review anstelle von Neon durchgeführt und die gezielte Nachprüfung der Remediation. Künftige Prüfungen bleiben unabhängig von der Umsetzung. Hydrogen ist der native Executor in Antigravity. Manuell koordinierte Kandidaten nach Freigabe sind MiniMax M4 für Entwürfe, MiMo V2.6 Pro für Tests und Adapter sowie Qwen4-Max, DeepSeek V4 Pro und Kimi K3.1 Pro für Eskalation oder Gegenprüfung. Namen sind Nutzerpräferenzen, keine programmierten Routen. Betreiber entscheidet über Veröffentlichung und Produktion.
 
 ## Früh entscheiden
 
