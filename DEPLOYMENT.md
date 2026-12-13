@@ -8,7 +8,7 @@
 
 Die lokale Implementierung ist abgeschlossen und im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) mit tatsächlichen Werten dokumentiert. Sie ersetzt keine NAS-Prüfung.
 
-Vorhanden sind `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.gitignore` und `config.env.example`. Der Container läuft als UID 10001 mit schreibgeschütztem Rootfs, ohne Capabilities, mit `no-new-privileges`, 64 Prozessen, 512 MiB und 1 CPU. Der Port ist `127.0.0.1:18082` auf Container-Port 8080, das Volume `worker-mcp-data` liegt an `/data`, die Token-Datei wird schreibgeschützt unter `/run/secrets` eingebunden, `stop_grace_period` beträgt 30 s.
+Vorhanden sind `Dockerfile`, `docker-compose.yml`, `docker-compose.core.yml` (Kerndienst ohne Adapter, für Compose-Stände, die `required: false` nicht kennen), `.dockerignore`, `.gitignore` und `config.env.example`. Der Container läuft als UID 10001 mit schreibgeschütztem Rootfs, ohne Capabilities, mit `no-new-privileges`, 64 Prozessen, 512 MiB und 1 CPU. Der Port ist `127.0.0.1:18082` auf Container-Port 8080, das Volume `worker-mcp-data` liegt an `/data`, die Token-Datei wird schreibgeschützt unter `/run/secrets` eingebunden, `stop_grace_period` beträgt 30 s.
 
 Lokal geprüft sind Build, Compose-Konfiguration, Healthcheck, Nicht-Root-Betrieb, Persistenz, Neustart, geordnetes Ende mit laufendem Auftrag, Absturzwiederherstellung, Restore in ein neues Volume, Ressourcen im Leerlauf und im Auftrag sowie das MCP- und Codex-Protokoll. Seit dem Review zusätzlich geprüft: Siedlung nach Client-Abbruch vor, während und nach dem Provideraufruf sowie während des Settlements, zwei getrennte Ratenlimits, erzwungener Input-Overhead, Token-Ablauf und der lokale Restore-Drill nach [Runbook](docs/runbooks/RESTORE.md).
 
@@ -168,6 +168,8 @@ Einmalablauf für den ersten Dauerbetrieb. Jede Änderung an NAS, Router, Revers
 
 **Schritt 0 — Zugang zur NAS.** SSH ist aktiv, auf dem Nicht-Standard-Port `<NAS_SSH_PORT>`; dieser Wert steht in der lokalen Konfiguration des Betreibers und in keiner Git-Datei. Für die Installation dient ein temporärer Schlüssel, den der Betreiber einmal einträgt und der nach Abschluss entfernt wird; der SSH-Dienst bleibt aktiviert, wie er es vorher war. Sitzung: `ssh -p <NAS_SSH_PORT> <benutzer>@<NAS_LAN_IP>`, Rechte über `sudo`. Alle Befehle der Schritte 1 bis 5 laufen in dieser Sitzung auf der NAS, die Befehle von Schritt 6 erhöht auf dem Windows-PC.
 
+**Regeln für Root-Schritte im Terminal.** `sudo` verlangt auf der NAS ein Passwort, und das Ticket sitzt am Terminal: ein von `setsid` abgekoppelter Prozess findet es nicht und endet mit `sudo: a password is required`, obwohl `sudo -v` kurz vorher erfolgreich war — am 13.12.2026 auf der NAS so gemessen. Root-Schritte laufen deshalb **synchron im Vordergrund durch genau einen sudo-Aufruf** (`sudo python3 -u <skript>`), der im selben Terminal nach dem Passwort fragt; kein `sudo -v` vorher, kein zweites `sudo` nach der Abkopplung, kein Eintrag in `sudoers`, kein gespeichertes Passwort. Wer unbedingt abgelöst laufen lassen muss, koppelt aus einer bereits erhöhten Root-Shell ab (`sudo sh -c 'setsid python3 -u <skript> > <log> 2>&1 < /dev/null &'`) — der Kindprozess erbt root und braucht kein Ticket mehr. Ausgabe in ein Log mit `tee`, damit das Terminal live bleibt; der Logname trägt Zeitstempel und Shell-PID, damit ein zweiter Aufruf das Log eines laufenden Laufs nicht überschreibt. `-u` ist Pflicht: ohne sie bleibt ein umgeleitetes Log leer, und ein nie gestarteter Lauf ist dann von einem laufenden nicht zu unterscheiden. Die Pipeline endet mit dem Status von `tee`, nie mit dem des Programms — das Ergebnis kommt deshalb aus den Markern im Log (`RESULT …`, `exit=0`, `exit=1`, `exit=20`), nicht aus `$?`. Fehlt der Ende-Marker, hat der Lauf nicht begonnen; diese Meldung muss gesagt werden und darf nicht „der Lauf läuft weiter" lauten. Jede Installation hält eine atomare Sperre über `flock` auf einer Lock-Datei mit Pid, Commit und Zeit; der Kernel gibt sie bei Process-Ende frei, auch bei `kill -9`, eine vermeintlich veraltete Sperrdatei ist damit bedeutungslos. Zweiter Aufruf während eines laufenden Laufs endet mit Exit-Status 20 und ändert nichts. Lock-Datei und Statusdatei (`/tmp/…-status.json` mit Pid, Commit und Beginn) stehen auf Modus 644, damit der Halter ohne sudo sichtbar bleibt; Bestand des Laufs prüft `test -d /proc/<pid>`, denn `ps -eo` zeigt Root-Prozesse vor diesem Benutzer nicht. Exit-Status insgesamt: 0 Erfolg, 1 Abbruch mit Grund im Bericht, 20 Sperre belegt, 3 sudo nicht erteilt. `scp` braucht `-O`, weil der sshd der DSM kein SFTP-Subsystem anbietet.
+
 **Schritt 1 — Konfliktprüfung, lesend.** Abbruch bei jedem Treffer.
 
 ```bash
@@ -176,9 +178,28 @@ docker ps --format '{{.Names}}  {{.Ports}}'
 sudo netstat -ltn | grep -E ':(18082|8080)[[:space:]]' || echo "18082 und 8080 frei"
 ls -d /volume1/NAS/docker/worker-mcp 2>/dev/null || echo "Zielverzeichnis frei"
 free -m && uptime && df -h /volume1
+# Ressourcenfähigkeiten der NAS: Controller, CPU-Quota, Speichercontroller, Cgroup-Stufe
+cat /proc/cgroups
+ls /sys/fs/cgroup/cpu/cpu.shares /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>&1
+ls -d /sys/fs/cgroup/pids /sys/fs/cgroup/memory 2>&1
+docker info --format 'cgroup={{.CgroupDriver}}/{{.CgroupVersion}} kernel={{.KernelVersion}} ncpu={{.NCPU}} ram={{.MemTotal}}'
 ```
 
-`docker compose version` entscheidet, ob die bestehende Compose-Datei mit `depends_on … required: false` gültig ist; prüft `config --quiet` sie nicht, wird vor dem Build eine Core-only-Datei vorgelegt.
+`docker compose version` entscheidet, ob die bestehende Compose-Datei mit `depends_on … required: false` gültig ist. **`config --quiet` ist auf der DSM kein Gültigkeitsnachweis**: Compose v2.20.1 (NAS-Stand 13.12.2026, Docker 24.0.2) kennt das Schlüsselwort `required` nicht, erklärt die Datei mit `config --quiet` für gültig und scheitert an jedem Befehl, der den Abhängigkeitsgraphen auflöst, mit `no such service: worker-mcp-qoder` — gemessen mit dem Binary v2.20.1, weil `docker compose config` keinen Daemon braucht. Gültigkeitsnachweis ist deshalb `docker compose --env-file .env -f <datei> config --services`, und der Build nutzt die Core-only-Datei `docker-compose.core.yml` (Schritt 5).
+
+**Ressourcenfähigkeiten der NAS (gemessen 13.12.2026 auf der DS423+).** Grenzen nicht nacheinander beim Start entdecken, sondern vorab vollständig prüfen. Der Installer tut das als Schritt `capabilities`: je Einstellung ein Wurf-Container, angelegt aber nicht gestartet, sofort entfernt; der Daemon legt die Cgroup beim Anlegen an, lehnt also genau hier ab. Verlangt die Compose-Datei eine abgelehnte Einstellung, bricht der Lauf mit der ganzen Liste ab.
+
+| Einstellung | Nachweis auf der NAS | Ergebnis | Folge für `docker-compose.core.yml` |
+| --- | --- | --- | --- |
+| Cgroup-Stufe, Treiber | `docker info`, Mounts in `/proc/mounts` | v1, `cgroupfs`, Kernel `4.4.302+`, 4 CPU, 18 GB RAM | keine Cgroup-v2-Schlüssel |
+| Controller | `/proc/cgroups` | cpuset, cpu, cpuacct, blkio, memory, devices, freezer | nur diese sind wirksam |
+| CPU-Quota (`cpus`) | `/sys/fs/cgroup/cpu/cpu.cfs_quota_us`, `cpu.stat` | **fehlt** — Kernel ohne CFS-Bandbreite | nicht setzbar; Daemon: „NanoCPUs can not be set …" |
+| CPU-Gewicht (`cpu_shares`) | `/sys/fs/cgroup/cpu/cpu.shares` | vorhanden (Vorgabe 1024) | `cpu_shares: 512` statt Quota |
+| Prozessgrenze (`pids_limit`) | `/proc/cgroups`, `/sys/fs/cgroup/pids` | **kein pids-Controller** | entfällt, ist nicht durchsetzbar |
+| Speichergrenze (`mem_limit`) | `/sys/fs/cgroup/memory/memory.limit_in_bytes` | vorhanden, auch `memsw` | `mem_limit: 512m` bleibt |
+| Rootfs read-only, `cap_drop ALL`, `no-new-privileges`, `tmpfs` ohne Ausführung | Wurf-Container | alle angenommen | bleiben unverändert |
+
+Die volle `docker-compose.yml` (Referenz für Rechner mit CFS-Bandbreite und pids-Controller) behält Quota und Prozessgrenze; auf einer anderen NAS dieselbe Prüfung vor der Freigabe wiederholen und diese Tabelle fortschreiben. Der Bericht des Starts hält zusätzlich die tatsächlich gesetzten Werte fest (`HostConfig` im Schritt `start`).
 
 **Schritt 2 — Quelle auf die NAS.** Repository nach Freigabe anlegen und die freigegebene SHA pushen, dann:
 
@@ -220,22 +241,24 @@ Das Netz `ck-worker-internal` ist eine gewöhnliche Bridge, bewusst ohne `intern
 
 `WORKER_LOCAL_ALLOWED_NETS` bleibt leer: das private Adressnetz liegt in RFC1918 und ist zugelassen. Die drei Werte in `.env` (`WORKER_IMAGE_TAG`, `WORKER_VERSION`, `WORKER_SOURCE_SHA`) dienen nur der Compose-Interpolation und dem Image-Label. Die USD-Grenzen wirken auf der lokalen Route nicht (kein Messwert), bleiben aber als äußere Grenze für jede künftige Cloud-Route stehen.
 
-**Schritt 5 — Build, Tokens, Start.** Nur der Core, kein Profil, kein Adaptercontainer.
+**Schritt 5 — Build, Tokens, Start.** Nur der Core, kein Profil, kein Adaptercontainer. Gebaut und gestartet wird über `docker-compose.core.yml`: die volle Datei hält den Adapter mit `depends_on … required: false` für optional, und Compose v2.20.1 der DSM kennt dieses Schlüssel nicht. Nachweis der Gültigkeit ist `config --services`, nicht `config --quiet`.
 
 ```bash
-docker compose --env-file .env config --quiet
-docker compose --env-file .env build --pull worker-mcp
+docker compose --env-file .env -f docker-compose.core.yml config --services   # genau ein Dienst: worker-mcp
+docker compose --env-file .env -f docker-compose.core.yml build --pull worker-mcp
 docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:0.0.4 token <client> 720
 # Zugang für CK MCP: eigener Klient mit genau einem Scope, kein Token in eine Config-Datei
 docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:0.0.4 token ck 720 worker:execute
 # jede Ausgabezeile "entry=…" als eigene Zeile in secrets/worker_token; keinen Beispielwert übernehmen
 chmod 600 secrets/worker_token
-docker compose --env-file .env up -d worker-mcp
+docker compose --env-file .env -f docker-compose.core.yml up -d worker-mcp
 docker compose ps && docker inspect --format '{{.State.Health.Status}}' worker-mcp
 docker stats --no-stream worker-mcp
 ```
 
 Je Client eine Zeile, Ablauf nach 720 Stunden; Rotation und Widerruf brauchen einen Neustart, weil die Datei nur beim Start gelesen wird. Der Healthcheck läuft alle 30 s über den Binary-Unterbehelf und prüft Schema und Datenbank-Lesezugriff, ohne Inferenz und ohne Detailausgabe.
+
+**Wiederaufnahme nach einem abgebrochenen Build oder Start.** Der Ablauf unterbricht vor dem Bild, wenn die Compose-Datei den Adapter nicht auflöst, und vor dem Start, wenn der Daemon eine Ressourcenfähigkeit nicht bietet; Projektverzeichnis, `config.env`, `.env`, Secrets-Verzeichnisse und das Netz bleiben dann angelegt zurück. Wiederaufnahme ist kein zweiter Erstlauf: `--resume` prüft Quelle (Archiv-Prüfsumme gegen das Manifest), Konfiguration, Verzeichnisse, Netz und vorhandene Tokens und schreibt nichts davon neu. Ein vorhandenes Bild bleibt stehen — `step build` meldet `preserved` mit Image-Kennung, `--rebuild` baut nur auf ausdrücklichen Wunsch neu — und eine vorhandene Token-Datei bleibt unangetastet; der Bericht hält die Fingerabdrücke der Klienten fest, damit derselbe Stand wie bei der Erzeugung nachweisbar bleibt. Gebaut, geprüft und gestartet wird erst nach diesen Prüfungen; die Fähigkeitsprüfung läuft vor dem Start, nicht danach. Dieselbe `flock`-Sperre, dasselbe Sitzungsverzeichnis-Schema (Alter Bestand bleibt unverändert), neuer Log- und Berichtstempel. Abbruch bleibt bei: abweichender Konfiguration, fehlender Datei im Projekt, bestehendem Container, belegtem Hafen, bereits vorhandener Token-Rohdatei und abgelehnten Ressourcen-Grenzen. Keine Datenbank, kein Volume und kein Secret wird dabei gelöscht oder überschrieben.
 
 **Schritt 6 — Inferenzzugang auf dem Windows-PC.** Die Engines bleiben auf `127.0.0.1:8080` unverändert; Port 8080 bleibt für die lokale Nutzung erhalten. Weiterleitung auf eine Adresse des LAN, Zugang über die Windows-Firewall:
 
@@ -301,7 +324,7 @@ Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt 
 3. Auf Windows entwickeln, Offline-, Integrations-, Transport-, Migrations-, Restore- und Linux-AMD64-Tests durchführen. Experimente unter separatem Projektnamen mit eigenen Ports, Volumes, Konfigurationen, Testidentitäten und Budgets.
 4. Diff, Abhängigkeiten, Tests und Rollback reviewen. Erst nach Freigabe auf GitHub veröffentlichen. Produktionsfreigabe getrennt dokumentieren, Ziel-SHA festhalten.
 5. Nur Worker-Repository auf NAS aktualisieren. Nach git fetch geprüften Ziel-Commit mit `git merge --ff-only <freigegebene-SHA>` übernehmen, HEAD vergleichen. Bei Divergenz stoppen.
-6. Bestehende config.env, Secrets, Rechte und Volume erhalten. Neue Pflichtfelder nur als geprüfte Ergänzung durch Betreiber. `docker compose config --quiet` und Release-Zuordnung prüfen.
+6. Bestehende config.env, Secrets, Rechte und Volume erhalten. Neue Pflichtfelder nur als geprüfte Ergänzung durch Betreiber. Dienstafflamme mit `docker compose config --services` prüfen (nicht nur `config --quiet`, siehe Erstinstallation Schritt 1) und Release-Zuordnung prüfen.
 7. `docker compose build --pull` ausführen, mit demselben Profil wie im Betrieb. Digest-Pins, freien Speicher und neue Image-IDs von Core und Adapter prüfen. Bei Fehler Altbetrieb erhalten.
 8. Neue Aufträge sperren, laufende abwickeln, finalen Backupstand bestätigen. `docker compose up -d` nur für Worker. Versionierte Migrationen unter exklusiver Sperre. Keine automatische destruktive Migration.
 9. `docker compose ps`, Health, Restart-Zähler, Ressourcen und begrenzte bereinigte Logs prüfen. Mounts und Revision mit Soll vergleichen. Bei aktivem Profil zusätzlich die Gesundheitsprüfung des Adapters und den Kontrollkanal prüfen.

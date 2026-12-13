@@ -1,0 +1,92 @@
+name: worker-mcp
+
+# Core service only — no adapter container.
+#
+# The full docker-compose.yml keeps the adapter behind the "qoder" profile and
+# marks the dependency optional (`required: false`). Compose v2.20.1, which is
+# what the DS423+ ships, does not know that key: every command that resolves the
+# dependency graph fails with "no such service: worker-mcp-qoder", while
+# `config --quiet` stays silent and reports the file as valid. This file carries
+# the core service with the dependency left out, so the adapter is neither built
+# nor started. Everything else — image, environment, ports, volumes, hardening,
+# networks — is identical to the core service in docker-compose.yml.
+#
+#   docker compose --env-file .env -f docker-compose.core.yml up -d worker-mcp
+
+services:
+  worker-mcp:
+    image: worker-mcp:${WORKER_IMAGE_TAG:-0.0.2-local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        VERSION: ${WORKER_VERSION:-0.0.2-local}
+        SOURCE_SHA: ${WORKER_SOURCE_SHA:-unknown}
+    container_name: ${WORKER_CONTAINER_NAME:-worker-mcp}
+    restart: unless-stopped
+    env_file:
+      - ${WORKER_ENV_FILE:-config.env}
+    ports:
+      - "127.0.0.1:${WORKER_PORT:-18082}:8080"
+    volumes:
+      - worker-mcp-data:/data
+      # Control channel to the adapter container. The directory carries the
+      # socket and nothing else. Kept so the core finds the same mount when the
+      # adapter is added later through docker-compose.yml.
+      - worker-mcp-qoder-socket:/run/worker-qoder
+      # Client tokens and, when configured, the OpenRouter key.
+      - ${WORKER_SECRET_DIR:-./secrets}:/run/secrets:ro
+      # The shared adapter secret. The Qoder access token is not in here.
+      - ${WORKER_SHARED_SECRET_DIR:-./secrets.shared}:/run/secrets.shared:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    # Memory limit and process cap are kept where the kernel enforces them;
+    # the CPU limit is a weight, not a quota. The DSM kernel 4.4.302+ (DS423+,
+    # measured 13.12.2026) mounts the cgroup v1 cpu controller with cpu.shares
+    # but has no CFS bandwidth — cpu.cfs_quota_us and cpu.stat exist nowhere in
+    # the hierarchy — so `cpus:` cannot be applied at all: the daemon refuses
+    # with "NanoCPUs can not be set, as your kernel does not support CPU CFS
+    # scheduler or the cgroup is not mounted". 512 against the default 1024
+    # halves the weight under contention. There is also no pids controller in
+    # this kernel (/proc/cgroups), so a `pids_limit` could not be enforced even
+    # if the daemon accepted it. The installer probes both before the first
+    # start and names every unsupported limit in one report instead of failing
+    # one at a time.
+    mem_limit: 512m
+    cpu_shares: 512
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/worker-mcp", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - worker-mcp-net
+      # The only way CK MCP reaches this core. Membership is limited to the two
+      # projects, so no other container on the NAS can call the worker.
+      - ck-worker-internal
+
+volumes:
+  worker-mcp-data:
+  worker-mcp-qoder-socket:
+
+networks:
+  worker-mcp-net:
+    driver: bridge
+  # Created once before any compose command in either project. External so that
+  # neither project can delete the other's link.
+  ck-worker-internal:
+    external: true
