@@ -79,3 +79,22 @@ Für v0.0.1 nur isolierter Testbetrieb mit kurzlebigen zufälligen Bearern über
 | Verwaltung ohne öffentlichen Endpunkt | Lokale Unterbefehle `backup`, `verify`, `blocks`, `unblock`; kein zusätzlicher MCP-Endpunkt, `unblock` verweigert bei ungeklärten Versuchen ohne `--force` und schreibt einen Audit-Eintrag |
 
 Offen sind der OAuth-Zielbetrieb, der TLS- und Proxy-Pfad, die LAN- und WAN-Erreichbarkeit über Port 443 mit eigener konfliktfreier URL und NAT-Loopback, die vorab zu erhebende CK-MCP-Konfiguration, die Clientmatrix für Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weitere Streamable-HTTP-Clients, das Qoder-Profil mit seinem Negativbeleg, der Negativbeleg auf der NAS und die Aufbewahrungsregel für andere Datenklassen. Die lokalen Prüfungen und ihre Ergebnisse stehen im [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und im [Remediation-Bericht](docs/reviews/V0_0_1_REMEDIATION_REPORT.md).
+
+## Umsetzung in v0.0.2
+
+Der Qoder-Adapter ist mit Mock-Prozessen qualifiziert. Die folgende Tabelle trennt, was der Adapter selbst durchsetzt, von dem, was nur eine Betriebssystemgrenze außerhalb der Laufzeit erzwingen kann.
+
+| Vorgabe aus dem Qoder-Profil | Stand in v0.0.2 | Grenze |
+| --- | --- | --- |
+| Gepinnte Laufzeit und Einstellungen mit Prüfsumme | erfüllt: einmalige Prüfung in `qoder.New` | Die Unveränderlichkeit danach setzt ein schreibgeschütztes Dateisystem voraus |
+| Leeres Arbeitsverzeichnis, HOME und XDG-Pfade im Auftragsverzeichnis | erfüllt: `TestArgvAndChildEnvironment` | nur Adapterverhalten |
+| Auftragsverzeichnis nach jedem Auftrag entfernt | erfüllt: `assertNoJobs` in allen Adaptertests | nur Adapterverhalten |
+| Keine Hooks, Plugins, MCP-Server, Werkzeuge, Subagenten | teilweise: `--tools ""`, `--disallowed-tools *`, `--strict-mcp-config`, leere MCP-Konfiguration, `--setting-sources ""`; jede unerwartete Meldung sperrt den Auftrag mit `PROVIDER_UNEXPECTED_ACTION` | Meldung ist keine Sperre; Unterdrückung ist gegen die echte Laufzeit nicht belegt |
+| Keine persistente Gesprächshistorie | teilweise: `--no-session-persistence`; in Messschritt 3 entstanden trotzdem Sitzungssegmente und `state.json` | Ursache unbekannt; Dateien fallen mit dem Auftragsverzeichnis weg |
+| Zugang nur über den vorgesehenen Pfad, nicht in `argv` | erfüllt: Token ausschließlich in `QODER_PERSONAL_ACCESS_TOKEN` | nur Adapterverhalten |
+| Token erscheint nicht in Ausgabe oder Protokoll | erfüllt für den wörtlichen Token: `containsSecret` über Rohausgabe und Fehlerausgabe | Eine maskierte Variante würde nicht erkannt |
+| Kein Zugriff auf Core-DB, fremde Secrets, Host-Dateien, Docker-Socket, andere Container, LAN | **nicht erzwungen** | Der Qoder-Prozess erbt UID, Dateisystem und Netzwerk-Namespace des Core |
+| Extern durchgesetzte Netzverweigerung mit Allowlist | **nicht erzwungen** | Kein eigener Netzwerk-Namespace |
+| Getrennte wirksame Identität des Adapters | **nicht erzwungen** | Kein eigener Container, keine eigene UID |
+
+**Folgerung** — Die Punkte 3, 4 und 5 des verbindlichen Qoder-Profils sind in v0.0.2 nicht erfüllt. Eine produktive Qoder-Route braucht einen isolierten Adaptercontainer; er ist nicht implementiert. Die Route bleibt deaktiviert, und der Negativbeleg aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md) ist vor jeder Live-Freigabe zu erbringen. Die Prüfungen und Messstände stehen im [Implementierungsbericht](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md).

@@ -76,3 +76,20 @@ Die Vorgaben oben sind in v0.0.1 wie folgt umgesetzt. Abweichungen und ihre Begr
 | Kompakte Antwort ohne Rohantworten, unbekannte Usage bleibt unbekannt | `internal/execute` |
 
 Nicht umgesetzt und für spätere Stufen vorgesehen: `worker_list` und `worker_status`, Katalog-Snapshots, Qualifikationsbindung, Fallback ab v0.0.3, parallele Aufträge, Streaming von Provider-Ereignissen, OAuth, automatische Bereinigung alter Ledger-Einträge.
+
+## Umsetzung in v0.0.2
+
+Ergänzt gegenüber v0.0.1, ohne Abschwächung bestehender Grenzen. Details und Messstände im [Implementierungsbericht](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md).
+
+| Vorgabe | Umsetzung |
+| --- | --- |
+| Credits als eigene Einheit, nie in USD umgerechnet | `internal/money` (`NanoPerCredit`, `ParseCredits`, `FormatCredits`), `internal/policy` (`budget.credits` senkt nur die Servergrenze), `internal/config` (`WORKER_REQUEST_LIMIT_CREDITS`, `WORKER_MONTH_LIMIT_CREDITS`, `WORKER_QODER_CREDIT_BOUND`) |
+| Vertrag trennt Creditverbrauch, Creditreservierung und Kontingent | `internal/provider`: `CreditUsage`, `CreditEstimate`, `Usage.Credits`, `Estimate.Credits`, `QuotaState.RemainingNanoCredits` |
+| Unbekannter Verbrauch bleibt unbekannt | `CreditUsage.Amount` ist `nil`, nie null; Reservierung bleibt gebunden |
+| Grenzen je Einheit, Reservierung je Einheit | `internal/ledger`, SchemaVersion 2, `UNIQUE(attempt_pk, window, unit)` |
+| Verbrauch wird auch bei fehlgeschlagenem Auftrag verbucht | `internal/execute` und `internal/ledger`, `RequestStatus` bleibt fehlgeschlagen |
+| Qoder-Adapter mit dokumentierten Flags, deny by default, Modellidentität | `internal/provider/qoder` |
+| Qoder-Route standardmäßig deaktiviert | `internal/config`: `WORKER_QODER_ENABLED` muss explizit `true` sein |
+| Unerwartete Laufzeitaktionen sperren den Auftrag | `PROVIDER_UNEXPECTED_ACTION`; Modellabweichung `PROVIDER_MODEL_MISMATCH`; fehlendes Kontingent `PROVIDER_QUOTA_UNVERIFIED` |
+
+**Architekturentscheidung Qoder-Prozess** — Der Qoder-Prozess läuft in v0.0.2 im Container des Core und erbt dessen UID, Dateisystem und Netzwerk-Namespace. Damit sind die Grenzen aus [SECURITY](SECURITY.md) für diesen Prozess nicht erzwungen. Eine produktive Qoder-Route benötigt einen isolierten Adaptercontainer ohne privilegierte Rechte, ohne Docker-Socket, ohne Host-Dateisystem, ohne gemeinsames Netz mit dem Core und mit einer Allowlist nur für die Qoder-Ziele. Er ist in v0.0.2 nicht implementiert. Bis dahin bleibt die Route deaktiviert, und ein Negativtest belegt nur das Verhalten der Laufzeit.

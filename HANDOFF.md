@@ -1,8 +1,24 @@
-# Übergabe · v0.0.1 und v0.0.2 nach Messschritt 3
+# Übergabe · v0.0.1 und v0.0.2 nach der Adapterqualifikation
 
-**13.12.2026 · STOP nach Messschritt 3 von v0.0.2.** Genau ein abrechenbarer Qoder-Aufruf ist erfolgt und ausgewertet; der frühere OpenRouter-Aufruf aus v0.0.1 bleibt unverändert. Messschritt 1 und Messschritt 2 von v0.0.2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung eines Qoder-Adapters, keine Änderung am v0.0.1-Core. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
+**13.12.2026 · STOP nach lokaler Mock-Qualifikation des Qoder-Adapters.** Genau ein abrechenbarer Qoder-Aufruf ist erfolgt und ausgewertet (Messschritt 3); der frühere OpenRouter-Aufruf aus v0.0.1 bleibt unverändert. Messschritt 1 und 2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Der Qoder-Adapter ist seit dem letzten Stand mit Mock-Prozessen implementiert und lokal qualifiziert; Messschritt 4 ist vorbereitet und nicht ausgeführt. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung von v0.0.3. Die Qoder-Route bleibt standardmäßig deaktiviert. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
 
-## Stand
+## Stand nach der Adapterqualifikation
+
+Vollständig im [Implementierungs- und Qualifikationsbericht](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md), Negativtests in [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md).
+
+| Merkmal | Wert |
+| --- | --- |
+| Umfang | Qoder-Adapter mit Mock-Prozessen, Credits als eigene Einheit im Vertrag, in Policy, Konfiguration, Ledger (SchemaVersion 2) und Execute; OpenRouter unverändert |
+| Vertrag | `CreditUsage`, `CreditEstimate`, `Usage.Credits`, `Estimate.Credits`, `QuotaState.RemainingNanoCredits`; neu `PROVIDER_MODEL_MISMATCH`, `PROVIDER_QUOTA_UNVERIFIED`, `PROVIDER_UNEXPECTED_ACTION` |
+| Adapter | ein Prozess je Auftrag, nur dokumentierte Flags, 14 feste Umgebungseinträge, Token nur in der Umgebung, Auftragsverzeichnis je Auftrag, deny by default, Warten auf das reguläre Prozessende |
+| Tests | 377 Ausführungen: lokal 373 bestanden, 4 unix-spezifisch übersprungen, 0 fehlgeschlagen; im Linux-Test-Image 377 bestanden, 0 übersprungen |
+| Race | `go test -race ./...` im Container ohne Warnung; lokal nicht ausgeführt, da kein C-Toolchain vorhanden ist |
+| Sicherheit | `govulncheck` v1.11.0, DB 2026-12-11, ohne Befund |
+| Gefunden und behoben | Data Race und Überlebensrisiko eines Prozesses beim Abschalten während des Starts; Wiederholung eines verbuchten, fehlgeschlagenen Creditauftrags als „in Arbeit“ |
+| Nicht erzwungen | Sicherheitsgrenzen für den Qoder-Prozess: er erbt UID, Dateisystem und Netzwerk-Namespace des Core. Ein isolierter Adaptercontainer ist erforderlich und nicht implementiert |
+| Freigaben | Stufe A aus Messschritt 4 ist offline ausführbar; Stufe B und C erfordern den Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben |
+
+## Stand nach Messschritt 3
 
 1. **Code.** Der unabhängige [DeepSeek-Review](docs/reviews/V0_0_1_DEEPSEEK_REVIEW.md) ist unverändert in Commit `ecd4674` gesichert. Die Korrekturen liegen in Commit `c12f4f4`; Bericht und Betriebsdokumente in `952ec89`. Die gezielte [Nachprüfung](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md) ist unverändert gesichert. Seit dem Aufruf wurde ausschließlich Dokumentation geändert.
 2. **Befunde.** H-1, H-2, M-1 bis M-4 und L-1 bis L-8 sind behoben und in der Nachprüfung unabhängig als geschlossen bestätigt. L-9 ist begründet verschoben, L-10 teilweise. N-1 (`verify` und `blocks` mit schreibgeschütztem Mount) ist korrigiert und mit isoliertem Testvolume geprüft.
@@ -67,7 +83,7 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 4. **LAN- und WAN-Erreichbarkeit.** Verbindliche Anforderung der produktiven Version, keine optionale Erweiterung: Worker MCP muss wie das bestehende CK MCP im LAN und von außen über HTTPS erreichbar sein. Vorgaben, Vorbereitungsschritt und Abnahmekriterien stehen in [Deployment](DEPLOYMENT.md), die Sicherheitsregeln in [Sicherheit](SECURITY.md). Vor der Umsetzung ist die tatsächlich vorhandene CK-MCP-Netzwerk-, Authentifizierungs- und Reverse-Proxy-Konfiguration unter `/volume1/NAS/docker/mcp-server` und im [Referenzrepository](https://github.com/kaichri/synology-mcp-server) zu analysieren. Bevorzugte Richtung mit Entscheidungsvorbehalt: einheitliche externe HTTPS-URL für LAN- und WAN-Clients über den Synology Reverse Proxy und Port 443 mit dem bestehenden NAT-Loopback-Konzept, einheitliche OAuth-Resource-URL und Token-Audience, kein zusätzlicher LAN-Port, sofern technisch nicht erforderlich, keine Beeinträchtigung bestehender NAS-Dienste. Es wurden keine Netzwerk-, Router- oder NAS-Änderungen durchgeführt; die lokale Qualifikation von v0.0.1 ist davon nicht betroffen.
 5. **Sicherheitszielbetrieb.** OAuth-Zielbetrieb, Qoder-Profil mit Negativbeleg und die Retention für andere Datenklassen sind offen.
 6. **Go-Patchstand.** 1.27.5 ist eingespielt und im Image gepinnt. Vor dem NAS-Einsatz ist `govulncheck` erneut auszuführen.
-7. **Migrations-Test.** Offen, es existiert nur Schema 1.
+7. **Migrations-Test.** Erledigt für Schema 2: Upgrade von Schema 1, keine Wiederholung beim erneuten Öffnen, Backup und Restore mit Creditdaten sowie Wiederherstellung nach Abbruch sind geprüft. Ein Rollback auf Schema 1 ist nicht vorgesehen; vor einem Einsatz auf der NAS ist die Restore-Probe mit dem neuen Schema zu wiederholen.
 8. **Qoder-Zugang.** In Messschritt 3 wurde ein PAT manuell durch den Betreiber bereitgestellt und ausschließlich per stdin an den Container übergeben; es wurde nicht gespeichert und erscheint nicht in Git, Protokollen oder Berichten. Das PAT ist nach Gebrauch zu widerrufen.
 9. **Herstellerklärung.** Sieben konkrete Fragen zu automatisiertem PAT-Betrieb, Zusatz-Credits, Ausgabeverarbeitung, Headless-Authentifizierung, Daemon-Lebenszyklus, Zielhardware und Kontingentgrenzen stehen in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8. Ohne Antwort ist die Zulässigkeit nicht eindeutig festgestellt.
 10. **Zielhardware.** Für 1.1.111 existiert kein Artefakt ohne AVX2; die DS423+ mit Intel J4125 ist ungeprüft. Gemessen wurde ausschließlich auf linux/amd64 mit AVX2.
@@ -84,7 +100,8 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 3. TLS- und Proxy-Pfad, zweites LAN-Gerät und gesperrtes Netz prüfen.
 4. Vor einem NAS-Einsatz die Schritte aus [Deployment](DEPLOYMENT.md) abarbeiten, einschließlich Restore-Probe nach [Runbook](docs/runbooks/RESTORE.md) und 24-Stunden-Beobachtung.
 5. Vor der Netzkonfiguration die CK-MCP-Konfiguration analysieren und die [Netzabnahme](DEPLOYMENT.md) vollständig bestehen.
-6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen. Messschritt 4 (Negativbeleg, einschließlich Werkzeug-, Agenten-, Skill- und Hook-Unterdrückung) ist einzeln freizugeben, ohne Implementierung.
+6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen und der Adapter ist mit Mock-Prozessen qualifiziert. Messschritt 4 ist vorbereitet: Stufe A ist offline ausführbar, Stufe B und C erfordern zuerst den isolierten Adaptercontainer. Jeder abrechenbare Aufruf ist einzeln freizugeben.
+7. Vor jeder Live-Freigabe der Qoder-Route: Adaptercontainer implementieren, Stufe C bestehen, danach Stufe B mit den Voraussetzungen aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md) durchführen.
 
 ## Betreiberentscheidungen
 
@@ -95,6 +112,8 @@ Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); ber
 - Start der Qoder-Anbindung nach [v0.0.2](docs/V0_0_2.md), je Messschritt einzeln
 - Widerruf des in Messschritt 3 verwendeten Qoder-PAT
 - Freigabe von Messschritt 4 und Art der Bereitstellung des Qoder-Zugangs
+- Entscheidung zum isolierten Qoder-Adaptercontainer: Umsetzung, Zeitpunkt und Ressourcengrenzen
+- Entscheidung zum Budgetvorschlag für Stufe B aus [Messschritt 4](docs/poc/V0_0_2_STEP4_TEST_PLAN.md), Abschnitt 8
 - Zeitpunkt und Inhalt der Herstelleranfrage aus [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8
 
 Keine Entscheidung wird durch diesen Stand vorweggenommen. Testzugänge sind nach Gebrauch beim Betreiber zu widerrufen. Kein Zugriff auf produktives CK MCP. Die Regeln aus [Sicherheit](SECURITY.md) und [Arbeitsregeln](AGENTS.md) gelten unverändert.

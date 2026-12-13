@@ -16,6 +16,24 @@ Lokal geprüft sind Build, Compose-Konfiguration, Healthcheck, Nicht-Root-Betrie
 
 Offen für den NAS-Einsatz sind TLS- und Proxy-Pfad, Zugriff aus einem zweiten LAN-Gerät und aus einem gesperrten Netz, Restore-Probe auf der NAS mit Prüfsummen und Zeilenzahlen, Lastprofile mit einem und zwei Aufträgen, 24-Stunden-Beobachtung sowie Portkonfliktprüfung für 18082. Der Go-Patchstand ist seit dem Review auf 1.27.5 angehoben. Zusätzlich offen und verbindlich ist die LAN- und WAN-Erreichbarkeit über den bestehenden HTTPS-Port 443 samt Reverse Proxy, DDNS- und Zertifikatskonzept, NAT-Loopback, eigener konfliktfreier MCP-URL und der vorab zu erhebenden CK-MCP-Konfiguration.
 
+## Stand v0.0.2
+
+Der Qoder-Adapter ist mit Mock-Prozessen implementiert und lokal qualifiziert; siehe [Implementierungsbericht](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md). Die Qoder-Route ist standardmäßig deaktiviert. Kein abrechenbarer Aufruf, keine NAS-Installation, keine Netzwerkänderung.
+
+**Topologie.** Der Adapter läuft in v0.0.2 im Container des Core. Der Qoder-Prozess erbt damit UID, Dateisystem und Netzwerk-Namespace des Core, sodass die Grenzen aus [SECURITY](SECURITY.md) für ihn nicht erzwungen sind. Ein produktives Qoder-Profil braucht deshalb einen isolierten Adaptercontainer mit eigener UID, eigenem gefiltertem Netz, eigener Ressourcenbegrenzung und ohne Core-Mounts oder veröffentlichten Port. Er ist nicht implementiert. Die frühere Option „Sidecar nur nach gesondertem Entscheid“ ist damit entschieden: Der Einzelcontainer reicht für das Qoder-Profil nicht aus. Bis zum Adaptercontainer bleibt Qoder deaktiviert.
+
+**CPU-Bedarf der drei Laufzeitformen.**
+
+| Form | Stand | CPU-Bedarf |
+| --- | --- | --- |
+| Eigenständige CLI | einziger qualifizierter Pfad; Messschritt 3 | auf der Zielhardware nicht gemessen |
+| SDK-Daemon | gesperrt: das SDK verweigert `dontAsk` bei Daemon-Queries ([0B.2](docs/poc/PHASE_0B2_RESULTS.md)) | nicht relevant, solange der Pfad gesperrt bleibt |
+| Zusätzliche Worker-Laufzeit | nicht Teil von v0.0.2 | entfällt |
+
+Messschritt 3 lief auf linux/amd64 des Entwicklungsrechners mit `--cpus 1`, nicht auf dem Intel Celeron J4125 der DS423+ ohne AVX2. Der Hardwaretest bleibt offen und ist vor einer NAS-Freigabe zu erbringen.
+
+**Ressourcengrenzen.** Messschritt 3 verwendete `--tmpfs /tmp:rw,noexec,nosuid,size=128m`, `--memory 1024m`, `--pids-limit 128`. Die Compose-Definition von Worker MCP setzt für `/tmp` 16 MiB und 512 MiB Speicher. Ob 16 MiB für ein Auftragsverzeichnis mit Arbeits-, Home-, Konfigurations- und Diagnoseverzeichnis genügen, ist nicht verifiziert. Die Werte werden hier nicht geändert; die Prüfung gehört zur Freigabe des Qoder-Profils.
+
 ## Abgleich mit CK MCP
 
 [Referenzdateien und Stand](docs/QUELLEN.md). Das Referenzverzeichnis auf der NAS bleibt unberührt. Die zwölf Update-Schritte unten übernehmen die Betreiberanforderung. Das CK-README selbst zeigt einen kombinierten Build und Start.
