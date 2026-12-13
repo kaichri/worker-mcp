@@ -106,6 +106,8 @@ Das ist eine gezielte Architekturentscheidung: Eine produktive Qoder-Route benö
 
 Solange der Adaptercontainer fehlt, belegt ein Negativtest nur das Verhalten der Laufzeit und keine erzwungene Grenze. Die Qoder-Route bleibt daher deaktiviert.
 
+**Fortschreibung 13.12.2026** — Dieser Abschnitt beschreibt den Stand vor `d42dbfc`. Seither läuft der Adapter als eigener Container `worker-mcp-qoder` mit eigenem Netz ohne Ausweg, ohne Core-Mounts und ohne Docker-Socket; der Kontrollkanal ist ein Unix-Domain-Socket. Nachweise, Messwerte und die offenen Grenzen stehen im [Isolationsbericht](V0_0_2_ISOLATION_REPORT.md). An der Aktivierung ändert das nichts: die Route bleibt deaktiviert, bis der Egress auf ein freigegebenes Ziel durchgesetzt und nachgewiesen ist.
+
 ## 4 Offene technische und vertragliche Blocker
 
 | Nr. | Blocker | Wirkung |
