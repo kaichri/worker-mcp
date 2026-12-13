@@ -12,27 +12,31 @@ const (
 )
 
 const (
-	CodeAuthFailed      = "PROVIDER_AUTH_FAILED"
-	CodeDenied          = "PROVIDER_DENIED"
-	CodeBudgetBlocked   = "PROVIDER_BUDGET_BLOCKED"
-	CodeRateLimited     = "PROVIDER_RATE_LIMITED"
-	CodeUnavailable     = "PROVIDER_UNAVAILABLE"
-	CodeInvalidResponse = "PROVIDER_INVALID_RESPONSE"
-	CodeModelMismatch   = "PROVIDER_MODEL_MISMATCH"
-	CodeQuotaUnverified = "PROVIDER_QUOTA_UNVERIFIED"
-	CodeTimeout         = "PROVIDER_TIMEOUT"
-	CodeCancelled       = "PROVIDER_CANCELLED"
-	CodeInternal        = "PROVIDER_INTERNAL"
+	CodeAuthFailed       = "PROVIDER_AUTH_FAILED"
+	CodeDenied           = "PROVIDER_DENIED"
+	CodeBudgetBlocked    = "PROVIDER_BUDGET_BLOCKED"
+	CodeRateLimited      = "PROVIDER_RATE_LIMITED"
+	CodeUnavailable      = "PROVIDER_UNAVAILABLE"
+	CodeInvalidResponse  = "PROVIDER_INVALID_RESPONSE"
+	CodeModelMismatch    = "PROVIDER_MODEL_MISMATCH"
+	CodeQuotaUnverified  = "PROVIDER_QUOTA_UNVERIFIED"
+	CodeTimeout          = "PROVIDER_TIMEOUT"
+	CodeCancelled        = "PROVIDER_CANCELLED"
+	CodeUnexpectedAction = "PROVIDER_UNEXPECTED_ACTION"
+	CodeInternal         = "PROVIDER_INTERNAL"
 )
 
 // Error is the normalized provider failure. Sent reports whether the request may
 // have reached the provider, which decides whether a reservation stays bound.
+// Usage carries consumption that the provider reported despite the failure, so
+// that a substituted model or a blocked action is still booked.
 type Error struct {
 	Code       string
 	Scope      string
 	Sent       bool
 	RetryAfter time.Duration
 	Detail     string
+	Usage      *Usage
 }
 
 func (e *Error) Error() string {
@@ -52,12 +56,23 @@ type Request struct {
 	Format          string
 }
 
+// CreditUsage reports consumption in the separate credit unit. USD and credits
+// are never converted into each other. A nil Amount means unknown, never zero.
+type CreditUsage struct {
+	Amount     *int64
+	Source     string
+	Rounds     int
+	Incomplete bool
+	Reported   string
+}
+
 // Usage carries reported consumption. A nil field means unknown, never zero.
 type Usage struct {
 	InputTokens  *int64
 	OutputTokens *int64
 	CostNanoUSD  *int64
 	CostSource   string
+	Credits      *CreditUsage
 }
 
 // Result is the normalized successful answer.
@@ -67,6 +82,19 @@ type Result struct {
 	Subprovider  string
 	Usage        Usage
 	FinishReason string
+	// Uncertainties are fixed adapter statements about what stayed unknown or
+	// unproven in this run. They never contain provider text.
+	Uncertainties []string
+}
+
+// CreditEstimate is the reservation in the credit unit. Enforced is false when
+// the provider cannot stop the order at the bound, so the bound is a local
+// stop and not a guaranteed cost cap.
+type CreditEstimate struct {
+	Expected *int64
+	Bound    int64
+	Enforced bool
+	Basis    string
 }
 
 // Estimate separates the expected value from the enforceable upper bound.
@@ -75,6 +103,9 @@ type Estimate struct {
 	BoundNanoUSD    int64
 	Verified        bool
 	Basis           string
+	// Credits is set only by providers that bill in the credit unit. Such a
+	// provider reports no USD bound and Verified is false.
+	Credits *CreditEstimate
 }
 
 // QuotaState is the provider-side key state before a billable send.
@@ -84,6 +115,9 @@ type QuotaState struct {
 	BudgetNano    *int64
 	ExpiresAt     time.Time
 	ExpiryKnown   bool
+	// RemainingNanoCredits is the remaining amount in the separate credit unit.
+	// A nil value means that no quota information is retrievable.
+	RemainingNanoCredits *int64
 }
 
 // Provider is the minimal adapter contract. Implementations must not retry,

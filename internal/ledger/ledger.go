@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the current schema revision.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 const (
 	StateReserved = "reserved"
@@ -32,7 +32,10 @@ const (
 	RequestUnresolved = "unresolved"
 )
 
-const unitNanoUSD = "nano_usd"
+const (
+	unitNanoUSD    = "nano_usd"
+	unitNanoCredit = "nano_credit"
+)
 
 // Ledger is the single writer on the local SQLite database.
 type Ledger struct {
@@ -96,12 +99,23 @@ func (l *Ledger) migrate(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
-		return fmt.Errorf("ledger: apply schema %d: %w", SchemaVersion, err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
-		SchemaVersion, nowUTC().Format(time.RFC3339Nano)); err != nil {
-		return err
+	// Every step is applied once, in order, inside one transaction. An
+	// interrupted upgrade therefore leaves the previous version intact and the
+	// next start repeats the missing steps.
+	for _, step := range []struct {
+		version int
+		stmt    string
+	}{{1, schemaV1}, {2, schemaV2}} {
+		if current >= step.version {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, step.stmt); err != nil {
+			return fmt.Errorf("ledger: apply schema %d: %w", step.version, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
+			step.version, nowUTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -166,6 +180,31 @@ CREATE INDEX reservations_window_state ON reservations(window, state);
 CREATE INDEX attempts_request ON attempts(request_pk, attempt_no);
 `
 
+// schemaV2 adds the separate credit unit. Reservations are rebuilt because the
+// uniqueness of one reservation per attempt and window must become one
+// reservation per attempt, window and unit; existing rows are copied unchanged.
+const schemaV2 = `
+ALTER TABLE attempts ADD COLUMN bound_credits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN reported_credits INTEGER;
+ALTER TABLE attempts ADD COLUMN credits_source TEXT;
+CREATE TABLE reservations_v2 (
+	id INTEGER PRIMARY KEY,
+	attempt_pk INTEGER NOT NULL REFERENCES attempts(id),
+	window TEXT NOT NULL,
+	unit TEXT NOT NULL,
+	amount INTEGER NOT NULL,
+	state TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	UNIQUE(attempt_pk, window, unit)
+);
+INSERT INTO reservations_v2(id, attempt_pk, window, unit, amount, state, created_at, updated_at)
+	SELECT id, attempt_pk, window, unit, amount, state, created_at, updated_at FROM reservations;
+DROP TABLE reservations;
+ALTER TABLE reservations_v2 RENAME TO reservations;
+CREATE INDEX reservations_window_state ON reservations(window, state);
+`
+
 // Ping verifies that the database is readable.
 func (l *Ledger) Ping(ctx context.Context) error {
 	var one int
@@ -200,21 +239,25 @@ func (l *Ledger) Synchronous(ctx context.Context) (int, error) {
 	return level, err
 }
 
-// ReserveInput describes one order that wants a payable attempt.
+// ReserveInput describes one order that wants a payable attempt. The USD and the
+// credit unit are limited independently and are never converted into each other.
 type ReserveInput struct {
-	Client           string
-	RequestID        string
-	Fingerprint      string
-	Profile          string
-	DataClass        string
-	CloudAllowed     bool
-	Provider         string
-	RequestedModel   string
-	BoundNano        int64
-	RequestLimitNano int64
-	MonthWindow      string
-	MonthLimitNano   int64
-	Now              time.Time
+	Client                  string
+	RequestID               string
+	Fingerprint             string
+	Profile                 string
+	DataClass               string
+	CloudAllowed            bool
+	Provider                string
+	RequestedModel          string
+	BoundNano               int64
+	RequestLimitNano        int64
+	MonthWindow             string
+	MonthLimitNano          int64
+	BoundNanoCredits        int64
+	RequestLimitNanoCredits int64
+	MonthLimitNanoCredits   int64
+	Now                     time.Time
 }
 
 // Stored is the outcome of an already known order.
@@ -225,15 +268,17 @@ type Stored struct {
 
 // Outcome reports what Reserve decided.
 type Outcome struct {
-	RequestPK     int64
-	AttemptPK     int64
-	AttemptNo     int
-	Duplicate     bool
-	Mismatch      bool
-	RequestLimit  bool
-	MonthExceeded bool
-	BlockedReason string
-	Stored        *Stored
+	RequestPK            int64
+	AttemptPK            int64
+	AttemptNo            int
+	Duplicate            bool
+	Mismatch             bool
+	RequestLimit         bool
+	MonthExceeded        bool
+	RequestLimitCredits  bool
+	MonthExceededCredits bool
+	BlockedReason        string
+	Stored               *Stored
 }
 
 // Reserve atomically checks limits and books the attempt, or reports why not.
@@ -241,7 +286,8 @@ type Outcome struct {
 // be retried and creates the next attempt; every other state is replayed.
 func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) {
 	var out Outcome
-	if in.BoundNano < 0 || in.RequestLimitNano < 0 || in.MonthLimitNano < 0 {
+	if in.BoundNano < 0 || in.RequestLimitNano < 0 || in.MonthLimitNano < 0 ||
+		in.BoundNanoCredits < 0 || in.RequestLimitNanoCredits < 0 || in.MonthLimitNanoCredits < 0 {
 		return out, errors.New("ledger: negative limit")
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -299,20 +345,35 @@ func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) 
 		return out, err
 	}
 
-	if in.BoundNano > in.RequestLimitNano {
-		out.RequestLimit = true
-		return out, nil
+	// The units are limited independently. A unit that this order does not bind
+	// is never limited by the consumption of other orders in that unit.
+	if in.BoundNano > 0 {
+		if in.BoundNano > in.RequestLimitNano {
+			out.RequestLimit = true
+			return out, nil
+		}
+		booked, err := l.windowSum(ctx, tx, in.MonthWindow, unitNanoUSD)
+		if err != nil {
+			return out, err
+		}
+		if booked+in.BoundNano > in.MonthLimitNano {
+			out.MonthExceeded = true
+			return out, nil
+		}
 	}
-	var booked int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(amount), 0) FROM reservations
-		 WHERE window = ? AND unit = ? AND state IN ('open', 'booked', 'held')`,
-		in.MonthWindow, unitNanoUSD).Scan(&booked); err != nil {
-		return out, err
-	}
-	if booked+in.BoundNano > in.MonthLimitNano {
-		out.MonthExceeded = true
-		return out, nil
+	if in.BoundNanoCredits > 0 {
+		if in.BoundNanoCredits > in.RequestLimitNanoCredits {
+			out.RequestLimitCredits = true
+			return out, nil
+		}
+		bookedCredits, err := l.windowSum(ctx, tx, in.MonthWindow, unitNanoCredit)
+		if err != nil {
+			return out, err
+		}
+		if bookedCredits+in.BoundNanoCredits > in.MonthLimitNanoCredits {
+			out.MonthExceededCredits = true
+			return out, nil
+		}
 	}
 
 	now := in.Now.UTC().Format(time.RFC3339Nano)
@@ -332,9 +393,10 @@ func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) 
 		}
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO attempts(request_pk, attempt_no, provider, requested_model, state, bound_nano)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		requestPK, out.AttemptNo, in.Provider, in.RequestedModel, StateReserved, in.BoundNano)
+		`INSERT INTO attempts(request_pk, attempt_no, provider, requested_model, state, bound_nano, bound_credits)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		requestPK, out.AttemptNo, in.Provider, in.RequestedModel, StateReserved, in.BoundNano,
+		in.BoundNanoCredits)
 	if err != nil {
 		return out, err
 	}
@@ -343,11 +405,19 @@ func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) 
 		return out, err
 	}
 	for _, window := range []string{in.MonthWindow, "request"} {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO reservations(attempt_pk, window, unit, amount, state, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			attemptPK, window, unitNanoUSD, in.BoundNano, "open", now, now); err != nil {
-			return out, err
+		for _, unit := range []struct {
+			name   string
+			amount int64
+		}{{unitNanoUSD, in.BoundNano}, {unitNanoCredit, in.BoundNanoCredits}} {
+			if unit.amount == 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO reservations(attempt_pk, window, unit, amount, state, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				attemptPK, window, unit.name, unit.amount, "open", now, now); err != nil {
+				return out, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -356,6 +426,15 @@ func (l *Ledger) Reserve(ctx context.Context, in ReserveInput) (Outcome, error) 
 	out.RequestPK = requestPK
 	out.AttemptPK = attemptPK
 	return out, nil
+}
+
+func (l *Ledger) windowSum(ctx context.Context, tx *sql.Tx, window, unit string) (int64, error) {
+	var sum int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM reservations
+		 WHERE window = ? AND unit = ? AND state IN ('open', 'booked', 'held')`,
+		window, unit).Scan(&sum)
+	return sum, err
 }
 
 // MarkSent durably records that the attempt may have been transmitted.
@@ -376,22 +455,28 @@ func (l *Ledger) MarkSent(ctx context.Context, attemptPK int64, now time.Time) e
 	return nil
 }
 
-// SettleInput closes an attempt with its final accounting state.
+// SettleInput closes an attempt with its final accounting state. Reported
+// amounts are per unit; a unit that was bound needs a reported amount before
+// the attempt may be booked. RequestStatus overrides the status that the state
+// would imply, so that a failed order with reported consumption stays failed.
 type SettleInput struct {
-	AttemptPK    int64
-	State        string
-	ReportedNano *int64
-	CostSource   string
-	InputTokens  *int64
-	OutputTokens *int64
-	ActualModel  string
-	Subprovider  string
-	ErrorCode    string
-	ErrorScope   string
-	DurationMS   int64
-	Overrun      bool
-	Response     string
-	Now          time.Time
+	AttemptPK           int64
+	State               string
+	ReportedNano        *int64
+	CostSource          string
+	ReportedNanoCredits *int64
+	CreditsSource       string
+	InputTokens         *int64
+	OutputTokens        *int64
+	ActualModel         string
+	Subprovider         string
+	ErrorCode           string
+	ErrorScope          string
+	DurationMS          int64
+	Overrun             bool
+	Response            string
+	RequestStatus       string
+	Now                 time.Time
 }
 
 // Settle books the attempt exactly once and updates its reservations.
@@ -401,8 +486,10 @@ func (l *Ledger) Settle(ctx context.Context, in SettleInput) error {
 	default:
 		return fmt.Errorf("ledger: invalid settle state %q", in.State)
 	}
-	if in.State == StateBooked && in.ReportedNano == nil {
-		return errors.New("ledger: booked attempt needs a reported amount")
+	switch in.RequestStatus {
+	case "", RequestCompleted, RequestFailed, RequestUnresolved:
+	default:
+		return fmt.Errorf("ledger: invalid request status %q", in.RequestStatus)
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -412,37 +499,59 @@ func (l *Ledger) Settle(ctx context.Context, in SettleInput) error {
 
 	var requestPK int64
 	var current string
-	var bound int64
-	if err := tx.QueryRowContext(ctx, `SELECT request_pk, state, bound_nano FROM attempts WHERE id = ?`,
-		in.AttemptPK).Scan(&requestPK, &current, &bound); err != nil {
+	var bound, boundCredits int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT request_pk, state, bound_nano, bound_credits FROM attempts WHERE id = ?`,
+		in.AttemptPK).Scan(&requestPK, &current, &bound, &boundCredits); err != nil {
 		return err
 	}
 	if current != StateReserved && current != StateSent {
 		return fmt.Errorf("ledger: attempt %d already settled (%s)", in.AttemptPK, current)
 	}
+	if in.State == StateBooked {
+		if in.ReportedNano == nil && in.ReportedNanoCredits == nil {
+			return errors.New("ledger: booked attempt needs a reported amount")
+		}
+		if bound > 0 && in.ReportedNano == nil {
+			return errors.New("ledger: booked attempt with a USD bound needs a reported USD amount")
+		}
+		if boundCredits > 0 && in.ReportedNanoCredits == nil {
+			return errors.New("ledger: booked attempt with a credit bound needs a reported credit amount")
+		}
+	}
 	now := in.Now.UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE attempts SET state = ?, reported_nano = ?, cost_source = ?, input_tokens = ?,
-		 output_tokens = ?, actual_model = ?, subprovider = ?, error_code = ?, error_scope = ?,
-		 overrun = ?, finished_at = ?, duration_ms = ?, result_json = ?
+		`UPDATE attempts SET state = ?, reported_nano = ?, cost_source = ?, reported_credits = ?,
+		 credits_source = ?, input_tokens = ?, output_tokens = ?, actual_model = ?, subprovider = ?,
+		 error_code = ?, error_scope = ?, overrun = ?, finished_at = ?, duration_ms = ?, result_json = ?
 		 WHERE id = ?`,
-		in.State, in.ReportedNano, nullString(in.CostSource), in.InputTokens, in.OutputTokens,
+		in.State, in.ReportedNano, nullString(in.CostSource), in.ReportedNanoCredits,
+		nullString(in.CreditsSource), in.InputTokens, in.OutputTokens,
 		nullString(in.ActualModel), nullString(in.Subprovider), nullString(in.ErrorCode),
 		nullString(in.ErrorScope), boolToInt(in.Overrun), now, in.DurationMS, nullString(in.Response),
 		in.AttemptPK); err != nil {
 		return err
 	}
-	amount := bound
-	switch in.State {
-	case StateBooked:
-		amount = *in.ReportedNano
-	case StateReleased:
-		amount = 0
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE reservations SET amount = ?, state = ?, updated_at = ? WHERE attempt_pk = ?`,
-		amount, reservationState(in.State), now, in.AttemptPK); err != nil {
-		return err
+	for _, unit := range []struct {
+		name     string
+		bound    int64
+		reported *int64
+	}{{unitNanoUSD, bound, in.ReportedNano}, {unitNanoCredit, boundCredits, in.ReportedNanoCredits}} {
+		amount := unit.bound
+		switch in.State {
+		case StateBooked:
+			if unit.reported != nil {
+				amount = *unit.reported
+			}
+		case StateReleased:
+			amount = 0
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE reservations SET amount = ?, state = ?, updated_at = ?
+			 WHERE attempt_pk = ? AND unit = ?`,
+			amount, reservationState(in.State), now, in.AttemptPK, unit.name); err != nil {
+			return err
+		}
 	}
 	status := RequestFailed
 	switch in.State {
@@ -450,6 +559,9 @@ func (l *Ledger) Settle(ctx context.Context, in SettleInput) error {
 		status = RequestCompleted
 	case StateHeld:
 		status = RequestUnresolved
+	}
+	if in.RequestStatus != "" {
+		status = in.RequestStatus
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE requests SET status = ?, updated_at = ? WHERE id = ?`,
 		status, now, requestPK); err != nil {
@@ -565,11 +677,20 @@ func (l *Ledger) Recover(ctx context.Context, now time.Time) (RecoveryReport, er
 
 // MonthBooked returns the amount bound or booked in a window.
 func (l *Ledger) MonthBooked(ctx context.Context, window string) (int64, error) {
+	return l.monthBookedUnit(ctx, window, unitNanoUSD)
+}
+
+// MonthBookedCredits returns the credit amount bound or booked in a window.
+func (l *Ledger) MonthBookedCredits(ctx context.Context, window string) (int64, error) {
+	return l.monthBookedUnit(ctx, window, unitNanoCredit)
+}
+
+func (l *Ledger) monthBookedUnit(ctx context.Context, window, unit string) (int64, error) {
 	var sum int64
 	err := l.db.QueryRowContext(ctx,
 		`SELECT COALESCE(SUM(amount), 0) FROM reservations
 		 WHERE window = ? AND unit = ? AND state IN ('open', 'booked', 'held')`,
-		window, unitNanoUSD).Scan(&sum)
+		window, unit).Scan(&sum)
 	return sum, err
 }
 
@@ -648,14 +769,15 @@ func (l *Ledger) Unblock(ctx context.Context, provider, model, reason string, no
 
 // Summary is the operational view used before and after a restore.
 type Summary struct {
-	SchemaVersion int
-	JournalMode   string
-	Integrity     string
-	Requests      int
-	Attempts      map[string]int
-	Reservations  map[string]int
-	BoundByWindow map[string]int64
-	ActiveBlocks  []RouteBlock
+	SchemaVersion        int
+	JournalMode          string
+	Integrity            string
+	Requests             int
+	Attempts             map[string]int
+	Reservations         map[string]int
+	BoundByWindow        map[string]int64
+	BoundCreditsByWindow map[string]int64
+	ActiveBlocks         []RouteBlock
 }
 
 // Summary collects integrity, counts and bound amounts in one read pass.
@@ -680,29 +802,36 @@ func (l *Ledger) Summary(ctx context.Context) (Summary, error) {
 	if s.Reservations, err = l.countByState(ctx, `SELECT state, COUNT(*) FROM reservations GROUP BY state`); err != nil {
 		return s, err
 	}
-	rows, err := l.db.QueryContext(ctx,
-		`SELECT window, COALESCE(SUM(amount), 0) FROM reservations
-		 WHERE unit = ? AND state IN ('open', 'booked', 'held') GROUP BY window ORDER BY window`, unitNanoUSD)
-	if err != nil {
+	if s.BoundByWindow, err = l.boundByWindow(ctx, unitNanoUSD); err != nil {
 		return s, err
 	}
-	defer rows.Close()
-	s.BoundByWindow = map[string]int64{}
-	for rows.Next() {
-		var window string
-		var amount int64
-		if err := rows.Scan(&window, &amount); err != nil {
-			return s, err
-		}
-		s.BoundByWindow[window] = amount
-	}
-	if err := rows.Err(); err != nil {
+	if s.BoundCreditsByWindow, err = l.boundByWindow(ctx, unitNanoCredit); err != nil {
 		return s, err
 	}
 	if s.ActiveBlocks, err = l.ActiveBlocks(ctx); err != nil {
 		return s, err
 	}
 	return s, nil
+}
+
+func (l *Ledger) boundByWindow(ctx context.Context, unit string) (map[string]int64, error) {
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT window, COALESCE(SUM(amount), 0) FROM reservations
+		 WHERE unit = ? AND state IN ('open', 'booked', 'held') GROUP BY window ORDER BY window`, unit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bounds := map[string]int64{}
+	for rows.Next() {
+		var window string
+		var amount int64
+		if err := rows.Scan(&window, &amount); err != nil {
+			return nil, err
+		}
+		bounds[window] = amount
+	}
+	return bounds, rows.Err()
 }
 
 func (l *Ledger) countByState(ctx context.Context, query string) (map[string]int, error) {

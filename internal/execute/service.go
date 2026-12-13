@@ -35,11 +35,22 @@ const defaultSettleTimeout = 5 * time.Second
 
 // Usage is the compact consumption report. Absent fields are unknown, never zero.
 type Usage struct {
-	InputTokens  *int64 `json:"input_tokens,omitempty"`
-	OutputTokens *int64 `json:"output_tokens,omitempty"`
-	CostUSD      string `json:"cost_usd,omitempty"`
-	CostSource   string `json:"cost_source,omitempty"`
-	ReservedUSD  string `json:"reserved_usd,omitempty"`
+	InputTokens  *int64     `json:"input_tokens,omitempty"`
+	OutputTokens *int64     `json:"output_tokens,omitempty"`
+	CostUSD      string     `json:"cost_usd,omitempty"`
+	CostSource   string     `json:"cost_source,omitempty"`
+	ReservedUSD  string     `json:"reserved_usd,omitempty"`
+	Credits      *CreditOut `json:"credits,omitempty"`
+}
+
+// CreditOut is the consumption in the separate credit unit. USD and credits are
+// never converted into each other.
+type CreditOut struct {
+	Amount     string `json:"amount,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Rounds     int    `json:"rounds,omitempty"`
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Reserved   string `json:"reserved,omitempty"`
 }
 
 // ErrorOut is a normalized failure without provider raw text.
@@ -82,15 +93,16 @@ func (r Response) IsError() bool { return r.Status == "error" }
 
 // Config wires the service.
 type Config struct {
-	Ledger         *ledger.Ledger
-	Provider       provider.Provider
-	Profiles       map[string]policy.Profile
-	DefaultProfile string
-	Limits         policy.Limits
-	MonthLimitNano int64
-	SettleTimeout  time.Duration
-	Logger         *slog.Logger
-	Now            func() time.Time
+	Ledger                *ledger.Ledger
+	Provider              provider.Provider
+	Profiles              map[string]policy.Profile
+	DefaultProfile        string
+	Limits                policy.Limits
+	MonthLimitNano        int64
+	MonthLimitNanoCredits int64
+	SettleTimeout         time.Duration
+	Logger                *slog.Logger
+	Now                   func() time.Time
 }
 
 // Service executes orders serially.
@@ -166,10 +178,24 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		Format:          in.Format,
 	}
 	estimate, err := prov.Estimate(req)
-	if err != nil || !estimate.Verified {
+	credits := estimate.Credits
+	switch {
+	case err != nil:
 		return reject(in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
+	case credits == nil && !estimate.Verified:
+		return reject(in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
+	case credits != nil && (estimate.Verified || estimate.BoundNanoUSD != 0):
+		return reject(in.RequestID, CodeBudgetUnverified, "budget", "usd and credits must not be mixed", 0)
+	case credits != nil && credits.Bound <= 0:
+		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no enforceable credit bound", 0)
+	case credits != nil && (in.BudgetNanoCredits <= 0 || s.cfg.MonthLimitNanoCredits <= 0):
+		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no configured credit limit", 0)
 	}
 	bound := estimate.BoundNanoUSD
+	var boundCredits int64
+	if credits != nil {
+		boundCredits = credits.Bound
+	}
 
 	select {
 	case s.slot <- struct{}{}:
@@ -183,19 +209,22 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 
 	reserveCtx, cancelReserve := s.settleCtx()
 	outcome, err := s.cfg.Ledger.Reserve(reserveCtx, ledger.ReserveInput{
-		Client:           client,
-		RequestID:        in.RequestID,
-		Fingerprint:      in.Fingerprint,
-		Profile:          in.Profile,
-		DataClass:        in.DataClass,
-		CloudAllowed:     in.CloudAllowed,
-		Provider:         prov.Name(),
-		RequestedModel:   profile.Model,
-		BoundNano:        bound,
-		RequestLimitNano: in.BudgetNano,
-		MonthWindow:      started.UTC().Format("2006-01"),
-		MonthLimitNano:   s.cfg.MonthLimitNano,
-		Now:              started,
+		Client:                  client,
+		RequestID:               in.RequestID,
+		Fingerprint:             in.Fingerprint,
+		Profile:                 in.Profile,
+		DataClass:               in.DataClass,
+		CloudAllowed:            in.CloudAllowed,
+		Provider:                prov.Name(),
+		RequestedModel:          profile.Model,
+		BoundNano:               bound,
+		RequestLimitNano:        in.BudgetNano,
+		MonthWindow:             started.UTC().Format("2006-01"),
+		MonthLimitNano:          s.cfg.MonthLimitNano,
+		BoundNanoCredits:        boundCredits,
+		RequestLimitNanoCredits: in.BudgetNanoCredits,
+		MonthLimitNanoCredits:   s.cfg.MonthLimitNanoCredits,
+		Now:                     started,
 	})
 	cancelReserve()
 	if err != nil {
@@ -216,46 +245,72 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if outcome.MonthExceeded {
 		return reject(in.RequestID, CodeBudgetExceeded, "month", "monthly limit reached", 0)
 	}
+	if outcome.RequestLimitCredits {
+		return reject(in.RequestID, CodeBudgetExceeded, "request", "credit bound exceeds order credit budget", 0)
+	}
+	if outcome.MonthExceededCredits {
+		return reject(in.RequestID, CodeBudgetExceeded, "month", "monthly credit limit reached", 0)
+	}
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
 		return s.logAndReturn(client, in, profile, resp, started, resp.Error.Code)
 	}
 
 	quota, qerr := prov.Quota(orderCtx)
-	if qerr != nil {
-		code, scope := CodeBudgetUnverified, "key"
-		var perr *provider.Error
-		if errors.As(qerr, &perr) {
-			code, scope = perr.Code, perr.Scope
+	quotaUnknown := false
+	if credits != nil {
+		// A credit route has no headless quota interface. The missing
+		// information is never treated as an unlimited quota: the finite local
+		// credit limits stay the only bound and the gap is reported.
+		switch {
+		case qerr != nil || quota.RemainingNanoCredits == nil:
+			quotaUnknown = true
+		case *quota.RemainingNanoCredits < boundCredits:
+			s.settle(outcome.AttemptPK, ledger.SettleInput{
+				State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "credits",
+				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+				Response: reject(in.RequestID, CodeBudgetExceeded, "credits", "credit quota below bound", 1).JSON(),
+			})
+			return s.logAndReturn(client, in, profile,
+				reject(in.RequestID, CodeBudgetExceeded, "credits", "credit quota below bound", 1), started,
+				CodeBudgetExceeded)
 		}
-		s.settle(outcome.AttemptPK, ledger.SettleInput{
-			State: ledger.StateReleased, ErrorCode: code, ErrorScope: scope,
-			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-			Response: reject(in.RequestID, code, scope, "key check failed", 1).JSON(),
-		})
-		return s.logAndReturn(client, in, profile, reject(in.RequestID, code, scope, "key check failed", 1), started, code)
-	}
-	if !quota.Verified || quota.RemainingNano == nil {
-		s.settle(outcome.AttemptPK, ledger.SettleInput{
-			State: ledger.StateReleased, ErrorCode: CodeBudgetUnverified, ErrorScope: "key",
-			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-			Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
-		})
-		return s.logAndReturn(client, in, profile,
-			reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1), started, CodeBudgetUnverified)
-	}
-	available := *quota.RemainingNano
-	if quota.BudgetNano != nil && *quota.BudgetNano < available {
-		available = *quota.BudgetNano
-	}
-	if available < bound {
-		s.settle(outcome.AttemptPK, ledger.SettleInput{
-			State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "key",
-			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
-			Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
-		})
-		return s.logAndReturn(client, in, profile,
-			reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started, CodeBudgetExceeded)
+	} else {
+		if qerr != nil {
+			code, scope := CodeBudgetUnverified, "key"
+			var perr *provider.Error
+			if errors.As(qerr, &perr) {
+				code, scope = perr.Code, perr.Scope
+			}
+			s.settle(outcome.AttemptPK, ledger.SettleInput{
+				State: ledger.StateReleased, ErrorCode: code, ErrorScope: scope,
+				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+				Response: reject(in.RequestID, code, scope, "key check failed", 1).JSON(),
+			})
+			return s.logAndReturn(client, in, profile, reject(in.RequestID, code, scope, "key check failed", 1), started, code)
+		}
+		if !quota.Verified || quota.RemainingNano == nil {
+			s.settle(outcome.AttemptPK, ledger.SettleInput{
+				State: ledger.StateReleased, ErrorCode: CodeBudgetUnverified, ErrorScope: "key",
+				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+				Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
+			})
+			return s.logAndReturn(client, in, profile,
+				reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1), started, CodeBudgetUnverified)
+		}
+		available := *quota.RemainingNano
+		if quota.BudgetNano != nil && *quota.BudgetNano < available {
+			available = *quota.BudgetNano
+		}
+		if available < bound {
+			s.settle(outcome.AttemptPK, ledger.SettleInput{
+				State: ledger.StateReleased, ErrorCode: CodeBudgetExceeded, ErrorScope: "key",
+				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
+				Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
+			})
+			return s.logAndReturn(client, in, profile,
+				reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started, CodeBudgetExceeded)
+		}
 	}
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
@@ -290,19 +345,47 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		resp := reject(in.RequestID, code, scope, "provider call failed", 1)
 		resp.Provider = prov.Name()
 		resp.Model = profile.Model
-		if sent {
+		settle := ledger.SettleInput{
+			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
+			Now: s.cfg.Now(),
+		}
+		// A failed order can still carry reported consumption, for example a
+		// substituted model or a blocked runtime action. Every reported credit
+		// is booked, while the order itself stays failed.
+		if sent && credits != nil {
+			if usage := reportedCredits(perr); usage != nil {
+				reported := *usage.Amount
+				resp.Usage = &Usage{Credits: &CreditOut{
+					Amount:   money.FormatCredits(reported),
+					Source:   usage.Source,
+					Rounds:   usage.Rounds,
+					Reserved: money.FormatCredits(boundCredits),
+				}}
+				resp.Uncertainties = append(resp.Uncertainties, "credits booked although the order failed")
+				settle.State = ledger.StateBooked
+				settle.ReportedNanoCredits = &reported
+				settle.CreditsSource = usage.Source
+				settle.RequestStatus = ledger.RequestFailed
+				if reported > boundCredits {
+					settle.Overrun = true
+					resp.Uncertainties = append(resp.Uncertainties, "reported credits exceeded the reserved bound")
+					s.blockRoute(prov.Name(), profile.Model, "reported credits exceeded reserved bound")
+				}
+			} else {
+				resp.Uncertainties = append(resp.Uncertainties, "credits: unknown, reservation stays bound")
+			}
+		} else if sent {
 			resp.Uncertainties = append(resp.Uncertainties, "cost: unknown, reservation stays bound")
 		}
-		// An unresolved attempt keeps no stored answer, so that a replay reports
-		// UNRESOLVED_BILLING instead of repeating a transient provider error.
+		// An attempt with unresolved billing keeps no stored answer, so that a
+		// replay reports UNRESOLVED_BILLING instead of repeating a transient
+		// provider error. A booked attempt has a final outcome and is replayed.
 		stored := ""
-		if state == ledger.StateReleased {
+		if settle.State != ledger.StateHeld {
 			stored = resp.JSON()
 		}
-		s.settle(outcome.AttemptPK, ledger.SettleInput{
-			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
-			Now: s.cfg.Now(), Response: stored,
-		})
+		settle.Response = stored
+		s.settle(outcome.AttemptPK, settle)
 		return s.logAndReturn(client, in, profile, resp, started, code)
 	}
 
@@ -322,7 +405,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		InputTokens:  result.Usage.InputTokens,
 		OutputTokens: result.Usage.OutputTokens,
 		CostSource:   result.Usage.CostSource,
-		ReservedUSD:  money.FormatUSD(bound),
+	}
+	if bound > 0 {
+		usage.ReservedUSD = money.FormatUSD(bound)
 	}
 	if result.Usage.InputTokens == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "input_tokens: unknown")
@@ -336,8 +421,12 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if in.Format == provider.FormatJSON && !json.Valid([]byte(result.Content)) {
 		resp.Uncertainties = append(resp.Uncertainties, "format: requested json, result is not valid JSON")
 	}
+	if quotaUnknown {
+		resp.Uncertainties = append(resp.Uncertainties,
+			"quota: not retrievable, the local credit limit is the only bound")
+	}
+	resp.Uncertainties = append(resp.Uncertainties, result.Uncertainties...)
 
-	state := ledger.StateHeld
 	settle := ledger.SettleInput{
 		AttemptPK:    outcome.AttemptPK,
 		InputTokens:  result.Usage.InputTokens,
@@ -348,35 +437,86 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		DurationMS:   duration,
 		Now:          s.cfg.Now(),
 	}
-	if result.Usage.CostNanoUSD == nil {
+	// A unit that was bound needs a reported amount before the attempt may be
+	// booked; otherwise the reservation stays bound.
+	usdOK := credits != nil || result.Usage.CostNanoUSD != nil
+	creditOK := true
+	if credits != nil {
+		cu := result.Usage.Credits
+		source, rounds, incomplete := "unknown", 0, false
+		if cu != nil {
+			source, rounds, incomplete = cu.Source, cu.Rounds, cu.Incomplete
+		}
+		usage.Credits = &CreditOut{
+			Source:     source,
+			Rounds:     rounds,
+			Incomplete: incomplete,
+			Reserved:   money.FormatCredits(boundCredits),
+		}
+		if cu == nil || cu.Amount == nil {
+			creditOK = false
+			resp.Uncertainties = append(resp.Uncertainties, "credits: "+source+", reservation stays bound")
+		} else {
+			reported := *cu.Amount
+			usage.Credits.Amount = money.FormatCredits(reported)
+			settle.ReportedNanoCredits = &reported
+			settle.CreditsSource = cu.Source
+			if reported > boundCredits {
+				settle.Overrun = true
+				resp.Uncertainties = append(resp.Uncertainties, "reported credits exceeded the reserved bound")
+				s.blockRoute(prov.Name(), profile.Model, "reported credits exceeded reserved bound")
+				if s.cfg.Logger != nil {
+					s.cfg.Logger.Error("credit overrun", "provider", prov.Name(), "model", profile.Model,
+						"bound_credits_nano", boundCredits, "reported_credits_nano", reported)
+				}
+			}
+		}
+	}
+	if credits == nil && result.Usage.CostNanoUSD == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "cost: unknown, reservation stays bound")
-	} else {
+	}
+	if result.Usage.CostNanoUSD != nil {
 		reported := *result.Usage.CostNanoUSD
 		usage.CostUSD = money.FormatUSD(reported)
 		settle.ReportedNano = &reported
-		state = ledger.StateBooked
 		if reported > bound {
 			settle.Overrun = true
 			resp.Uncertainties = append(resp.Uncertainties, "reported cost exceeded the reserved bound")
-			blockCtx, cancelBlock := s.settleCtx()
-			blockErr := s.cfg.Ledger.Block(blockCtx, prov.Name(), profile.Model,
-				"reported cost exceeded reserved bound", s.cfg.Now())
-			cancelBlock()
-			if blockErr != nil && s.cfg.Logger != nil {
-				s.cfg.Logger.Error("route block failed", "provider", prov.Name(), "model", profile.Model,
-					"error", blockErr)
-			}
+			s.blockRoute(prov.Name(), profile.Model, "reported cost exceeded reserved bound")
 			if s.cfg.Logger != nil {
 				s.cfg.Logger.Error("cost overrun", "provider", prov.Name(), "model", profile.Model,
 					"bound_nano", bound, "reported_nano", reported)
 			}
 		}
 	}
+	state := ledger.StateHeld
+	if usdOK && creditOK {
+		state = ledger.StateBooked
+	}
 	resp.Usage = usage
 	settle.State = state
 	settle.Response = resp.JSON()
 	s.settle(outcome.AttemptPK, settle)
 	return s.logAndReturn(client, in, profile, resp, started, "")
+}
+
+// reportedCredits returns the credits that a failed call still reported.
+func reportedCredits(perr *provider.Error) *provider.CreditUsage {
+	if perr == nil || perr.Usage == nil || perr.Usage.Credits == nil {
+		return nil
+	}
+	if perr.Usage.Credits.Amount == nil {
+		return nil
+	}
+	return perr.Usage.Credits
+}
+
+func (s *Service) blockRoute(providerName, model, reason string) {
+	ctx, cancel := s.settleCtx()
+	defer cancel()
+	if err := s.cfg.Ledger.Block(ctx, providerName, model, reason, s.cfg.Now()); err != nil && s.cfg.Logger != nil {
+		s.cfg.Logger.Error("route block failed", "provider", providerName, "model", model, "error", err)
+	}
 }
 
 func (s *Service) replay(requestID string, stored *ledger.Stored) Response {

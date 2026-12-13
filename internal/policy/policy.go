@@ -58,28 +58,30 @@ type Profile struct {
 
 // Limits are the server-side ceilings that input cannot exceed.
 type Limits struct {
-	MaxTaskBytes     int
-	MaxContextBytes  int
-	MaxOutputTokens  int
-	DefaultTimeoutMS int
-	MaxTimeoutMS     int
-	RequestLimitNano int64
+	MaxTaskBytes            int
+	MaxContextBytes         int
+	MaxOutputTokens         int
+	DefaultTimeoutMS        int
+	MaxTimeoutMS            int
+	RequestLimitNano        int64
+	RequestLimitNanoCredits int64
 }
 
 // Input is the validated and normalized order.
 type Input struct {
-	RequestID       string
-	Task            string
-	Context         string
-	Profile         string
-	MinQuality      string
-	DataClass       string
-	CloudAllowed    bool
-	BudgetNano      int64
-	TimeoutMS       int
-	MaxOutputTokens int
-	Format          string
-	Fingerprint     string
+	RequestID         string
+	Task              string
+	Context           string
+	Profile           string
+	MinQuality        string
+	DataClass         string
+	CloudAllowed      bool
+	BudgetNano        int64
+	BudgetNanoCredits int64
+	TimeoutMS         int
+	MaxOutputTokens   int
+	Format            string
+	Fingerprint       string
 }
 
 // Violation is a normalized rejection with a short code and field.
@@ -90,7 +92,8 @@ type Violation struct {
 }
 
 type rawBudget struct {
-	USD *string `json:"usd"`
+	USD     *string `json:"usd"`
+	Credits *string `json:"credits"`
 }
 
 type rawInput struct {
@@ -196,6 +199,18 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 			in.BudgetNano = nano
 		}
 	}
+	// The credit budget is a separate unit. It can only lower the server-side
+	// credit ceiling and is never converted into or compared with USD.
+	in.BudgetNanoCredits = lim.RequestLimitNanoCredits
+	if r.Budget != nil && r.Budget.Credits != nil {
+		nano, err := money.ParseCredits(*r.Budget.Credits)
+		if err != nil {
+			return in, &Violation{Code: CodeValidation, Field: "budget.credits", Detail: "invalid decimal"}
+		}
+		if nano < lim.RequestLimitNanoCredits {
+			in.BudgetNanoCredits = nano
+		}
+	}
 
 	in.TimeoutMS = lim.DefaultTimeoutMS
 	if r.TimeoutMS != nil {
@@ -245,9 +260,10 @@ func checkText(s string, maxBytes int) string {
 
 func fingerprint(in Input) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "v2\nprofile=%s\nquality=%s\nclass=%s\ncloud=%t\nformat=%s\nbudget=%d\ntimeout=%d\noutput=%d\ntask_bytes=%d\ntask=%s\ncontext_bytes=%d\ncontext=%s",
+	fmt.Fprintf(h, "v3\nprofile=%s\nquality=%s\nclass=%s\ncloud=%t\nformat=%s\nbudget=%d\ncredits=%d\ntimeout=%d\noutput=%d\ntask_bytes=%d\ntask=%s\ncontext_bytes=%d\ncontext=%s",
 		in.Profile, in.MinQuality, in.DataClass, in.CloudAllowed, in.Format, in.BudgetNano,
-		in.TimeoutMS, in.MaxOutputTokens, len(in.Task), in.Task, len(in.Context), in.Context)
+		in.BudgetNanoCredits, in.TimeoutMS, in.MaxOutputTokens, len(in.Task), in.Task,
+		len(in.Context), in.Context)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -265,7 +281,7 @@ func Schema() json.RawMessage {
     "min_quality": {"type": "string", "enum": ["low", "standard", "high"]},
     "data_class": {"type": "string", "enum": ["synthetic", "approved", "business", "confidential", "personal"], "description": "Only synthetic or explicitly approved development data may leave the NAS."},
     "cloud_allowed": {"type": "boolean", "description": "Must be true for a cloud route. Default false."},
-    "budget": {"type": "object", "additionalProperties": false, "properties": {"usd": {"type": "string", "description": "Decimal USD cap for this order, e.g. 0.01"}}},
+    "budget": {"type": "object", "additionalProperties": false, "properties": {"usd": {"type": "string", "description": "Decimal USD cap for this order, e.g. 0.01"}, "credits": {"type": "string", "description": "Decimal credit cap for this order on a credit-billed route, e.g. 0.05. Separate unit, never converted into USD."}}},
     "timeout_ms": {"type": "integer", "minimum": 1},
     "max_output_tokens": {"type": "integer", "minimum": 1},
     "format": {"type": "string", "enum": ["text", "json"]}

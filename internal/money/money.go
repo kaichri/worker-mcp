@@ -12,6 +12,10 @@ import (
 // NanoPerUSD is the fixed scale of all internal cost values.
 const NanoPerUSD = 1_000_000_000
 
+// NanoPerCredit is the fixed scale of all internal credit values. Credits are a
+// separate unit and are never converted into USD.
+const NanoPerCredit = 1_000_000_000
+
 var errRange = errors.New("value out of range")
 
 // decimalPattern accepts plain decimals with an optional short exponent and
@@ -19,27 +23,25 @@ var errRange = errors.New("value out of range")
 var decimalPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?$`)
 
 // ParseUSD converts a non-negative decimal USD string into nano-USD, rounding up.
-func ParseUSD(s string) (int64, error) {
-	r, err := decimal(s)
-	if err != nil {
-		return 0, err
-	}
-	r.Mul(r, big.NewRat(NanoPerUSD, 1))
-	n := ceilRat(r)
-	if !n.IsInt64() {
-		return 0, errRange
-	}
-	return n.Int64(), nil
-}
+func ParseUSD(s string) (int64, error) { return parseScaled(s, NanoPerUSD, true) }
 
 // ParseUSDFloor converts a non-negative decimal USD string into nano-USD, rounding down.
-func ParseUSDFloor(s string) (int64, error) {
+func ParseUSDFloor(s string) (int64, error) { return parseScaled(s, NanoPerUSD, false) }
+
+// ParseCredits converts a non-negative decimal credit string into nano-credits,
+// rounding up so that a reported amount is never booked below its value.
+func ParseCredits(s string) (int64, error) { return parseScaled(s, NanoPerCredit, true) }
+
+func parseScaled(s string, scale int64, ceil bool) (int64, error) {
 	r, err := decimal(s)
 	if err != nil {
 		return 0, err
 	}
-	r.Mul(r, big.NewRat(NanoPerUSD, 1))
+	r.Mul(r, big.NewRat(scale, 1))
 	n := new(big.Int).Quo(r.Num(), r.Denom())
+	if ceil {
+		n = ceilRat(r)
+	}
 	if !n.IsInt64() {
 		return 0, errRange
 	}
@@ -67,13 +69,18 @@ func ceilRat(r *big.Rat) *big.Int {
 }
 
 // FormatUSD renders nano-USD as an exact decimal string without trailing zeros.
-func FormatUSD(nano int64) string {
+func FormatUSD(nano int64) string { return formatScaled(nano, NanoPerUSD) }
+
+// FormatCredits renders nano-credits as an exact decimal string without trailing zeros.
+func FormatCredits(nano int64) string { return formatScaled(nano, NanoPerCredit) }
+
+func formatScaled(nano, scale int64) string {
 	sign := ""
 	if nano < 0 {
 		sign = "-"
 		nano = -nano
 	}
-	s := fmt.Sprintf("%d.%09d", nano/NanoPerUSD, nano%NanoPerUSD)
+	s := fmt.Sprintf("%d.%09d", nano/scale, nano%scale)
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimSuffix(s, ".")
 	return sign + s

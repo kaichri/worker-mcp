@@ -20,11 +20,21 @@ type Behavior struct {
 	UnknownUsage bool
 	HasUsage     bool
 	Err          *provider.Error
+	ErrUsage     *provider.Usage
 	Delay        time.Duration
 	BoundNano    int64
 	Verified     bool
 	Quota        provider.QuotaState
 	QuotaErr     error
+
+	// CreditBilled switches the scripted provider to the separate credit unit.
+	CreditBilled     bool
+	CreditBoundNano  int64
+	CreditNano       int64
+	HasCredits       bool
+	CreditSource     string
+	CreditRounds     int
+	CreditIncomplete bool
 }
 
 // Provider is a scripted adapter without any network access.
@@ -51,6 +61,16 @@ func (p *Provider) Calls() int64 { return p.calls.Load() }
 func (p *Provider) QuotaCalls() int64 { return p.quota.Load() }
 
 func (p *Provider) Estimate(provider.Request) (provider.Estimate, error) {
+	if p.behavior.CreditBilled {
+		return provider.Estimate{
+			Basis: "scripted credit reservation",
+			Credits: &provider.CreditEstimate{
+				Bound:    p.behavior.CreditBoundNano,
+				Enforced: false,
+				Basis:    "scripted credit bound",
+			},
+		}, nil
+	}
 	return provider.Estimate{
 		ExpectedNanoUSD: p.behavior.BoundNano,
 		BoundNanoUSD:    p.behavior.BoundNano,
@@ -90,7 +110,12 @@ func (p *Provider) Infer(ctx context.Context, req provider.Request) (provider.Re
 		return provider.Result{}, &provider.Error{Code: code, Scope: "request", Sent: true}
 	}
 	if p.behavior.Err != nil {
-		return provider.Result{}, p.behavior.Err
+		err := *p.behavior.Err
+		if p.behavior.ErrUsage != nil {
+			usage := *p.behavior.ErrUsage
+			err.Usage = &usage
+		}
+		return provider.Result{}, &err
 	}
 	res := provider.Result{
 		Content:      p.behavior.Content,
@@ -106,6 +131,21 @@ func (p *Provider) Infer(ctx context.Context, req provider.Request) (provider.Re
 		res.Usage = provider.Usage{InputTokens: &in, OutputTokens: &out, CostNanoUSD: &cost, CostSource: "reported"}
 	} else {
 		res.Usage = provider.Usage{CostSource: "unknown"}
+	}
+	if p.behavior.CreditBilled {
+		cu := &provider.CreditUsage{
+			Source:     p.behavior.CreditSource,
+			Rounds:     p.behavior.CreditRounds,
+			Incomplete: p.behavior.CreditIncomplete,
+		}
+		if cu.Source == "" {
+			cu.Source = "unknown"
+		}
+		if p.behavior.HasCredits {
+			amount := p.behavior.CreditNano
+			cu.Amount = &amount
+		}
+		res.Usage.Credits = cu
 	}
 	return res, nil
 }
