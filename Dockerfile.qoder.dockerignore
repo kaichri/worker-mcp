@@ -1,0 +1,37 @@
+# Build context allowlist for the isolated Qoder adapter image.
+#
+# The adapter builds three commands and copies one pinned settings file, so the
+# context differs from the core image, which keeps the stricter root
+# .dockerignore. Everything not listed here stays out of the context.
+
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+
+!testdata/
+testdata/*
+!testdata/mockcli/
+!testdata/udsdial/
+
+!poc/
+poc/*
+!poc/v002/
+poc/v002/*
+!poc/v002/settings.pinned.json
+
+# Never send repository history, documents, local state or secrets.
+**/.git
+**/.gitignore
+**/*.md
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite3
+**/*.log
+**/config.env
+**/config.adapter.env
+**/secrets
+**/secrets.shared
+**/secrets.qoder

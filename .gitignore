@@ -5,7 +5,10 @@
 
 # Operator configuration and secrets, never versioned
 config.env
+config.adapter.env
 /secrets/
+/secrets.shared/
+/secrets.qoder/
 *.key
 *.token
 
@@ -17,6 +20,9 @@ config.env
 *.sqlite3-wal
 *.sqlite3-shm
 *.log
-/testdata/
+/.qual/
+/testdata/*
+!/testdata/mockcli/
+!/testdata/udsdial/
 __pycache__/
 *.pyc

@@ -56,7 +56,8 @@ LABEL org.opencontainers.image.title="worker-mcp" \
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -g 10001 -S worker \
  && adduser -D -u 10001 -G worker -h /tmp -s /sbin/nologin worker \
- && install -d -o 10001 -g 10001 -m 0700 /data
+ && install -d -o 10001 -g 10001 -m 0700 /data \
+ && install -d -o 10001 -g 10001 -m 0770 /run/worker-qoder
 COPY --from=build /out/worker-mcp /usr/local/bin/worker-mcp
 ENV HOME=/tmp
 USER 10001:10001

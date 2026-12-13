@@ -1,24 +1,45 @@
 name: worker-mcp
 
+# Two containers, one compose project:
+#
+#   worker-mcp        the core. It is the only service with a published port and
+#                     the only one that holds the ledger and the client tokens.
+#   worker-mcp-qoder  the isolated adapter. It holds the pinned Qoder runtime
+#                     and the Qoder access token, publishes no port and runs on
+#                     a network without egress. It is reachable only over the
+#                     shared Unix domain socket.
+#
+# The adapter is behind the "qoder" profile, so that the default deployment is
+# unchanged and a host without the adapter secrets keeps working. Both
+# containers are built and rolled together:
+#
+#   docker compose --profile qoder up -d --build
+
 services:
   worker-mcp:
-    image: worker-mcp:${WORKER_IMAGE_TAG:-0.0.1-local}
+    image: worker-mcp:${WORKER_IMAGE_TAG:-0.0.2-local}
     build:
       context: .
       dockerfile: Dockerfile
       target: runtime
       args:
-        VERSION: ${WORKER_VERSION:-0.0.1-local}
+        VERSION: ${WORKER_VERSION:-0.0.2-local}
         SOURCE_SHA: ${WORKER_SOURCE_SHA:-unknown}
-    container_name: worker-mcp
+    container_name: ${WORKER_CONTAINER_NAME:-worker-mcp}
     restart: unless-stopped
     env_file:
-      - config.env
+      - ${WORKER_ENV_FILE:-config.env}
     ports:
-      - "127.0.0.1:18082:8080"
+      - "127.0.0.1:${WORKER_PORT:-18082}:8080"
     volumes:
       - worker-mcp-data:/data
-      - ./secrets:/run/secrets:ro
+      # Control channel to the adapter container. The directory carries the
+      # socket and nothing else.
+      - worker-mcp-qoder-socket:/run/worker-qoder
+      # Client tokens and, when configured, the OpenRouter key.
+      - ${WORKER_SECRET_DIR:-./secrets}:/run/secrets:ro
+      # The shared adapter secret. The Qoder access token is not in here.
+      - ${WORKER_SHARED_SECRET_DIR:-./secrets.shared}:/run/secrets.shared:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m
@@ -31,6 +52,13 @@ services:
     stop_grace_period: 30s
     mem_limit: 512m
     cpus: 1.0
+    # The core verifies the adapter handshake at start, so it waits for a
+    # healthy adapter when the qoder profile is active. Without the profile the
+    # dependency is not started and the core runs alone.
+    depends_on:
+      worker-mcp-qoder:
+        condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "/usr/local/bin/worker-mcp", "healthcheck"]
       interval: 30s
@@ -45,9 +73,63 @@ services:
     networks:
       - worker-mcp-net
 
+  worker-mcp-qoder:
+    profiles:
+      - qoder
+    image: worker-mcp-qoder:${WORKER_QODER_IMAGE_TAG:-0.0.2-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.qoder
+      target: ${WORKER_QODER_BUILD_TARGET:-runtime}
+      args:
+        VERSION: ${WORKER_VERSION:-0.0.2-local}
+        SOURCE_SHA: ${WORKER_SOURCE_SHA:-unknown}
+    container_name: ${WORKER_QODER_CONTAINER_NAME:-worker-mcp-qoder}
+    restart: unless-stopped
+    env_file:
+      - ${WORKER_ADAPTER_ENV_FILE:-config.adapter.env}
+    # No ports: the adapter is reachable only over the shared socket.
+    volumes:
+      - worker-mcp-qoder-socket:/run/worker-qoder
+      - ${WORKER_SHARED_SECRET_DIR:-./secrets.shared}:/run/secrets.shared:ro
+      - ${WORKER_QODER_SECRET_DIR:-./secrets.qoder}:/run/secrets.qoder:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+    # The measured peak of the pinned runtime was 245 to 307 MiB. The limit is a
+    # hypothesis until the adapter service is measured with the real runtime.
+    mem_limit: 768m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/worker-mcp-qoder", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - worker-mcp-qoder-net
+
 volumes:
   worker-mcp-data:
+  worker-mcp-qoder-socket:
 
 networks:
   worker-mcp-net:
     driver: bridge
+  # No egress at all: the adapter can reach neither the core, nor other
+  # containers, nor the NAS, nor the internet.
+  worker-mcp-qoder-net:
+    driver: bridge
+    internal: true
