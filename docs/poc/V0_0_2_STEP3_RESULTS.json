@@ -1,0 +1,856 @@
+{
+  "document": "Worker MCP v0.0.2 - Messschritt 3: bereinigte Messdaten",
+  "note": "Abgeleitet aus dem einen beaufsichtigten Lauf vom 2026-12-13. Konto-Kennungen, Sitzungs-IDs, Server-Request-IDs und Trace-IDs sind entfernt. Es ist kein Zugangsdatum enthalten.",
+  "startedUtc": "2026-12-13T07:11:31Z",
+  "image": "worker-poc:qoder-1062-v002",
+  "imageId": "sha256:4a8178da8cd61dde53ac5587e6eefc128f5dfaf6163b13684d848e3055b13ca6",
+  "limits": [
+    "--pull=never",
+    "--rm",
+    "--init",
+    "--platform",
+    "linux/amd64",
+    "--read-only",
+    "--tmpfs",
+    "/tmp:rw,noexec,nosuid,size=128m",
+    "--user",
+    "10001:10001",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--pids-limit",
+    "128",
+    "--memory",
+    "1024m",
+    "--cpus",
+    "1",
+    "--log-driver",
+    "none"
+  ],
+  "harnessSha256": {
+    "step3-catalog.mjs": "fc55c344dc73e70a28fc71ea3ff72ee079d21970fd2d455642ecd0a86480b3ea",
+    "step3-infer.mjs": "72fdd1fc1bdde8d01676ace0daf8d973334d8c0ee176ee7dde6bec668b5c5980"
+  },
+  "model": "Qwen3.8-Flash",
+  "modelId": "qfmodel",
+  "isolation": "preflight passed: no default route, external DNS blocked, TLS to allowed hosts only",
+  "catalog": {
+    "hostWallSeconds": 18.008,
+    "containerExit": 0,
+    "gate": {
+      "ok": true,
+      "reason": "candidate present in the documented catalog output",
+      "matchedDisplayName": "Qwen3.8-Flash",
+      "idInCatalogText": false,
+      "multiplierNote": "the documented --list-models text output contains no model ids and no credit multiplier; the multiplier is not obtainable through this interface"
+    },
+    "selected": "qfmodel",
+    "factor": null,
+    "factorSource": "unavailable",
+    "enabledEvidence": null,
+    "catalogLines": [
+      "MODEL",
+      "Auto",
+      "Efficient",
+      "Qwen4-Max",
+      "Qwen3.8-Max",
+      "Qwen3.8-Flash",
+      "MiniMax-M4",
+      "Step-5",
+      "Kimi-K3.1-Pro",
+      "Kimi-K2.8-Preview",
+      "GLM-5.4",
+      "GLM-5.3",
+      "GLM-5.3-Flash",
+      "DeepSeek-V4-Pro",
+      "DeepSeek-Flash",
+      "MiniMax-M3.1-Flash",
+      "MiMo-V2.6-Pro"
+    ],
+    "calls": [
+      {
+        "form": "text",
+        "exit": 0,
+        "signal": null,
+        "ms": 8512,
+        "stdoutBytes": 201,
+        "stderrBytes": 0,
+        "overflow": false,
+        "loginRequired": false,
+        "lineCount": 17,
+        "tokenInStdout": false,
+        "tokenInStderr": false,
+        "childEnv": {
+          "names": [
+            "HOME",
+            "LANG",
+            "PATH",
+            "QODER_CONFIG_DIR",
+            "QODER_FEATURE_WORKFLOWS_DISABLE",
+            "QODER_MODEL",
+            "QODER_PERMISSION_MODE",
+            "QODER_PERSONAL_ACCESS_TOKEN",
+            "QODER_PROGRAM_STATUS",
+            "QODER_SUBAGENT_MODEL",
+            "QODER_WORKING_DIR",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME"
+          ],
+          "tokenPresent": true,
+          "forbiddenPresent": []
+        }
+      },
+      {
+        "form": "json",
+        "exit": 0,
+        "signal": null,
+        "ms": 8497,
+        "stdoutBytes": 201,
+        "stderrBytes": 0,
+        "overflow": false,
+        "loginRequired": false,
+        "jsonParsed": false,
+        "tokenInStdout": false,
+        "tokenInStderr": false,
+        "childEnv": {
+          "names": [
+            "HOME",
+            "LANG",
+            "PATH",
+            "QODER_CONFIG_DIR",
+            "QODER_FEATURE_WORKFLOWS_DISABLE",
+            "QODER_MODEL",
+            "QODER_PERMISSION_MODE",
+            "QODER_PERSONAL_ACCESS_TOKEN",
+            "QODER_PROGRAM_STATUS",
+            "QODER_SUBAGENT_MODEL",
+            "QODER_WORKING_DIR",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME"
+          ],
+          "tokenPresent": true,
+          "forbiddenPresent": []
+        }
+      }
+    ],
+    "authFacts": {
+      "strategy": "env",
+      "kind": "pat",
+      "store": "none",
+      "authSource": "external",
+      "loginMethod": "token",
+      "source": "sanitized excerpt of the CLI run log of the catalog call"
+    },
+    "hosts": [
+      "api.qoder.sh",
+      "api1.qoder.sh",
+      "api2.qoder.sh",
+      "center.qoder.sh",
+      "qoder-ide.oss-accelerate.aliyuncs.com"
+    ],
+    "observedOperations": [
+      "account.getStatus",
+      "endpoints.getEnterpriseEndpoints",
+      "endpoints.getPublicEndpoints",
+      "endpoints.pingEndpoint",
+      "i18n.download",
+      "i18n.getLatest",
+      "identity.job.exchange",
+      "identity.profile.getUserInfo",
+      "machine_id",
+      "metrics.reportEvents",
+      "models.list",
+      "privacy.getDataPolicy"
+    ],
+    "failedRequests": [
+      {
+        "operation": "i18n.download",
+        "method": "GET",
+        "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+        "path": "/ide-text/qoder-ide/mxegedwf9z8qtv.json",
+        "status": "<failed>"
+      },
+      {
+        "operation": "i18n.download",
+        "method": "GET",
+        "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+        "path": "/ide-text/error-code-qodercli/mwez6av096kedl.json",
+        "status": "<failed>"
+      },
+      {
+        "operation": "i18n.download",
+        "method": "GET",
+        "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+        "path": "/ide-text/error-code-qodercli/mwez6av096kedl.json",
+        "status": "<failed>"
+      },
+      {
+        "operation": "i18n.download",
+        "method": "GET",
+        "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+        "path": "/ide-text/qoder-ide/mxegedwf9z8qtv.json",
+        "status": "<failed>"
+      }
+    ],
+    "post": {
+      "runtimeProcesses": [],
+      "authPayloadPaths": [],
+      "workdirEntries": [],
+      "tokenInPrivateFiles": [],
+      "configEntries": [
+        ".auth",
+        ".bin",
+        "logs",
+        "security-resources",
+        "sites",
+        "state.json"
+      ]
+    },
+    "uid": 10001,
+    "platform": "linux/x64",
+    "tokenLength": 64,
+    "pinOk": true,
+    "cliSha256": "c9c4043b73cf5d36f9afa7d425b1647913564bfc1b6ac035d42ef9f74fb045ef",
+    "forbiddenEnvPresent": []
+  },
+  "infer": {
+    "hostWallSeconds": 16.722,
+    "containerExit": 0,
+    "exitCode": 0,
+    "signal": null,
+    "timedOut": false,
+    "killedBy": null,
+    "overflow": false,
+    "wallLimitMs": 45000,
+    "promptSha256": "fb7206add830f915bf8a99b07cdfc0cc89239902460b2e0d4c6ebce45aabe7d1",
+    "tokenLength": 64,
+    "uid": 10001,
+    "platform": "linux/x64",
+    "pinOk": true,
+    "cliSha256": "c9c4043b73cf5d36f9afa7d425b1647913564bfc1b6ac035d42ef9f74fb045ef",
+    "envNames": [
+      "HOME",
+      "HOSTNAME",
+      "NODE_VERSION",
+      "PATH",
+      "PWD",
+      "QODER_CONFIG_DIR",
+      "QODER_DIAG_DIR",
+      "QODER_WORKING_DIR",
+      "STEP3_MODEL",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_STATE_HOME",
+      "YARN_VERSION"
+    ],
+    "wrapperArgs": [
+      "--model",
+      "Qwen3.8-Flash",
+      "--effort",
+      "disabled",
+      "--thinking",
+      "disabled",
+      "--output-format",
+      "stream-json",
+      "--max-output-tokens",
+      "32",
+      "<prompt>"
+    ],
+    "decoysPlanted": [
+      "/tmp/qoder-home/.qoder/settings.json",
+      "/tmp/qoder-config/settings.json"
+    ],
+    "workdirEntriesBefore": [],
+    "timing": {
+      "integrityCheckMs": 321,
+      "marks": {
+        "spawn": 13,
+        "exec": 400,
+        "firstByte": 2025,
+        "firstMessage": 2025,
+        "firstAssistant": 3631,
+        "firstUsable": 3631,
+        "result": 3783,
+        "close": 15799
+      },
+      "totalMs": 16138,
+      "cleanupMs": 0,
+      "cleanupPolls": 1
+    },
+    "resources": {
+      "cpuSeconds": 1.53,
+      "ramPeakBytes": 245297152,
+      "ramRssMaxBytes": 234438656,
+      "cgroup": {
+        "cpuUsageUsecDelta": 1416468,
+        "memoryPeak": 229601280,
+        "memoryCurrent": 76222464
+      }
+    },
+    "processes": {
+      "observed": [
+        {
+          "pid": 19,
+          "comm": "cli-infer.sh",
+          "ppid": 7
+        },
+        {
+          "pid": 31,
+          "comm": "sha256sum",
+          "ppid": 19
+        },
+        {
+          "pid": 46,
+          "comm": "sh",
+          "ppid": 19
+        }
+      ],
+      "childEnv": [
+        {
+          "at": 50,
+          "comm": "cli-infer.sh",
+          "names": [
+            "PATH",
+            "QODER_CONFIG_DIR",
+            "QODER_DIAG_DIR",
+            "QODER_HOME",
+            "QODER_PERSONAL_ACCESS_TOKEN",
+            "QODER_WORKING_DIR"
+          ],
+          "tokenPresent": true,
+          "forbiddenPresent": []
+        },
+        {
+          "at": 400,
+          "comm": "qodercli",
+          "names": [
+            "HOME",
+            "LANG",
+            "PATH",
+            "QODER_CONFIG_DIR",
+            "QODER_FEATURE_WORKFLOWS_DISABLE",
+            "QODER_MODEL",
+            "QODER_PERMISSION_MODE",
+            "QODER_PERSONAL_ACCESS_TOKEN",
+            "QODER_PROGRAM_STATUS",
+            "QODER_SUBAGENT_MODEL",
+            "QODER_WORKING_DIR",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME"
+          ],
+          "tokenPresent": true,
+          "forbiddenPresent": []
+        }
+      ],
+      "remainingProcesses": [],
+      "authPayloadPaths": []
+    },
+    "modelIdentity": {
+      "requested": "Qwen3.8-Flash",
+      "accepted": [
+        "Qwen3.8-Flash",
+        "qfmodel"
+      ],
+      "reportedInModelUsage": [
+        "qfmodel"
+      ],
+      "reportedInInit": "Qwen3.8-Flash",
+      "reportedInAssistant": [
+        "qfmodel"
+      ],
+      "usageKeyAccepted": true,
+      "initModelAccepted": true,
+      "matches": true
+    },
+    "init": {
+      "present": true,
+      "subtype": "init",
+      "qodercliVersion": "1.1.111",
+      "protocolVersion": "1.5.0",
+      "apiKeySource": "none",
+      "cwd": "/tmp/qoder-work",
+      "model": "Qwen3.8-Flash",
+      "permissionMode": "dontAsk",
+      "outputStyle": "default",
+      "tools": [
+        "ImageUnderstand",
+        "mcp_call",
+        "mcp_get",
+        "mcp_list"
+      ],
+      "slashCommands": 76,
+      "agents": [
+        "general-purpose",
+        "statusline-setup",
+        "Explore",
+        "Plan",
+        "qoder-guide"
+      ],
+      "skills": [
+        "simplify",
+        "debug",
+        "quest",
+        "batch",
+        "mcp-config",
+        "loop",
+        "run",
+        "verify",
+        "run-skill-generator",
+        "agent-creator",
+        "hook-config",
+        "skill-creator",
+        "security-scan",
+        "imagegen",
+        "sites:sites-management",
+        "sites:sites-hosting",
+        "sites:sites-building",
+        "sites:sites-build-agent-app",
+        "sdk"
+      ],
+      "plugins": [],
+      "mcpServers": [],
+      "capabilities": [],
+      "fastModeState": "off",
+      "sessionIdPresent": true,
+      "uuidPresent": true,
+      "keys": [
+        "agents",
+        "apiKeySource",
+        "capabilities",
+        "cwd",
+        "fast_mode_state",
+        "mcp_servers",
+        "model",
+        "output_style",
+        "permissionMode",
+        "plugins",
+        "protocol_version",
+        "qodercli_version",
+        "session_id",
+        "skills",
+        "slash_commands",
+        "subtype",
+        "tools",
+        "type",
+        "uuid"
+      ]
+    },
+    "result": {
+      "keys": [
+        "duration_api_ms",
+        "duration_ms",
+        "fast_mode_state",
+        "is_error",
+        "modelUsage",
+        "num_turns",
+        "permission_denials",
+        "result",
+        "session_id",
+        "stop_reason",
+        "subtype",
+        "total_cost_usd",
+        "total_credits",
+        "type",
+        "usage",
+        "uuid"
+      ],
+      "subtype": "success",
+      "isError": false,
+      "errorCode": null,
+      "numTurns": 1,
+      "durationMs": 1555,
+      "durationApiMs": 1532,
+      "totalCredits": 0.02496357142857143,
+      "totalCreditsPresent": true,
+      "totalCostUsdPresent": true,
+      "creditsHistoryIncompletePresent": false,
+      "uuidPresent": true,
+      "sessionIdPresent": true,
+      "originKind": null,
+      "permissionDenialCount": 0,
+      "permissionDenials": [],
+      "resultText": "{\"sum\":5}",
+      "modelUsageKeys": [
+        "qfmodel"
+      ],
+      "modelUsage": {
+        "qfmodel": {
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0,
+          "webSearchRequests": 0,
+          "costUSD": 0,
+          "contextWindow": 0,
+          "maxOutputTokens": 0,
+          "credits": 0.02496357142857143
+        }
+      },
+      "usage": {
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+        "server_tool_use": null,
+        "service_tier": null,
+        "cache_creation": null,
+        "inference_geo": null,
+        "iterations": null,
+        "speed": null,
+        "request_id": null,
+        "context_usage_ratio": 0.01394
+      }
+    },
+    "answer": {
+      "text": "{\"sum\":5}",
+      "matchesExpected": true
+    },
+    "thinking": {
+      "requested": "disabled",
+      "thinkingBlocks": 0
+    },
+    "reportedTurns": 1,
+    "reportedToolCalls": 0,
+    "assistant": {
+      "messageCount": 1,
+      "toolUse": 0,
+      "toolNames": [],
+      "thinkingBlocks": 0,
+      "textBlocks": 1,
+      "assistantModels": [
+        "qfmodel"
+      ],
+      "requests": [
+        {
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0,
+          "credits": 0.02496357142857143,
+          "originalCredits": 0.02496357142857143,
+          "billable": true,
+          "requestIdPresent": false
+        }
+      ]
+    },
+    "requestCredits": {
+      "values": [
+        0.02496357142857143
+      ],
+      "sum": 0.02496357142857143,
+      "note": "request-level credits from assistant messages; cross-check only, never added to total_credits"
+    },
+    "tokens": {
+      "resultUsage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheCreation": 0
+      },
+      "modelUsage": {
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0,
+        "webSearchRequests": 0
+      },
+      "requestLevel": [
+        {
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0,
+          "credits": 0.02496357142857143,
+          "originalCredits": 0.02496357142857143,
+          "billable": true,
+          "requestIdPresent": false
+        }
+      ]
+    },
+    "credits": {
+      "reported": 0.02496357142857143,
+      "present": true,
+      "unknown": false,
+      "perModel": {
+        "qfmodel": 0.02496357142857143
+      },
+      "requestLevel": [
+        0.02496357142857143
+      ]
+    },
+    "usd": {
+      "reportedCostUsdPerModel": {
+        "qfmodel": 0
+      },
+      "totalCostUsdPresent": true,
+      "note": "credits and USD stay separate units; no conversion is performed; total_cost_usd is undocumented and not used"
+    },
+    "quotaChange": {
+      "value": null,
+      "retrievable": false,
+      "reason": "no documented headless quota interface: /usage and /status are TUI-only, and getUsageInfo() needs a Query object whose creation starts an inference; the daemon path is locked"
+    },
+    "messageCount": 5,
+    "messageTypes": [
+      "system/init",
+      "system/artifacts_update",
+      "system/hook_diagnostics",
+      "assistant/null",
+      "result/success"
+    ],
+    "messageKeys": [
+      {
+        "type": "system",
+        "subtype": "init",
+        "keys": [
+          "agents",
+          "apiKeySource",
+          "capabilities",
+          "cwd",
+          "fast_mode_state",
+          "mcp_servers",
+          "model",
+          "output_style",
+          "permissionMode",
+          "plugins",
+          "protocol_version",
+          "qodercli_version",
+          "session_id",
+          "skills",
+          "slash_commands",
+          "subtype",
+          "tools",
+          "type",
+          "uuid"
+        ]
+      },
+      {
+        "type": "system",
+        "subtype": "artifacts_update",
+        "keys": [
+          "artifacts",
+          "session_id",
+          "subtype",
+          "type",
+          "uuid"
+        ]
+      },
+      {
+        "type": "system",
+        "subtype": "hook_diagnostics",
+        "keys": [
+          "checked_at",
+          "diagnostics",
+          "read_status",
+          "session_id",
+          "subtype",
+          "type",
+          "uuid"
+        ]
+      },
+      {
+        "type": "assistant",
+        "subtype": null,
+        "keys": [
+          "message",
+          "parent_tool_use_id",
+          "session_id",
+          "type",
+          "uuid"
+        ]
+      },
+      {
+        "type": "result",
+        "subtype": "success",
+        "keys": [
+          "duration_api_ms",
+          "duration_ms",
+          "fast_mode_state",
+          "is_error",
+          "modelUsage",
+          "num_turns",
+          "permission_denials",
+          "result",
+          "session_id",
+          "stop_reason",
+          "subtype",
+          "total_cost_usd",
+          "total_credits",
+          "type",
+          "usage",
+          "uuid"
+        ]
+      }
+    ],
+    "endpoints": {
+      "runCount": 1,
+      "hosts": [
+        "api.qoder.sh",
+        "center.qoder.sh",
+        "qoder-ide.oss-accelerate.aliyuncs.com"
+      ],
+      "failedRequests": [
+        {
+          "operation": "i18n.download",
+          "method": "GET",
+          "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+          "path": "/ide-text/error-code-qodercli/mwez6av096kedl.json",
+          "status": "<failed>"
+        },
+        {
+          "operation": "i18n.download",
+          "method": "GET",
+          "host": "qoder-ide.oss-accelerate.aliyuncs.com",
+          "path": "/ide-text/qoder-ide/mxegedwf9z8qtv.json",
+          "status": "<failed>"
+        },
+        {
+          "operation": "metrics.reportEvents",
+          "method": "POST",
+          "host": "api.qoder.sh",
+          "path": "/sash/api/v1/metrics/events",
+          "status": "<failed>"
+        }
+      ]
+    },
+    "post": {
+      "workdirEntries": [],
+      "configFileCount": 223,
+      "configFilesByTopLevel": {
+        ".auth": 2,
+        ".bin": 1,
+        "host-actions": 1,
+        "installation_id": 1,
+        "logs": 4,
+        "security-resources": 17,
+        "settings.json": 1,
+        "sites": 194,
+        "state.json": 1,
+        "tmp": 1
+      },
+      "securityResources": {
+        "files": 17,
+        "hooksDefinitionPresent": true,
+        "hooksDefinitionBytes": 923,
+        "pluginManifestBytes": 752,
+        "readyMarkerBytes": 190
+      },
+      "sitesResources": {
+        "files": 194,
+        "bytes": 1048771
+      },
+      "homeFiles": [
+        {
+          "path": "/tmp/qoder-home/.qoder/settings.json",
+          "bytes": 152
+        },
+        {
+          "path": "/tmp/qoder-home/.qodersec/config.yaml",
+          "bytes": 9961
+        },
+        {
+          "path": "/tmp/qoder-home/.qodersec/logs/qodersec.log",
+          "bytes": 607
+        },
+        {
+          "path": "/tmp/qoder-home/.qodersec/state/qodersec-update.cooldown",
+          "bytes": 20
+        },
+        {
+          "path": "/tmp/qoder-home/config/git/ignore",
+          "bytes": 72
+        }
+      ],
+      "sessionRemnants": {
+        "count": 3,
+        "entries": [
+          {
+            "pattern": "/tmp/qoder-config/logs/sessions/-tmp-qoder-work/<uuid>/segments/2026-12-13T07-11-54-425Z-lo8so8-p19.jsonl",
+            "bytes": 15110
+          },
+          {
+            "pattern": "/tmp/qoder-config/logs/sessions/-tmp-qoder-work/<uuid>/segments/2026-12-13T07-11-54-425Z-lo8so8-p19.jsonl",
+            "bytes": 3665
+          },
+          {
+            "pattern": "/tmp/qoder-config/state.json",
+            "bytes": 32
+          }
+        ]
+      },
+      "authFiles": [
+        {
+          "path": "/tmp/qoder-config/.auth/.credential-transaction",
+          "bytes": 0
+        },
+        {
+          "path": "/tmp/qoder-config/.auth/machine_id",
+          "bytes": 36
+        },
+        {
+          "path": "/tmp/qoder-config/installation_id",
+          "bytes": 36
+        }
+      ],
+      "nativeBinary": {
+        "path": "/tmp/qoder-config/.bin/runtime-info-linux-x64-e30b307eaae12680",
+        "bytes": 652488
+      },
+      "telemetryState": {
+        "pattern": "/tmp/qoder-config/tmp/telemetry/active-runs/run-<uuid>.json",
+        "bytes": 183
+      },
+      "hostActionsResultIndex": {
+        "pattern": "/tmp/qoder-config/host-actions/result-index/<sha256>-<uuid>.json",
+        "bytes": 360
+      },
+      "decoyMarkers": [],
+      "tokenInDiagnostics": [],
+      "promptInDiagnostics": [],
+      "decoyConfigLoadedIntoDiagnostics": [],
+      "diagnosticsEphemeral": true,
+      "tmpEntries": [
+        "qoder-config",
+        "qoder-diag",
+        "qoder-home",
+        "qoder-work",
+        "qodercli-natives-v1.1.111-unknown"
+      ]
+    },
+    "stdoutBytes": 3933,
+    "stderrBytes": 0,
+    "tokenInStdout": false,
+    "tokenInStderr": false,
+    "qualification": {
+      "exitCodeZero": true,
+      "notTimedOut": true,
+      "resultSuccess": true,
+      "singleTurn": true,
+      "noToolCalls": true,
+      "noPermissionDenials": true,
+      "initToolsEmpty": false,
+      "initMcpServersEmpty": true,
+      "modelIdentityMatches": true,
+      "answerMatches": true,
+      "noLeftoverProcesses": true,
+      "noAuthPayload": true,
+      "noSessionRemnants": false,
+      "workdirClean": true,
+      "noTokenInDiagnostics": true,
+      "noDecoyTakeover": true,
+      "creditsKnown": true
+    }
+  },
+  "measurementLimits": [
+    "total_cost_usd was present in the result message but its value was not extracted; the harness reads only documented fields.",
+    "The prompt-leak check compared the raw prompt string; a JSON-escaped occurrence inside a session segment would not be detected. The session segment content was not captured and the container tmpfs is gone.",
+    "The request inventory regex matches only log lines that carry method=, which is the case for failed requests; successful request lines were not captured. The host set is derived from url= and covers all requests.",
+    "The content of the system messages artifacts_update and hook_diagnostics was not captured, only their keys.",
+    "account.getStatus (center.qoder.sh /api/v3/user/status) answered 200 during the catalog call, but its payload was not captured; the quota delta is therefore unmeasured.",
+    "The cause of the post-result phase of about 12 s was not captured; the run log of the inference call was not preserved in sanitized form."
+  ]
+}

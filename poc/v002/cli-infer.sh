@@ -12,6 +12,8 @@ PIN=$BASE/qoder-pin.json
 MODEL=""
 EFFORT="disabled"
 MAX_OUTPUT_TOKENS="4096"
+OUTPUT_FORMAT="json"
+THINKING=""
 MODE="infer"
 DEBUG="no"
 PROMPT=""
@@ -23,6 +25,8 @@ while [ $# -gt 0 ]; do
     --debug) DEBUG="yes"; shift ;;
     --model) MODEL="${2:-}"; shift 2 ;;
     --effort) EFFORT="${2:-}"; shift 2 ;;
+    --thinking) THINKING="${2:-}"; shift 2 ;;
+    --output-format) OUTPUT_FORMAT="${2:-}"; shift 2 ;;
     --max-output-tokens) MAX_OUTPUT_TOKENS="${2:-}"; shift 2 ;;
     *) PROMPT="$1"; shift ;;
   esac
@@ -44,7 +48,7 @@ if [ "$MODE" = "envnames" ]; then
 fi
 
 if [ -z "$MODEL" ] || [ -z "$PROMPT" ]; then
-  echo "usage: cli-infer.sh [--offline-check] [--debug] --model <id> [--effort <level>] [--max-output-tokens <n>] <prompt>" >&2
+  echo "usage: cli-infer.sh [--offline-check] [--debug] --model <id> [--effort <level>] [--thinking <mode>] [--output-format <fmt>] [--max-output-tokens <n>] <prompt>" >&2
   exit 64
 fi
 
@@ -93,7 +97,7 @@ fi
 set -- "$@" \
   "$CLI" \
   --print \
-  --output-format json \
+  --output-format "$OUTPUT_FORMAT" \
   --model "$MODEL" \
   --reasoning-effort "$EFFORT" \
   --max-turns 1 \
@@ -112,6 +116,10 @@ set -- "$@" \
 
 if [ "$DEBUG" = "yes" ]; then
   set -- "$@" --debug
+fi
+
+if [ -n "$THINKING" ]; then
+  set -- "$@" --thinking "$THINKING"
 fi
 
 set -- "$@" "$PROMPT"

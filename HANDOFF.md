@@ -1,6 +1,6 @@
-# Übergabe · v0.0.1 und v0.0.2 nach Messschritt 2
+# Übergabe · v0.0.1 und v0.0.2 nach Messschritt 3
 
-**13.12.2026 · STOP nach Messschritt 2 von v0.0.2.** Genau ein abrechenbarer Aufruf ist erfolgt und ausgewertet. Messschritt 1 und Messschritt 2 von v0.0.2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung eines Qoder-Adapters, keine Änderung am v0.0.1-Core. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
+**13.12.2026 · STOP nach Messschritt 3 von v0.0.2.** Genau ein abrechenbarer Qoder-Aufruf ist erfolgt und ausgewertet; der frühere OpenRouter-Aufruf aus v0.0.1 bleibt unverändert. Messschritt 1 und Messschritt 2 von v0.0.2 wurden ohne Anmeldung bei Qoder und ohne abrechenbaren Aufruf abgeschlossen. Kein weiterer abrechenbarer Aufruf, kein produktives Deployment, kein Git-Push, keine Implementierung eines Qoder-Adapters, keine Änderung am v0.0.1-Core. Die früheren Stände aus Phase 0B.4 bleiben in [PHASE_0B4](docs/poc/PHASE_0B4.md) und [LIVE_RESULTS](docs/poc/LIVE_RESULTS.md) erhalten.
 
 ## Stand
 
@@ -42,6 +42,23 @@ Vollständig in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md). Messschritt 1
 | SDK-Pfad | daemonbasiert, lehnt `dontAsk` ab, `close()` beendet den Daemon nicht; für Isolation pro Auftrag nicht geeignet |
 | Empfehlung | CONDITIONAL GO für Messschritt 3, beschränkt auf den CLI-Pfad; NO-GO für SDK-Daemon-Pfad, NAS- und Netzwerkänderungen |
 
+## Messschritt 3 von v0.0.2 in Kürze
+
+Vollständig in [Messschritt 3](docs/poc/V0_0_2_STEP3_CLI_QUALIFICATION.md); bereinigte Messdaten in [V0_0_2_STEP3_RESULTS.json](docs/poc/V0_0_2_STEP3_RESULTS.json).
+
+| Merkmal | Wert |
+| --- | --- |
+| Aufrufe | ein Katalog-Vorlauf (nicht abrechenbar) und genau ein Inferenzauftrag, kein Retry, kein Fallback |
+| Modell | angefordert `Qwen3.8-Flash`; `init.model` = `Qwen3.8-Flash`, einziger `modelUsage`-Schlüssel `qfmodel` |
+| Ergebnis | Exit 0, eine Runde, 0 Werkzeugaufrufe, 0 Berechtigungsverweigerungen, Antwort `{"sum":5}` |
+| Credits | `0,02496357142857143` Credits gemeldet; Tokens nicht gemeldet; Kontingent headless nicht abrufbar; USD nicht verwendet |
+| Laufzeit | Ergebnis nach 3,8 s, Prozessende nach 15,8 s; 12,0 s Nachlauf nach der Ergebnismeldung, Ursache ungeklärt |
+| Ressourcen | 1,53 s CPU, RAM-Spitze rund 245 MB |
+| Sicherheit erfüllt | keine Restprozesse, keine Auth-Payload, Arbeitsverzeichnis leer, Köder nicht übernommen, kein Token in Ausgaben oder Diagnosen, keine MCP-Server, keine Plugins |
+| Sicherheit nicht erfüllt | Sitzungssegmente und `state.json` trotz `--no-session-persistence`; `init.tools` meldet vier Werkzeuge, dazu 5 Agenten, 19 Skills, 76 Slash-Kommandos; gebündeltes `security-scan`-Plugin mit Hooks-Definition entpackt und nach `HOME` schreibend; 194 Skill-Ressourcen im Konfigurationsverzeichnis; Telemetrieversuch protokolliert |
+| Korrektur zu Schritt 2 | Die Aussagen zu fehlenden Sitzungsresten und zu den einzigen Schreibzielen galten nur für offline Läufe mit Platzhalter-Token |
+| Empfehlung | GO für Adapterentwicklung mit Mock-Prozessen; CONDITIONAL GO für beaufsichtigten lokalen Adapterbetrieb und eng begrenztes Dogfooding; NO-GO für unbeaufsichtigten Dauerbetrieb und für die Synology |
+
 ## Offen
 
 1. **Testschlüssel.** Der Schlüssel ist im OpenRouter-Dashboard zu widerrufen; die lokale Schlüsseldatei unter `D:\tmp\live\secrets` ist danach zu entfernen. Der Schlüssel läuft am 2026-12-14T00:10:00Z ohnehin ab und ist auf 0,10 USD begrenzt.
@@ -51,9 +68,14 @@ Vollständig in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md). Messschritt 1
 5. **Sicherheitszielbetrieb.** OAuth-Zielbetrieb, Qoder-Profil mit Negativbeleg und die Retention für andere Datenklassen sind offen.
 6. **Go-Patchstand.** 1.27.5 ist eingespielt und im Image gepinnt. Vor dem NAS-Einsatz ist `govulncheck` erneut auszuführen.
 7. **Migrations-Test.** Offen, es existiert nur Schema 1.
-8. **Qoder-Zugang.** In Messschritt 2 wurde nichts angemeldet. Für Messschritt 3 ist der Zugang manuell durch den Betreiber bereitzustellen; er bleibt außerhalb von Git, Protokollen und Berichten.
+8. **Qoder-Zugang.** In Messschritt 3 wurde ein PAT manuell durch den Betreiber bereitgestellt und ausschließlich per stdin an den Container übergeben; es wurde nicht gespeichert und erscheint nicht in Git, Protokollen oder Berichten. Das PAT ist nach Gebrauch zu widerrufen.
 9. **Herstellerklärung.** Sieben konkrete Fragen zu automatisiertem PAT-Betrieb, Zusatz-Credits, Ausgabeverarbeitung, Headless-Authentifizierung, Daemon-Lebenszyklus, Zielhardware und Kontingentgrenzen stehen in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8. Ohne Antwort ist die Zulässigkeit nicht eindeutig festgestellt.
 10. **Zielhardware.** Für 1.1.111 existiert kein Artefakt ohne AVX2; die DS423+ mit Intel J4125 ist ungeprüft. Gemessen wurde ausschließlich auf linux/amd64 mit AVX2.
+11. **Werkzeug-, Agenten-, Skill- und Hook-Oberfläche.** Der authentifizierte Lauf meldet vier Werkzeuge, fünf Agenten, 19 Skills und 76 Slash-Kommandos und entpackt ein gebündeltes `security-scan`-Plugin mit Hooks-Definition. Eine Unterdrückung ist mit dem dokumentierten Flag-Set nicht belegt; der Negativbeleg gehört in Messschritt 4.
+12. **Sitzungssegmente und Diagnosen.** Trotz `--no-session-persistence` entstehen Sitzungssegmente und `state.json` im Konfigurationsverzeichnis. Der Inhalt wurde nicht erfasst, die Promptleckprüfung ist gegenüber JSON-escapten Vorkommen blind. Aufbewahrungs- und Löschregel sind festzulegen; das Konfigurationsverzeichnis ist grundsätzlich als prompttragend zu behandeln.
+13. **Nachlauf.** Der Prozess endet erst rund 12 s nach der strukturierten Ergebnismeldung; die Ursache ist ungeklärt und für das Zeitbudget eines Adapters einzuplanen.
+14. **Statistik.** Die Zehn-Lauf-Statistik für Start, Discovery und Ende aus [v0.0.2](docs/V0_0_2.md) ist mit einem freigegebenen Aufruf nicht erzeugbar; es liegen nur Einzelwerte vor.
+15. **Verbrauchsdaten.** Tokenverbrauch und Kontingent sind headless nicht ermittelbar; belastbar ist allein der gemeldete Creditwert.
 
 ## Nächste Schritte nach Freigabe
 
@@ -62,7 +84,7 @@ Vollständig in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md). Messschritt 1
 3. TLS- und Proxy-Pfad, zweites LAN-Gerät und gesperrtes Netz prüfen.
 4. Vor einem NAS-Einsatz die Schritte aus [Deployment](DEPLOYMENT.md) abarbeiten, einschließlich Restore-Probe nach [Runbook](docs/runbooks/RESTORE.md) und 24-Stunden-Beobachtung.
 5. Vor der Netzkonfiguration die CK-MCP-Konfiguration analysieren und die [Netzabnahme](DEPLOYMENT.md) vollständig bestehen.
-6. Für v0.0.2 sind die Messschritte 1 und 2 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen. Messschritt 3 (ein authentifizierter, eng begrenzter CLI-Lauf) und Messschritt 4 (Negativbeleg) sind einzeln freizugeben, ohne Implementierung.
+6. Für v0.0.2 sind die Messschritte 1, 2 und 3 aus [v0.0.2](docs/V0_0_2.md) abgeschlossen. Messschritt 4 (Negativbeleg, einschließlich Werkzeug-, Agenten-, Skill- und Hook-Unterdrückung) ist einzeln freizugeben, ohne Implementierung.
 
 ## Betreiberentscheidungen
 
@@ -71,7 +93,8 @@ Vollständig in [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md). Messschritt 1
 - Externe MCP-URL (Hostname und Pfad), OAuth-Aussteller und Audience-Konzept sowie Reverse-Proxy-Regel für Worker MCP, konfliktfrei zum bestehenden CK MCP
 - Umgang mit Retention und Löschpfad für andere Datenklassen
 - Start der Qoder-Anbindung nach [v0.0.2](docs/V0_0_2.md), je Messschritt einzeln
-- Freigabe von Messschritt 3 und Art der Bereitstellung des Qoder-Zugangs
+- Widerruf des in Messschritt 3 verwendeten Qoder-PAT
+- Freigabe von Messschritt 4 und Art der Bereitstellung des Qoder-Zugangs
 - Zeitpunkt und Inhalt der Herstelleranfrage aus [Messschritt 2](docs/poc/V0_0_2_STEP2_PINNING.md), Abschnitt 8
 
 Keine Entscheidung wird durch diesen Stand vorweggenommen. Testzugänge sind nach Gebrauch beim Betreiber zu widerrufen. Kein Zugriff auf produktives CK MCP. Die Regeln aus [Sicherheit](SECURITY.md) und [Arbeitsregeln](AGENTS.md) gelten unverändert.
