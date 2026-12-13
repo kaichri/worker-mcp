@@ -37,8 +37,12 @@ func TestLoadLocalProvider(t *testing.T) {
 	if local.BaseURL != "http://127.0.0.1:8080/v1" || local.ContextTokens != 262144 {
 		t.Errorf("unexpected endpoint: %+v", local)
 	}
-	if local.CallTimeout != 120*time.Second || local.DialTimeout != 2*time.Second {
+	if local.CallTimeout != 210*time.Second || local.DialTimeout != 2*time.Second ||
+		cfg.Limits.DefaultTimeoutMS != 210000 || cfg.Limits.MaxTimeoutMS != 210000 {
 		t.Errorf("unexpected timeouts: %+v", local)
+	}
+	if cfg.Profile.DefaultOutputTokens != 8192 || cfg.Limits.MaxOutputTokens != 16384 {
+		t.Errorf("unexpected local output settings: %+v / %+v", cfg.Profile, cfg.Limits)
 	}
 	if local.ReasoningEffort != "" || len(local.AllowedNets) != 0 {
 		t.Errorf("unexpected optional settings: %+v", local)
@@ -144,7 +148,7 @@ func TestLocalConfiguredPhase2Limits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Limits.MaxOutputTokens != 16384 || cfg.Limits.MaxTimeoutMS != 210000 ||
-		cfg.Profile.DefaultOutputTokens != 2000 || len(cfg.Profile.ReasoningEfforts) != 3 {
+		cfg.Profile.DefaultOutputTokens != 8192 || len(cfg.Profile.ReasoningEfforts) != 3 {
 		t.Fatalf("unexpected limits or profile: %+v / %+v", cfg.Limits, cfg.Profile)
 	}
 }

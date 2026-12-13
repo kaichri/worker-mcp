@@ -1,5 +1,7 @@
 # Worker MCP v0.0.5 Phase 2
 
+Dieses Protokoll beschreibt die ursprüngliche Phase-2-Qualifikation mit 2.000 Tokens als Default. Die spätere Zielvorgabe von 8.192 Tokens, der bestätigte Basalt-Abbruch und der nächste Freigabeschritt stehen in der [Review- und Freigabeunterlage](../reviews/V0_0_5_RELEASE_REVIEW.md).
+
 ## Lesender Bestandsabgleich vom 13. Dezember 2026
 
 | Schicht | Messung und Grenzen |

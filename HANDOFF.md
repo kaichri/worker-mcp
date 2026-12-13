@@ -1,4 +1,6 @@
-# Übergabe · Worker MCP v0.0.4
+# Übergabe · Worker MCP
+
+**v0.0.5 ist für den unabhängigen Gesamtreview und die gesonderte Deployment-Qualifikation vorbereitet.** Der produktive Stand bleibt v0.0.4. Budgetziel, vorläufige Reasoning-Profile und die Einschränkung von Basalt 0.7.2 stehen in der [Review- und Freigabeunterlage](docs/reviews/V0_0_5_RELEASE_REVIEW.md). Ein Produktionsentscheid muss das dokumentierte Restrisiko ausdrücklich berücksichtigen.
 
 **13.12.2026 · v0.0.4 erfolgreich integriert und funktional qualifiziert.** Die erste produktive Delegation aus ChatGPT über CK MCP an Worker MCP und Basalt war erfolgreich. Der Ledger bestätigt für den ersten ChatGPT-Auftrag genau einen lokalen Versuch mit `Qwen3.8-Flash-Next NVIDIA-NVFP4`, 216 Eingabe- und 2.000 Ausgabetokens, 14.309 ms und 0 USD ohne Cloud-Fallback. Laut Betreiber bestanden alle 14 Java-17-Testfälle. Die Begründung endete am Ausgabelimit. Der erneute Root-Abgleich bleibt offen. **Beide Worker-Client-Tokens vor dem 12. Januar 2027 rotieren.** [Wartungsablauf](DEPLOYMENT.md#betrieb-nach-abschluss-von-v004). [Betriebsnachweis](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt).
 

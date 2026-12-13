@@ -1,5 +1,11 @@
 # Synology-Betriebsdokumentation
 
+## Qualifikationsvorbereitung für v0.0.5
+
+Für die isolierte Qualifikation gelten die [Review- und Freigabekriterien für v0.0.5](docs/reviews/V0_0_5_RELEASE_REVIEW.md#deployment-qualifikation-vor-einer-freigabe) und der [Paket- und Rückbauplan](docs/runbooks/V0_0_5_PACKAGES.md). Der lokale Standard beträgt 8.192 Gesamtausgabetokens und CK übernimmt ihn aus der Worker-Discovery. Maßgeblich für umfangreiche Aufträge ist die kleinere bestätigte Obergrenze, höchstens 16.384. Zeit- und Antwortgrößengrenzen sind für die tatsächlich eingesetzte Engine und End-to-End-Strecke zu messen. Cloud- und Credit-Grenzen werden gesondert geprüft.
+
+Die Produktionsfreigabe bleibt vom Gesamtreview und von der Deployment-Qualifikation getrennt. Sie muss dokumentieren, für welche Aufgaben die Mehrdeutigkeit von Basalts `finish_reason=stop` tragbar ist und welche fachliche Vollständigkeitsprüfung dabei vorausgesetzt wird.
+
 ## Erste produktive Delegation aus ChatGPT
 
 **13.12.2026 · Worker MCP v0.0.4 ist erfolgreich integriert und für den lokalen Pfad funktional qualifiziert.** ChatGPT rief `worker_execute` über das bestehende CK-Gateway auf. CK MCP fungiert als interner Client des Workers. Der Worker läuft auf der DS423+, die lokale Basalt-Inferenz benötigt den erreichbaren Windows-PC.

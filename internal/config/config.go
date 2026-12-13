@@ -118,6 +118,11 @@ func Load(get func(string) string) (Config, error) {
 	}
 	cfg.Tokens = tokens
 
+	kind := strings.ToLower(text(get, "WORKER_PROVIDER", "mock"))
+	outputCeiling, standardOutput, timeoutCeiling := int64(4096), int64(2000), int64(180000)
+	if kind == "local" {
+		outputCeiling, standardOutput, timeoutCeiling = policy.MaxOutputTokens, 8192, 210000
+	}
 	lim := policy.Limits{}
 	if v, ok := integer(get, "WORKER_MAX_TASK_BYTES", 8000, &errs); ok {
 		lim.MaxTaskBytes = int(v)
@@ -125,13 +130,13 @@ func Load(get func(string) string) (Config, error) {
 	if v, ok := integer(get, "WORKER_MAX_CONTEXT_BYTES", 16000, &errs); ok {
 		lim.MaxContextBytes = int(v)
 	}
-	if v, ok := integer(get, "WORKER_MAX_OUTPUT_TOKENS", 4096, &errs); ok {
+	if v, ok := integer(get, "WORKER_MAX_OUTPUT_TOKENS", outputCeiling, &errs); ok {
 		lim.MaxOutputTokens = int(v)
 	}
 	if v, ok := integer(get, "WORKER_DEFAULT_TIMEOUT_MS", 60_000, &errs); ok {
 		lim.DefaultTimeoutMS = int(v)
 	}
-	if v, ok := integer(get, "WORKER_MAX_TIMEOUT_MS", 180_000, &errs); ok {
+	if v, ok := integer(get, "WORKER_MAX_TIMEOUT_MS", timeoutCeiling, &errs); ok {
 		lim.MaxTimeoutMS = int(v)
 	}
 	if v, ok := usd(get, "WORKER_REQUEST_LIMIT_USD", "0.05", &errs); ok {
@@ -167,7 +172,7 @@ func Load(get func(string) string) (Config, error) {
 		Name:    text(get, "WORKER_PROFILE_NAME", "default"),
 		Quality: strings.ToLower(text(get, "WORKER_PROFILE_QUALITY", policy.QualityStandard)),
 	}
-	if v, ok := integer(get, "WORKER_DEFAULT_OUTPUT_TOKENS", int64(min(2000, lim.MaxOutputTokens)), &errs); ok {
+	if v, ok := integer(get, "WORKER_DEFAULT_OUTPUT_TOKENS", min(standardOutput, int64(lim.MaxOutputTokens)), &errs); ok {
 		profile.DefaultOutputTokens = int(v)
 	}
 	switch profile.Quality {
@@ -179,7 +184,6 @@ func Load(get func(string) string) (Config, error) {
 		bad("WORKER_DEFAULT_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
 	}
 
-	kind := strings.ToLower(text(get, "WORKER_PROVIDER", "mock"))
 	cfg.Provider.Kind = kind
 	cfg.Provider.MockContent = text(get, "WORKER_MOCK_CONTENT", "mock worker result")
 	switch kind {
@@ -227,7 +231,7 @@ func Load(get func(string) string) (Config, error) {
 		if v, ok := integer(get, "WORKER_LOCAL_CONTEXT_TOKENS", 0, &errs); ok {
 			l.ContextTokens = int(v)
 		}
-		l.CallTimeout = duration(get, "WORKER_LOCAL_CALL_TIMEOUT_MS", 120_000, &errs)
+		l.CallTimeout = duration(get, "WORKER_LOCAL_CALL_TIMEOUT_MS", min(210000, int64(lim.MaxTimeoutMS)), &errs)
 		l.DialTimeout = duration(get, "WORKER_LOCAL_DIAL_TIMEOUT_MS", 2_000, &errs)
 		if l.BaseURL == "" {
 			bad("WORKER_LOCAL_BASE_URL is required for the local provider")
@@ -248,6 +252,9 @@ func Load(get func(string) string) (Config, error) {
 		}
 		profile.ReasoningEfforts = l.AllowedReasoningEfforts
 		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(l.CallTimeout.Milliseconds()))
+		if strings.TrimSpace(get("WORKER_DEFAULT_TIMEOUT_MS")) == "" {
+			lim.DefaultTimeoutMS = lim.MaxTimeoutMS
+		}
 		cfg.Provider.Local = l
 		profile.Provider = "local"
 		profile.Model = l.Model
