@@ -72,6 +72,9 @@ services:
         max-file: "3"
     networks:
       - worker-mcp-net
+      # The only way CK MCP reaches this core. Membership is limited to the two
+      # projects, so no other container on the NAS can call the worker.
+      - ck-worker-internal
 
   worker-mcp-qoder:
     profiles:
@@ -133,3 +136,7 @@ networks:
   worker-mcp-qoder-net:
     driver: bridge
     internal: true
+  # Created once by scripts/nas-network.ps1 before any compose command in either
+  # project. External so that neither project can delete the other's link.
+  ck-worker-internal:
+    external: true
