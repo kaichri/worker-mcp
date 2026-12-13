@@ -30,6 +30,7 @@ import (
 	"worker-mcp/internal/provider"
 	"worker-mcp/internal/provider/mock"
 	"worker-mcp/internal/provider/openrouter"
+	"worker-mcp/internal/provider/qoder"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -127,13 +128,14 @@ func serve(stderr io.Writer) error {
 	profile := cfg.Profile
 	profile.Cloud = prov.Cloud()
 	service, err := execute.New(execute.Config{
-		Ledger:         db,
-		Provider:       prov,
-		Profiles:       map[string]policy.Profile{profile.Name: profile},
-		DefaultProfile: profile.Name,
-		Limits:         cfg.Limits,
-		MonthLimitNano: cfg.MonthLimitNano,
-		Logger:         logger,
+		Ledger:                db,
+		Provider:              prov,
+		Profiles:              map[string]policy.Profile{profile.Name: profile},
+		DefaultProfile:        profile.Name,
+		Limits:                cfg.Limits,
+		MonthLimitNano:        cfg.MonthLimitNano,
+		MonthLimitNanoCredits: cfg.MonthLimitNanoCredits,
+		Logger:                logger,
 	})
 	if err != nil {
 		return err
@@ -230,6 +232,10 @@ func serve(stderr io.Writer) error {
 			logger.Warn("order still in flight after the settlement window; recovery closes it on the next start")
 		}
 	}
+	// Safety net: a provider owned process must not outlive the server.
+	if closer, ok := prov.(interface{ Close() }); ok {
+		closer.Close()
+	}
 	logger.Info("shutdown complete")
 	return nil
 }
@@ -257,6 +263,8 @@ func buildProvider(cfg config.Config) (provider.Provider, error) {
 		}), nil
 	case "openrouter":
 		return openrouter.New(cfg.Provider.OpenRouter)
+	case "qoder":
+		return qoder.New(cfg.Provider.Qoder)
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", cfg.Provider.Kind)
 	}
@@ -381,6 +389,9 @@ func runVerify(args []string, stdout io.Writer) error {
 	}
 	for _, window := range sortedKeys(summary.BoundByWindow) {
 		fmt.Fprintf(stdout, "bound_%s_nano=%d\n", window, summary.BoundByWindow[window])
+	}
+	for _, window := range sortedKeys(summary.BoundCreditsByWindow) {
+		fmt.Fprintf(stdout, "bound_credits_%s_nano=%d\n", window, summary.BoundCreditsByWindow[window])
 	}
 	for _, block := range summary.ActiveBlocks {
 		fmt.Fprintf(stdout, "block=%s/%s reason=%q created=%s\n",

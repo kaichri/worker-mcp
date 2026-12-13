@@ -13,6 +13,7 @@ import (
 	"worker-mcp/internal/money"
 	"worker-mcp/internal/policy"
 	"worker-mcp/internal/provider/openrouter"
+	"worker-mcp/internal/provider/qoder"
 )
 
 // DefaultDBPath is the ledger location inside the container.
@@ -20,23 +21,24 @@ const DefaultDBPath = "/data/worker.sqlite3"
 
 // Config is the fully validated runtime configuration.
 type Config struct {
-	ListenAddr          string
-	HealthAddr          string
-	DBPath              string
-	LogLevel            string
-	ShutdownGrace       time.Duration
-	SessionTimeout      time.Duration
-	MaxRequestBodyBytes int64
-	AllowedHosts        []string
-	AllowedOrigins      []string
-	RateLimit           int
-	OrderRateLimit      int
-	RateWindow          time.Duration
-	Tokens              []auth.Entry
-	Limits              policy.Limits
-	MonthLimitNano      int64
-	Profile             policy.Profile
-	Provider            Provider
+	ListenAddr            string
+	HealthAddr            string
+	DBPath                string
+	LogLevel              string
+	ShutdownGrace         time.Duration
+	SessionTimeout        time.Duration
+	MaxRequestBodyBytes   int64
+	AllowedHosts          []string
+	AllowedOrigins        []string
+	RateLimit             int
+	OrderRateLimit        int
+	RateWindow            time.Duration
+	Tokens                []auth.Entry
+	Limits                policy.Limits
+	MonthLimitNano        int64
+	MonthLimitNanoCredits int64
+	Profile               policy.Profile
+	Provider              Provider
 }
 
 // Provider selects and configures the single inference route.
@@ -45,6 +47,7 @@ type Provider struct {
 	MockContent string
 	Mock        Mock
 	OpenRouter  openrouter.Config
+	Qoder       qoder.Config
 }
 
 // Mock is the deterministic local provider configuration.
@@ -143,6 +146,15 @@ func Load(get func(string) string) (Config, error) {
 			bad("WORKER_MONTH_LIMIT_USD must be at least the request limit")
 		}
 		cfg.MonthLimitNano = v
+	}
+	// Credits are a separate unit with separate limits. A credit billed route
+	// requires both limits; without them no order may be accepted.
+	if v, ok := credits(get, "WORKER_REQUEST_LIMIT_CREDITS", "", &errs); ok {
+		lim.RequestLimitNanoCredits = v
+		cfg.Limits = lim
+	}
+	if v, ok := credits(get, "WORKER_MONTH_LIMIT_CREDITS", "", &errs); ok {
+		cfg.MonthLimitNanoCredits = v
 	}
 
 	profile := policy.Profile{
@@ -259,8 +271,85 @@ func Load(get func(string) string) (Config, error) {
 		cfg.Provider.OpenRouter = or
 		profile.Provider = "openrouter"
 		profile.Model = or.Model
+	case "qoder":
+		// The route stays disabled by default. A real Qoder route is only
+		// enabled by an explicit operator decision.
+		if !boolean(get, "WORKER_QODER_ENABLED", false) {
+			bad("WORKER_QODER_ENABLED must be true for the qoder provider")
+			break
+		}
+		token := ""
+		if path := strings.TrimSpace(get("WORKER_QODER_TOKEN_FILE")); path != "" {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				bad("WORKER_QODER_TOKEN_FILE is not readable")
+			} else {
+				token = strings.TrimSpace(string(raw))
+			}
+		}
+		q := qoder.Config{
+			CLIPath:        strings.TrimSpace(get("WORKER_QODER_CLI")),
+			CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
+			SettingsPath:   strings.TrimSpace(get("WORKER_QODER_SETTINGS")),
+			SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
+			Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
+			ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
+			Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
+			Efforts:        list(get, "WORKER_QODER_EFFORTS", nil),
+			JobRoot:        text(get, "WORKER_QODER_JOB_ROOT", "/tmp/worker-qoder"),
+			Token:          token,
+		}
+		if v, ok := integer(get, "WORKER_QODER_MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), &errs); ok {
+			if v < 1 || int(v) > lim.MaxOutputTokens {
+				bad("WORKER_QODER_MAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
+			} else {
+				q.MaxOutputTokens = int(v)
+			}
+		}
+		if v, ok := credits(get, "WORKER_QODER_CREDIT_BOUND", "", &errs); ok {
+			q.CreditBoundNano = v
+		}
+		q.ResultTimeout = duration(get, "WORKER_QODER_RESULT_TIMEOUT_MS", 60_000, &errs)
+		q.CleanupTimeout = duration(get, "WORKER_QODER_CLEANUP_TIMEOUT_MS", 30_000, &errs)
+		q.KillGrace = duration(get, "WORKER_QODER_KILL_GRACE_MS", 3_000, &errs)
+		if v, ok := integer(get, "WORKER_QODER_MAX_STDOUT_BYTES", 1<<20, &errs); ok {
+			q.MaxStdoutBytes = v
+		}
+		if v, ok := integer(get, "WORKER_QODER_MAX_RESULT_BYTES", 256<<10, &errs); ok {
+			q.MaxResultBytes = int(v)
+		}
+		if q.CLIPath == "" || q.SettingsPath == "" {
+			bad("WORKER_QODER_CLI and WORKER_QODER_SETTINGS are required")
+		}
+		if len(q.CLISHA256) != 64 || len(q.SettingsSHA256) != 64 {
+			bad("WORKER_QODER_CLI_SHA256 and WORKER_QODER_SETTINGS_SHA256 must be 64 hex characters")
+		}
+		if q.Model == "" {
+			bad("WORKER_QODER_MODEL is required")
+		}
+		if q.Effort == "" || !containsString(q.Efforts, q.Effort) {
+			bad("WORKER_QODER_EFFORT must be listed in WORKER_QODER_EFFORTS")
+		}
+		if q.Token == "" {
+			bad("WORKER_QODER_TOKEN_FILE is required")
+		}
+		if q.CreditBoundNano <= 0 {
+			bad("WORKER_QODER_CREDIT_BOUND must be positive")
+		}
+		if lim.RequestLimitNanoCredits <= 0 {
+			bad("WORKER_REQUEST_LIMIT_CREDITS must be positive for the qoder provider")
+		}
+		if cfg.MonthLimitNanoCredits < lim.RequestLimitNanoCredits {
+			bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
+		}
+		if q.CreditBoundNano > lim.RequestLimitNanoCredits {
+			bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
+		}
+		cfg.Provider.Qoder = q
+		profile.Provider = "qoder"
+		profile.Model = q.Model
 	default:
-		bad("WORKER_PROVIDER must be mock or openrouter")
+		bad("WORKER_PROVIDER must be mock, openrouter or qoder")
 	}
 	cfg.Profile = profile
 
@@ -352,6 +441,31 @@ func usd(get func(string) string, key, fallback string, errs *[]string) (int64, 
 		return 0, false
 	}
 	return v, true
+}
+
+func credits(get func(string) string, key, fallback string, errs *[]string) (int64, bool) {
+	raw := strings.TrimSpace(get(key))
+	if raw == "" {
+		raw = fallback
+	}
+	if raw == "" {
+		return 0, true
+	}
+	v, err := money.ParseCredits(raw)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("%s must be a non-negative decimal", key))
+		return 0, false
+	}
+	return v, true
+}
+
+func containsString(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 func boolean(get func(string) string, key string, fallback bool) bool {
