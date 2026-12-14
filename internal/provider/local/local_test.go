@@ -683,3 +683,173 @@ func TestInferPhase2EffortOverrideAndReportedReasoning(t *testing.T) {
 		t.Fatalf("unapproved override reached the engine: %+v", perr)
 	}
 }
+
+// TestProbePicksTheLoadedAllowedModel covers the allowlist for endpoints that
+// change engines: the probe picks the allowed model that the catalog reports
+// as loaded, in the configured order, and the inference uses it.
+func TestProbePicksTheLoadedAllowedModel(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = `{"data":[{"id":"basalt-8b","status":{"value":"unloaded"}},` +
+		`{"id":"maya-12b","status":{"value":"loaded"}}]}`
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = ""
+		cfg.Models = []string{"basalt-8b", "maya-12b"}
+	})
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stub.chatBody = answerJSON("maya-12b", "42")
+	res, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, head := stub.chatRequest()
+	_ = head
+	if !strings.Contains(string(body), `"model":"maya-12b"`) {
+		t.Fatalf("the inference did not use the loaded allowed model: %s", body)
+	}
+	if res.ActualModel != "maya-12b" {
+		t.Fatalf("actual model = %q", res.ActualModel)
+	}
+}
+
+// TestProbeFollowsAnEngineChange covers the engine swap on the same endpoint:
+// after the catalog changes, the next probe chooses the new engine and the
+// inference follows it without a new adapter.
+func TestProbeFollowsAnEngineChange(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = ""
+		cfg.Models = []string{testModel, "maya-12b"}
+	})
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stub.catalog = catalogJSON("maya-12b", "maya", 262144)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stub.chatBody = answerJSON("maya-12b", "42")
+	res, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActualModel != "maya-12b" {
+		t.Fatalf("the adapter did not follow the engine change: %q", res.ActualModel)
+	}
+}
+
+// TestInferRejectsAModelOutsideTheAllowlist is the negative engine-change
+// test: an endpoint that answers with an unconfigured model is refused even
+// though the allowlist contains other models.
+func TestInferRejectsAModelOutsideTheAllowlist(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	stub.chatBody = answerJSON("intruder-9b", "42")
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Models = []string{testModel, "maya-12b"}
+	})
+	if _, err := adapter.Infer(context.Background(), request()); err == nil {
+		t.Fatal("an unconfigured answer model was accepted")
+	}
+}
+
+// TestCapabilitiesDeclareTheStopSemantics checks the capability contract of the
+// local route: ambiguous stop by default, distinct on operator decision, and
+// the limits from the configuration.
+func TestCapabilitiesDeclareTheStopSemantics(t *testing.T) {
+	_, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, nil)
+	caps := adapter.Capabilities()
+	if caps.ReasonSemantics("stop") != provider.FinishAmbiguous {
+		t.Fatalf("stop semantics = %q, want ambiguous by default", caps.ReasonSemantics("stop"))
+	}
+	if caps.ReasonSemantics("length") != provider.FinishDistinct {
+		t.Fatalf("length semantics = %q", caps.ReasonSemantics("length"))
+	}
+	if caps.ContextTokens != 262144 || !caps.ReportsInputTokens || !caps.ReportsOutputTokens {
+		t.Fatalf("limits and usage claims are wrong: %+v", caps)
+	}
+	if caps.SupportsEffort("high") || len(caps.ReasoningEfforts) != 0 {
+		t.Fatalf("an unconfigured route must not claim efforts: %+v", caps.ReasoningEfforts)
+	}
+
+	distinct := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.StopSemantics = StopDistinct
+		cfg.AllowedReasoningEfforts = []string{"low"}
+	})
+	if distinct.Capabilities().ReasonSemantics("stop") != provider.FinishDistinct {
+		t.Fatal("declared distinct stop was not carried")
+	}
+	if !distinct.Capabilities().SupportsEffort("low") {
+		t.Fatal("declared effort was not carried")
+	}
+}
+
+// TestAllowlistRouteAdoptsTheSmallerReportedContext covers the model specific
+// context bound: the chosen engine reports a smaller window than the route
+// bound, the route adopts it instead of refusing, and an order that only fits
+// the larger window is refused before anything is sent.
+func TestAllowlistRouteAdoptsTheSmallerReportedContext(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = `{"data":[{"id":"maya-12b","object":"model","meta":{"n_ctx":132096}}]}`
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = ""
+		cfg.Models = []string{"maya-12b"}
+		cfg.ContextTokens = 262144
+	})
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := adapter.Capabilities().ContextTokens; got != 132096 {
+		t.Fatalf("capabilities context = %d, want the reported 132096", got)
+	}
+	req := request()
+	req.MaxOutputTokens = 200000
+	if _, err := adapter.Infer(context.Background(), req); err == nil {
+		t.Fatal("an order beyond the reported window was accepted")
+	}
+	if adapter.Chats() != 0 {
+		t.Fatalf("the refused order reached the endpoint: %d chats", adapter.Chats())
+	}
+	// The fixed model keeps the strict v0.0.5 refusal for a misconfigured bound.
+	stub2, endpoint2 := newStub(t)
+	stub2.catalog = catalogJSON(testModel, "basalt", 4096)
+	fixed := newTestAdapter(t, endpoint2, func(cfg *Config) {
+		cfg.ContextTokens = 262144
+	})
+	if _, err := fixed.Quota(context.Background()); err == nil {
+		t.Fatal("a fixed model with an oversized bound was accepted")
+	}
+}
+
+// TestEngineSwapBetweenProbeAndInfer covers the model change between the
+// availability probe and the inference without a new probe: the request goes
+// to the last chosen engine, and an answer from another allowed engine is
+// accepted with its reported identity while a foreign model is refused.
+func TestEngineSwapBetweenProbeAndInfer(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = ""
+		cfg.Models = []string{testModel, "maya-12b"}
+	})
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The engine swaps without a new probe.
+	stub.catalog = catalogJSON("maya-12b", "maya", 262144)
+	stub.chatBody = answerJSON("maya-12b", "42")
+	res, err := adapter.Infer(context.Background(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActualModel != "maya-12b" {
+		t.Fatalf("actual model = %q, want the answering engine", res.ActualModel)
+	}
+	stub.chatBody = answerJSON("intruder-9b", "42")
+	if _, err := adapter.Infer(context.Background(), request()); err == nil {
+		t.Fatal("a foreign engine answer was accepted")
+	}
+}

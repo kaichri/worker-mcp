@@ -9,6 +9,7 @@ import (
 
 	"worker-mcp/internal/auth"
 	"worker-mcp/internal/policy"
+	"worker-mcp/internal/provider/local"
 )
 
 func env(pairs map[string]string) func(string) string {
@@ -205,5 +206,129 @@ func TestLoadReadsAPIKeyFile(t *testing.T) {
 	pairs["WORKER_OR_API_KEY_FILE"] = filepath.Join(t.TempDir(), "missing")
 	if _, err := Load(env(pairs)); err == nil {
 		t.Error("an unreadable key file was accepted")
+	}
+}
+
+func localRouteEnv() map[string]string {
+	e := baseEnv()
+	e["WORKER_PROVIDER"] = "local"
+	e["WORKER_LOCAL_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_LOCAL_MODEL"] = "basalt-1"
+	e["WORKER_LOCAL_CONTEXT_TOKENS"] = "262144"
+	return e
+}
+
+// TestRoutesModeParsesRoutes covers the multi-route configuration: two local
+// routes with their own endpoints and one disabled cloud slot, the dynamic
+// default profile with the best pool quality and the union of the efforts.
+func TestRoutesModeParsesRoutes(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "basalt, maya, cloud-slot"
+	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_BASALT_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_BASALT_CONTEXT_TOKENS"] = "262144"
+	e["WORKER_ROUTE_BASALT_QUALITY"] = "standard"
+	e["WORKER_ROUTE_MAYA_BASE_URL"] = "http://127.0.0.1:8081/v1"
+	e["WORKER_ROUTE_MAYA_MODELS"] = "maya-12b, maya-9b"
+	e["WORKER_ROUTE_MAYA_CONTEXT_TOKENS"] = "132096"
+	e["WORKER_ROUTE_MAYA_QUALITY"] = "high"
+	e["WORKER_ROUTE_MAYA_ALLOWED_REASONING_EFFORTS"] = "low, high"
+	e["WORKER_ROUTE_MAYA_PRIORITY"] = "10"
+	e["WORKER_ROUTE_CLOUD_SLOT_KIND"] = "openrouter"
+	e["WORKER_ROUTE_CLOUD_SLOT_ENABLED"] = "false"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.RoutesMode || len(cfg.Routes) != 2 {
+		t.Fatalf("routes = %+v (mode %v)", cfg.Routes, cfg.RoutesMode)
+	}
+	basalt, maya := cfg.Routes[0], cfg.Routes[1]
+	if basalt.Name != "basalt" || !basalt.Enabled || !basalt.Pool ||
+		basalt.Local.Model != "basalt-1" || basalt.Local.ContextTokens != 262144 {
+		t.Errorf("basalt route is wrong: %+v", basalt)
+	}
+	if basalt.Local.StopSemantics != local.StopAmbiguous {
+		t.Errorf("stop semantics = %q, want the ambiguous default", basalt.Local.StopSemantics)
+	}
+	if maya.Local.Models[0] != "maya-12b" || maya.Model != "maya-12b" ||
+		maya.Quality != policy.QualityHigh || maya.Priority != 10 {
+		t.Errorf("maya route is wrong: %+v", maya)
+	}
+	if maya.Local.AllowedReasoningEfforts[0] != "low" || maya.Local.AllowedReasoningEfforts[1] != "high" {
+		t.Errorf("efforts are wrong: %+v", maya.Local.AllowedReasoningEfforts)
+	}
+	if cfg.Profile.Provider != "" || cfg.Profile.Quality != policy.QualityHigh {
+		t.Errorf("the dynamic profile did not adopt the best pool quality: %+v", cfg.Profile)
+	}
+	if len(cfg.Profile.ReasoningEfforts) != 2 {
+		t.Errorf("the dynamic profile did not adopt the efforts: %+v", cfg.Profile.ReasoningEfforts)
+	}
+	if cfg.Profile.DefaultOutputTokens != 8192 {
+		t.Errorf("the routed default output tokens changed: %d", cfg.Profile.DefaultOutputTokens)
+	}
+}
+
+// TestRoutesModeRefusesAnEnabledCloudRoute is the negative activation test:
+// cloud kinds are recognized but cannot be enabled in this phase.
+func TestRoutesModeRefusesAnEnabledCloudRoute(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "basalt"
+	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_BASALT_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_BASALT_CONTEXT_TOKENS"] = "262144"
+	cfg, err := Load(env(e))
+	if err != nil || len(cfg.Routes) != 1 {
+		t.Fatalf("a single local route failed: %v, %v", cfg, err)
+	}
+
+	e["WORKER_ROUTES"] = "basalt, cloud"
+	e["WORKER_ROUTE_CLOUD_KIND"] = "qoder"
+	e["WORKER_ROUTE_CLOUD_ENABLED"] = "true"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "cloud activation") {
+		t.Fatalf("an enabled cloud route was accepted: %v", err)
+	}
+}
+
+// TestRoutesModeRejectsBadRouteNamesAndDuplicateEndpoints covers the route
+// table hygiene.
+func TestRoutesModeRejectsBadRouteNames(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "Bad Route"
+	e["WORKER_ROUTE_BAD_ROUTE_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	if _, err := Load(env(e)); err == nil {
+		t.Fatal("an invalid route name was accepted")
+	}
+	e["WORKER_ROUTES"] = "basalt,basalt"
+	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_BASALT_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_BASALT_CONTEXT_TOKENS"] = "262144"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Fatalf("a duplicate route name was accepted: %v", err)
+	}
+}
+
+// TestLegacyLocalStopSemantics covers the legacy provider mode: the stop
+// reading is configurable and defaults to the conservative ambiguous value.
+func TestLegacyLocalStopSemantics(t *testing.T) {
+	e := localRouteEnv()
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provider.Local.StopSemantics != local.StopAmbiguous {
+		t.Fatalf("legacy stop semantics = %q, want ambiguous by default", cfg.Provider.Local.StopSemantics)
+	}
+	e["WORKER_LOCAL_STOP_SEMANTICS"] = "distinct"
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provider.Local.StopSemantics != local.StopDistinct {
+		t.Fatalf("legacy stop semantics = %q, want distinct", cfg.Provider.Local.StopSemantics)
+	}
+	e["WORKER_LOCAL_STOP_SEMANTICS"] = "maybe"
+	if _, err := Load(env(e)); err == nil {
+		t.Fatal("an unknown stop semantics was accepted")
 	}
 }

@@ -4,6 +4,39 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
+## v0.0.6 Phase 1 — Pool und Capability-Vertrag (Arbeitszweig, 14.12.2026)
+
+Nicht produktiv gesetzt; [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md).
+
+**Generischer Provider-Capability-Vertrag.** Adapter können
+Abschlussgründe mit Semantik (eindeutig oder mehrdeutig), Kontext- und
+Ausgabegrenzen, Reasoning-Level und Usage-Felder bestätigt ausweisen; nicht
+bestätigte Fähigkeiten erscheinen namentlich als unbekannt. Ein mehrdeutiges
+`stop` (Basalt-Befund) lässt eine leere Antwort als Abschneiden statt als
+leeres Ergebnis klassifizieren; nicht leere Antworten bleiben nutzbar
+(`status: ok`, v0.0.5-kompatibel), tragen aber die ausdrückliche Unsicherheit,
+dass ein Abbruch nicht ausgeschlossen ist. Routen ohne Vertrag behalten das
+v0.0.5-Verhalten. Der lokale Adapter legt `stop` standardmäßig als mehrdeutig
+aus.
+
+**Dynamisches Routing über mehrere Endpunkte.** Neuer Routenmodus über
+`WORKER_ROUTES`: mehrere lokale Endpunkte mit je eigenem Profil, Priorität,
+Kostenrang und Qualität; die Auswahl ist eine deterministische Funktion aus
+Auftrag und Pool-Snapshot (100 Wiederholungen im Test). Modell-Allowlisten
+unterstützen wechselnde Engines am selben Endpoint, insbesondere Basalt und
+Maya; die Probe wählt das geladene erlaubte Modell, die Inferenz prüft die
+Antwort gegen die Allowliste. Im Allowlisten-Modus bindet der kleinere der
+konfigurierten und des vom Katalog gemeldeten Kontexts. Hintergrundproben und
+Fail-fast erkennen ausgeschaltete Rechner und gestoppte Engines; veraltete
+„verfügbar“-Stände blockieren die Auswahl nicht, der Preflight des Auftrags
+bricht vor dem Versand ab. Ledger-Routensperren werden im Pool beachtet und
+nach der Freigabe wieder freigegeben. Cloud-Routen (OpenRouter, Qoder) sind im
+Routenmodus erkennbar, aber nicht aktivierbar und niemals im dynamischen Pool.
+Der v0.0.5-Einzelprovider bleibt als eine gepinnte Route erhalten und
+unverändert. Die Race-Qualifikation lief im lokalen Linux-Docker-Testcontainer
+(`-race`, alle 20 Pakete grün) und fand ein reales Datenrennen in der
+Pool-Auswahl, das behoben ist.
+
 ## v0.0.5 — 13.12.2026
 
 Dienststand nach dem Umschalten: Quelle `07063f3`, Image

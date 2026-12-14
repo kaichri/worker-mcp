@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +43,36 @@ type Config struct {
 	MonthLimitNanoCredits int64
 	Profile               policy.Profile
 	Provider              Provider
+	// RoutesMode is true when WORKER_ROUTES configures several routes. The
+	// single Provider configuration is then ignored.
+	RoutesMode bool
+	Routes     []Route
 }
+
+// Route is one configured inference route of the multi-route mode. Every
+// enabled route gets a pinned profile with its own name; the default profile
+// dynamically selects among the routes that are pool members.
+type Route struct {
+	Name     string
+	Kind     string
+	Enabled  bool
+	Pool     bool
+	Quality  string
+	Priority int
+	CostRank int
+	Model    string
+	Local    local.Config
+}
+
+// RouteKind values of the multi-route mode.
+const (
+	RouteKindLocal = "local"
+	// RouteKindOpenRouter and RouteKindQoder are recognized so that a route
+	// slot can be reserved, but they cannot be enabled in this phase: the
+	// cloud activation needs its own operator release.
+	RouteKindOpenRouter = "openrouter"
+	RouteKindQoder      = "qoder"
+)
 
 // Provider selects and configures the single inference route.
 type Provider struct {
@@ -118,9 +149,12 @@ func Load(get func(string) string) (Config, error) {
 	}
 	cfg.Tokens = tokens
 
+	routeNames := list(get, "WORKER_ROUTES", nil)
+	cfg.RoutesMode = len(routeNames) > 0
+
 	kind := strings.ToLower(text(get, "WORKER_PROVIDER", "mock"))
 	outputCeiling, standardOutput, timeoutCeiling := int64(4096), int64(2000), int64(180000)
-	if kind == "local" {
+	if kind == "local" || cfg.RoutesMode {
 		outputCeiling, standardOutput, timeoutCeiling = policy.MaxOutputTokens, 8192, 210000
 	}
 	lim := policy.Limits{}
@@ -184,214 +218,229 @@ func Load(get func(string) string) (Config, error) {
 		bad("WORKER_DEFAULT_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
 	}
 
-	cfg.Provider.Kind = kind
-	cfg.Provider.MockContent = text(get, "WORKER_MOCK_CONTENT", "mock worker result")
-	switch kind {
-	case "mock":
-		mock := Mock{Verified: true}
-		if v, ok := integer(get, "WORKER_MOCK_INPUT_TOKENS", 120, &errs); ok {
-			mock.InputTokens = v
-		}
-		if v, ok := integer(get, "WORKER_MOCK_OUTPUT_TOKENS", 80, &errs); ok {
-			mock.OutputTokens = v
-		}
-		if v, ok := usd(get, "WORKER_MOCK_COST_USD", "0.0002", &errs); ok {
-			mock.CostNano = v
-		}
-		if v, ok := usd(get, "WORKER_MOCK_BOUND_USD", "0.01", &errs); ok {
-			mock.BoundNano = v
-		}
-		if v, ok := usd(get, "WORKER_MOCK_QUOTA_REMAINING_USD", "1", &errs); ok {
-			mock.QuotaRemaining = v
-		}
-		if v, ok := integer(get, "WORKER_MOCK_DELAY_MS", 0, &errs); ok {
-			if v < 0 || v > 60_000 {
-				bad("WORKER_MOCK_DELAY_MS must be between 0 and 60000")
-			} else {
-				mock.DelayMS = int(v)
+	if cfg.RoutesMode {
+		cfg.Routes, profile = loadRoutes(get, routeNames, lim, profile, &errs)
+		cfg.Limits = lim
+	} else {
+		cfg.Provider.Kind = kind
+		cfg.Provider.MockContent = text(get, "WORKER_MOCK_CONTENT", "mock worker result")
+		switch kind {
+		case "mock":
+			mock := Mock{Verified: true}
+			if v, ok := integer(get, "WORKER_MOCK_INPUT_TOKENS", 120, &errs); ok {
+				mock.InputTokens = v
 			}
-		}
-		if mock.BoundNano < mock.CostNano {
-			bad("WORKER_MOCK_BOUND_USD must be at least WORKER_MOCK_COST_USD")
-		}
-		if mock.QuotaRemaining < mock.BoundNano {
-			bad("WORKER_MOCK_QUOTA_REMAINING_USD must be at least the mock bound")
-		}
-		cfg.Provider.Mock = mock
-		profile.Provider = "mock"
-		profile.Model = text(get, "WORKER_MOCK_MODEL", "mock-model")
-	case "local":
-		l := local.Config{
-			BaseURL:                 strings.TrimSpace(get("WORKER_LOCAL_BASE_URL")),
-			Model:                   strings.TrimSpace(get("WORKER_LOCAL_MODEL")),
-			ReasoningEffort:         strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_REASONING_EFFORT"))),
-			AllowedNets:             list(get, "WORKER_LOCAL_ALLOWED_NETS", nil),
-			AllowedReasoningEfforts: list(get, "WORKER_LOCAL_ALLOWED_REASONING_EFFORTS", nil),
-		}
-		if v, ok := integer(get, "WORKER_LOCAL_CONTEXT_TOKENS", 0, &errs); ok {
-			l.ContextTokens = int(v)
-		}
-		l.CallTimeout = duration(get, "WORKER_LOCAL_CALL_TIMEOUT_MS", min(210000, int64(lim.MaxTimeoutMS)), &errs)
-		l.DialTimeout = duration(get, "WORKER_LOCAL_DIAL_TIMEOUT_MS", 2_000, &errs)
-		if l.BaseURL == "" {
-			bad("WORKER_LOCAL_BASE_URL is required for the local provider")
-		}
-		if l.Model == "" {
-			bad("WORKER_LOCAL_MODEL is required for the local provider")
-		}
-		if l.ContextTokens < 1 {
-			bad("WORKER_LOCAL_CONTEXT_TOKENS is required for the local provider")
-		}
-		if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
-			bad("WORKER_LOCAL_CALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS")
-		}
-		for _, effort := range l.AllowedReasoningEfforts {
-			if !local.SupportsReasoningEffort(effort) {
-				bad("WORKER_LOCAL_ALLOWED_REASONING_EFFORTS contains an unsupported level")
+			if v, ok := integer(get, "WORKER_MOCK_OUTPUT_TOKENS", 80, &errs); ok {
+				mock.OutputTokens = v
 			}
-		}
-		profile.ReasoningEfforts = l.AllowedReasoningEfforts
-		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(l.CallTimeout.Milliseconds()))
-		if strings.TrimSpace(get("WORKER_DEFAULT_TIMEOUT_MS")) == "" {
-			lim.DefaultTimeoutMS = lim.MaxTimeoutMS
-		}
-		cfg.Provider.Local = l
-		profile.Provider = "local"
-		profile.Model = l.Model
-	case "openrouter":
-		apiKey := strings.TrimSpace(get("WORKER_OR_API_KEY"))
-		if apiKey == "" {
-			if path := strings.TrimSpace(get("WORKER_OR_API_KEY_FILE")); path != "" {
-				raw, err := os.ReadFile(path)
-				if err != nil {
-					bad("WORKER_OR_API_KEY_FILE is not readable")
+			if v, ok := usd(get, "WORKER_MOCK_COST_USD", "0.0002", &errs); ok {
+				mock.CostNano = v
+			}
+			if v, ok := usd(get, "WORKER_MOCK_BOUND_USD", "0.01", &errs); ok {
+				mock.BoundNano = v
+			}
+			if v, ok := usd(get, "WORKER_MOCK_QUOTA_REMAINING_USD", "1", &errs); ok {
+				mock.QuotaRemaining = v
+			}
+			if v, ok := integer(get, "WORKER_MOCK_DELAY_MS", 0, &errs); ok {
+				if v < 0 || v > 60_000 {
+					bad("WORKER_MOCK_DELAY_MS must be between 0 and 60000")
 				} else {
-					apiKey = strings.TrimSpace(string(raw))
+					mock.DelayMS = int(v)
 				}
 			}
-		}
-		or := openrouter.Config{
-			BaseURL:         text(get, "WORKER_OR_BASE_URL", ""),
-			APIKey:          apiKey,
-			Model:           strings.TrimSpace(get("WORKER_OR_MODEL")),
-			Subprovider:     strings.TrimSpace(get("WORKER_OR_SUBPROVIDER")),
-			ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_OR_REASONING_EFFORT"))),
-			AllowInsecure:   boolean(get, "WORKER_OR_ALLOW_INSECURE", false),
-		}
-		if v, ok := integer(get, "WORKER_OR_PRICE_INPUT_NANO_PER_MTOK", 0, &errs); ok {
-			or.PriceInputNanoPerMTok = v
-		}
-		if v, ok := integer(get, "WORKER_OR_PRICE_OUTPUT_NANO_PER_MTOK", 0, &errs); ok {
-			or.PriceOutputNanoPerMTok = v
-		}
-		if v, ok := integer(get, "WORKER_OR_PRICE_REQUEST_NANO", 0, &errs); ok {
-			or.PriceRequestNano = v
-		}
-		if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 64, &errs); ok {
-			or.InputOverheadTokens = int(v)
-		}
-		if v, ok := integer(get, "WORKER_OR_REASONING_OUTPUT_BOUND", 0, &errs); ok {
-			or.ReasoningOutputBound = int(v)
-		}
-		or.CallTimeout = duration(get, "WORKER_OR_CALL_TIMEOUT_MS", 30_000, &errs)
-		if or.APIKey == "" {
-			bad("WORKER_OR_API_KEY or WORKER_OR_API_KEY_FILE is required for the openrouter provider")
-		}
-		if or.Model == "" {
-			bad("WORKER_OR_MODEL is required for the openrouter provider")
-		}
-		if or.Subprovider == "" {
-			bad("WORKER_OR_SUBPROVIDER is required for the openrouter provider")
-		}
-		if or.PriceInputNanoPerMTok <= 0 || or.PriceOutputNanoPerMTok <= 0 {
-			bad("openrouter prices must be positive so that a cost bound is enforceable")
-		}
-		if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
-			bad("openrouter overhead values must not be negative")
-		}
-		if or.InputOverheadTokens < openrouter.MinInputOverheadTokens {
-			bad("WORKER_OR_INPUT_OVERHEAD_TOKENS must be at least %d so that a cost bound is enforceable",
-				openrouter.MinInputOverheadTokens)
-		}
-		if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
-			bad("WORKER_OR_REASONING_EFFORT needs a positive WORKER_OR_REASONING_OUTPUT_BOUND")
-		}
-		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(or.CallTimeout.Milliseconds()))
-		cfg.Provider.OpenRouter = or
-		profile.Provider = "openrouter"
-		profile.Model = or.Model
-	case "qoder":
-		// The route stays disabled by default. A real Qoder route is only
-		// enabled by an explicit operator decision.
-		if !boolean(get, "WORKER_QODER_ENABLED", false) {
-			bad("WORKER_QODER_ENABLED must be true for the qoder provider")
-			break
-		}
-		// The core neither knows the runtime nor holds its access token. A core
-		// environment that carries these values is a deployment mistake.
-		for _, key := range []string{
-			"WORKER_QODER_TOKEN_FILE", "WORKER_QODER_CLI", "WORKER_QODER_SETTINGS",
-		} {
-			if strings.TrimSpace(get(key)) != "" {
-				bad("%s belongs into the adapter container, not into the core", key)
+			if mock.BoundNano < mock.CostNano {
+				bad("WORKER_MOCK_BOUND_USD must be at least WORKER_MOCK_COST_USD")
 			}
-		}
-		q := qoderclient.Config{
-			SocketPath: text(get, "WORKER_QODER_SOCKET", qoderapi.DefaultSocketPath),
-			SecretFile: strings.TrimSpace(get("WORKER_QODER_SECRET_FILE")),
-			Expect: qoderclient.Expect{
-				Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
-				ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
-				Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
-				CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
-				SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
-			},
-		}
-		if v, ok := integer(get, "WORKER_QODER_MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), &errs); ok {
-			if v < 1 || int(v) > lim.MaxOutputTokens {
-				bad("WORKER_QODER_MAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
-			} else {
-				q.Expect.MaxOutputTokens = int(v)
+			if mock.QuotaRemaining < mock.BoundNano {
+				bad("WORKER_MOCK_QUOTA_REMAINING_USD must be at least the mock bound")
 			}
+			cfg.Provider.Mock = mock
+			profile.Provider = "mock"
+			profile.Model = text(get, "WORKER_MOCK_MODEL", "mock-model")
+		case "local":
+			l := local.Config{
+				BaseURL:                 strings.TrimSpace(get("WORKER_LOCAL_BASE_URL")),
+				Model:                   strings.TrimSpace(get("WORKER_LOCAL_MODEL")),
+				ReasoningEffort:         strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_REASONING_EFFORT"))),
+				AllowedNets:             list(get, "WORKER_LOCAL_ALLOWED_NETS", nil),
+				AllowedReasoningEfforts: list(get, "WORKER_LOCAL_ALLOWED_REASONING_EFFORTS", nil),
+			}
+			if v, ok := integer(get, "WORKER_LOCAL_CONTEXT_TOKENS", 0, &errs); ok {
+				l.ContextTokens = int(v)
+			}
+			l.CallTimeout = duration(get, "WORKER_LOCAL_CALL_TIMEOUT_MS", min(210000, int64(lim.MaxTimeoutMS)), &errs)
+			l.DialTimeout = duration(get, "WORKER_LOCAL_DIAL_TIMEOUT_MS", 2_000, &errs)
+			switch strings.ToLower(strings.TrimSpace(get("WORKER_LOCAL_STOP_SEMANTICS"))) {
+			case "":
+				l.StopSemantics = local.StopAmbiguous
+			case local.StopDistinct:
+				l.StopSemantics = local.StopDistinct
+			case local.StopAmbiguous:
+				l.StopSemantics = local.StopAmbiguous
+			default:
+				bad("WORKER_LOCAL_STOP_SEMANTICS must be distinct or ambiguous")
+			}
+			if l.BaseURL == "" {
+				bad("WORKER_LOCAL_BASE_URL is required for the local provider")
+			}
+			if l.Model == "" {
+				bad("WORKER_LOCAL_MODEL is required for the local provider")
+			}
+			if l.ContextTokens < 1 {
+				bad("WORKER_LOCAL_CONTEXT_TOKENS is required for the local provider")
+			}
+			if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
+				bad("WORKER_LOCAL_CALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS")
+			}
+			for _, effort := range l.AllowedReasoningEfforts {
+				if !local.SupportsReasoningEffort(effort) {
+					bad("WORKER_LOCAL_ALLOWED_REASONING_EFFORTS contains an unsupported level")
+				}
+			}
+			profile.ReasoningEfforts = l.AllowedReasoningEfforts
+			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(l.CallTimeout.Milliseconds()))
+			if strings.TrimSpace(get("WORKER_DEFAULT_TIMEOUT_MS")) == "" {
+				lim.DefaultTimeoutMS = lim.MaxTimeoutMS
+			}
+			cfg.Provider.Local = l
+			profile.Provider = "local"
+			profile.Model = l.Model
+		case "openrouter":
+			apiKey := strings.TrimSpace(get("WORKER_OR_API_KEY"))
+			if apiKey == "" {
+				if path := strings.TrimSpace(get("WORKER_OR_API_KEY_FILE")); path != "" {
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						bad("WORKER_OR_API_KEY_FILE is not readable")
+					} else {
+						apiKey = strings.TrimSpace(string(raw))
+					}
+				}
+			}
+			or := openrouter.Config{
+				BaseURL:         text(get, "WORKER_OR_BASE_URL", ""),
+				APIKey:          apiKey,
+				Model:           strings.TrimSpace(get("WORKER_OR_MODEL")),
+				Subprovider:     strings.TrimSpace(get("WORKER_OR_SUBPROVIDER")),
+				ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_OR_REASONING_EFFORT"))),
+				AllowInsecure:   boolean(get, "WORKER_OR_ALLOW_INSECURE", false),
+			}
+			if v, ok := integer(get, "WORKER_OR_PRICE_INPUT_NANO_PER_MTOK", 0, &errs); ok {
+				or.PriceInputNanoPerMTok = v
+			}
+			if v, ok := integer(get, "WORKER_OR_PRICE_OUTPUT_NANO_PER_MTOK", 0, &errs); ok {
+				or.PriceOutputNanoPerMTok = v
+			}
+			if v, ok := integer(get, "WORKER_OR_PRICE_REQUEST_NANO", 0, &errs); ok {
+				or.PriceRequestNano = v
+			}
+			if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 64, &errs); ok {
+				or.InputOverheadTokens = int(v)
+			}
+			if v, ok := integer(get, "WORKER_OR_REASONING_OUTPUT_BOUND", 0, &errs); ok {
+				or.ReasoningOutputBound = int(v)
+			}
+			or.CallTimeout = duration(get, "WORKER_OR_CALL_TIMEOUT_MS", 30_000, &errs)
+			if or.APIKey == "" {
+				bad("WORKER_OR_API_KEY or WORKER_OR_API_KEY_FILE is required for the openrouter provider")
+			}
+			if or.Model == "" {
+				bad("WORKER_OR_MODEL is required for the openrouter provider")
+			}
+			if or.Subprovider == "" {
+				bad("WORKER_OR_SUBPROVIDER is required for the openrouter provider")
+			}
+			if or.PriceInputNanoPerMTok <= 0 || or.PriceOutputNanoPerMTok <= 0 {
+				bad("openrouter prices must be positive so that a cost bound is enforceable")
+			}
+			if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
+				bad("openrouter overhead values must not be negative")
+			}
+			if or.InputOverheadTokens < openrouter.MinInputOverheadTokens {
+				bad("WORKER_OR_INPUT_OVERHEAD_TOKENS must be at least %d so that a cost bound is enforceable",
+					openrouter.MinInputOverheadTokens)
+			}
+			if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
+				bad("WORKER_OR_REASONING_EFFORT needs a positive WORKER_OR_REASONING_OUTPUT_BOUND")
+			}
+			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(or.CallTimeout.Milliseconds()))
+			cfg.Provider.OpenRouter = or
+			profile.Provider = "openrouter"
+			profile.Model = or.Model
+		case "qoder":
+			// The route stays disabled by default. A real Qoder route is only
+			// enabled by an explicit operator decision.
+			if !boolean(get, "WORKER_QODER_ENABLED", false) {
+				bad("WORKER_QODER_ENABLED must be true for the qoder provider")
+				break
+			}
+			// The core neither knows the runtime nor holds its access token. A core
+			// environment that carries these values is a deployment mistake.
+			for _, key := range []string{
+				"WORKER_QODER_TOKEN_FILE", "WORKER_QODER_CLI", "WORKER_QODER_SETTINGS",
+			} {
+				if strings.TrimSpace(get(key)) != "" {
+					bad("%s belongs into the adapter container, not into the core", key)
+				}
+			}
+			q := qoderclient.Config{
+				SocketPath: text(get, "WORKER_QODER_SOCKET", qoderapi.DefaultSocketPath),
+				SecretFile: strings.TrimSpace(get("WORKER_QODER_SECRET_FILE")),
+				Expect: qoderclient.Expect{
+					Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
+					ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
+					Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
+					CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
+					SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
+				},
+			}
+			if v, ok := integer(get, "WORKER_QODER_MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), &errs); ok {
+				if v < 1 || int(v) > lim.MaxOutputTokens {
+					bad("WORKER_QODER_MAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
+				} else {
+					q.Expect.MaxOutputTokens = int(v)
+				}
+			}
+			if v, ok := credits(get, "WORKER_QODER_CREDIT_BOUND", "", &errs); ok {
+				q.Expect.CreditBoundNano = v
+			}
+			q.DialTimeout = duration(get, "WORKER_QODER_DIAL_TIMEOUT_MS", 2_000, &errs)
+			q.RequestTimeout = duration(get, "WORKER_QODER_REQUEST_TIMEOUT_MS", 180_000, &errs)
+			if q.SecretFile == "" {
+				bad("WORKER_QODER_SECRET_FILE is required")
+			}
+			if len(q.Expect.CLISHA256) != 64 || len(q.Expect.SettingsSHA256) != 64 {
+				bad("WORKER_QODER_CLI_SHA256 and WORKER_QODER_SETTINGS_SHA256 must be 64 hex characters")
+			}
+			if q.Expect.Model == "" || q.Expect.ModelID == "" {
+				bad("WORKER_QODER_MODEL and WORKER_QODER_MODEL_ID are required")
+			}
+			if q.Expect.Effort == "" {
+				bad("WORKER_QODER_EFFORT is required")
+			}
+			if q.Expect.CreditBoundNano <= 0 {
+				bad("WORKER_QODER_CREDIT_BOUND must be positive")
+			}
+			if lim.RequestLimitNanoCredits <= 0 {
+				bad("WORKER_REQUEST_LIMIT_CREDITS must be positive for the qoder provider")
+			}
+			if cfg.MonthLimitNanoCredits < lim.RequestLimitNanoCredits {
+				bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
+			}
+			if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
+				bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
+			}
+			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(q.RequestTimeout.Milliseconds()))
+			if q.Expect.MaxOutputTokens > 0 {
+				lim.MaxOutputTokens = min(lim.MaxOutputTokens, q.Expect.MaxOutputTokens)
+			}
+			cfg.Provider.Qoder = q
+			profile.Provider = "qoder"
+			profile.Model = q.Expect.Model
+		default:
+			bad("WORKER_PROVIDER must be mock, local, openrouter or qoder")
 		}
-		if v, ok := credits(get, "WORKER_QODER_CREDIT_BOUND", "", &errs); ok {
-			q.Expect.CreditBoundNano = v
-		}
-		q.DialTimeout = duration(get, "WORKER_QODER_DIAL_TIMEOUT_MS", 2_000, &errs)
-		q.RequestTimeout = duration(get, "WORKER_QODER_REQUEST_TIMEOUT_MS", 180_000, &errs)
-		if q.SecretFile == "" {
-			bad("WORKER_QODER_SECRET_FILE is required")
-		}
-		if len(q.Expect.CLISHA256) != 64 || len(q.Expect.SettingsSHA256) != 64 {
-			bad("WORKER_QODER_CLI_SHA256 and WORKER_QODER_SETTINGS_SHA256 must be 64 hex characters")
-		}
-		if q.Expect.Model == "" || q.Expect.ModelID == "" {
-			bad("WORKER_QODER_MODEL and WORKER_QODER_MODEL_ID are required")
-		}
-		if q.Expect.Effort == "" {
-			bad("WORKER_QODER_EFFORT is required")
-		}
-		if q.Expect.CreditBoundNano <= 0 {
-			bad("WORKER_QODER_CREDIT_BOUND must be positive")
-		}
-		if lim.RequestLimitNanoCredits <= 0 {
-			bad("WORKER_REQUEST_LIMIT_CREDITS must be positive for the qoder provider")
-		}
-		if cfg.MonthLimitNanoCredits < lim.RequestLimitNanoCredits {
-			bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
-		}
-		if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
-			bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
-		}
-		lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(q.RequestTimeout.Milliseconds()))
-		if q.Expect.MaxOutputTokens > 0 {
-			lim.MaxOutputTokens = min(lim.MaxOutputTokens, q.Expect.MaxOutputTokens)
-		}
-		cfg.Provider.Qoder = q
-		profile.Provider = "qoder"
-		profile.Model = q.Expect.Model
-	default:
-		bad("WORKER_PROVIDER must be mock, local, openrouter or qoder")
 	}
 	// Defaults follow this route's effective limits. Explicit orders outside
 	// those limits are rejected by the policy before reservation or inference.
@@ -404,6 +453,153 @@ func Load(get func(string) string) (Config, error) {
 		return Config{}, errors.New("config: " + strings.Join(errs, "; "))
 	}
 	return cfg, nil
+}
+
+// routeNamePattern is the allowed shape of a route and profile name.
+var routeNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// loadRoutes parses the multi-route configuration. Every enabled route gets a
+// pinned profile named after the route; the default profile becomes the
+// dynamic pool profile. Cloud kinds are recognized but cannot be enabled in
+// this phase: the cloud activation needs its own operator release.
+func loadRoutes(get func(string) string, names []string, lim policy.Limits,
+	profile policy.Profile, errs *[]string) ([]Route, policy.Profile) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Sprintf(format, args...)) }
+	replace := strings.NewReplacer("-", "_", ".", "_")
+	var routes []Route
+	seen := map[string]bool{}
+	qualityRank := map[string]int{policy.QualityLow: 1, policy.QualityStandard: 2, policy.QualityHigh: 3}
+	poolQuality := 0
+	poolEfforts := map[string]bool{}
+	for _, raw := range names {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if !routeNamePattern.MatchString(name) {
+			bad("WORKER_ROUTES contains an invalid route name %q", raw)
+			continue
+		}
+		if seen[name] {
+			bad("WORKER_ROUTES names route %q twice", name)
+			continue
+		}
+		seen[name] = true
+		prefix := "WORKER_ROUTE_" + strings.ToUpper(replace.Replace(name)) + "_"
+		val := func(key string) string { return strings.TrimSpace(get(prefix + key)) }
+
+		r := Route{Name: name}
+		r.Kind = strings.ToLower(val("KIND"))
+		if r.Kind == "" {
+			r.Kind = RouteKindLocal
+		}
+		switch r.Kind {
+		case RouteKindLocal, RouteKindOpenRouter, RouteKindQoder:
+		default:
+			bad("%sKIND must be local, openrouter or qoder", prefix)
+		}
+		r.Quality = strings.ToLower(val("QUALITY"))
+		if r.Quality == "" {
+			r.Quality = policy.QualityStandard
+		}
+		switch r.Quality {
+		case policy.QualityLow, policy.QualityStandard, policy.QualityHigh:
+		default:
+			bad("%sQUALITY must be low, standard or high", prefix)
+			r.Quality = policy.QualityStandard
+		}
+		if v, ok := integer(get, prefix+"PRIORITY", 100, errs); ok {
+			r.Priority = int(v)
+		}
+		if v, ok := integer(get, prefix+"COST_RANK", 0, errs); ok {
+			r.CostRank = int(v)
+		}
+		r.Enabled = boolean(get, prefix+"ENABLED", r.Kind == RouteKindLocal)
+		r.Pool = boolean(get, prefix+"POOL", r.Enabled && r.Kind == RouteKindLocal)
+		if r.Pool && r.Kind != RouteKindLocal {
+			bad("%sPOOL is only allowed for the local kind", prefix)
+		}
+		if r.Enabled && r.Kind != RouteKindLocal {
+			bad("route %s: kind %s cannot be enabled in this phase; cloud activation needs its own release",
+				name, r.Kind)
+		}
+		if r.Enabled && r.Kind == RouteKindLocal {
+			l := local.Config{
+				BaseURL:                 val("BASE_URL"),
+				Model:                   val("MODEL"),
+				Models:                  list(get, prefix+"MODELS", nil),
+				ReasoningEffort:         strings.ToLower(val("REASONING_EFFORT")),
+				AllowedNets:             list(get, prefix+"ALLOWED_NETS", nil),
+				AllowedReasoningEfforts: list(get, prefix+"ALLOWED_REASONING_EFFORTS", nil),
+			}
+			if v, ok := integer(get, prefix+"CONTEXT_TOKENS", 0, errs); ok {
+				l.ContextTokens = int(v)
+			}
+			l.CallTimeout = duration(get, prefix+"CALL_TIMEOUT_MS", min(210000, int64(lim.MaxTimeoutMS)), errs)
+			l.DialTimeout = duration(get, prefix+"DIAL_TIMEOUT_MS", 2_000, errs)
+			switch strings.ToLower(val("STOP_SEMANTICS")) {
+			case "":
+				l.StopSemantics = local.StopAmbiguous
+			case local.StopDistinct:
+				l.StopSemantics = local.StopDistinct
+			case local.StopAmbiguous:
+				l.StopSemantics = local.StopAmbiguous
+			default:
+				bad("%sSTOP_SEMANTICS must be distinct or ambiguous", prefix)
+			}
+			if l.BaseURL == "" {
+				bad("%sBASE_URL is required for route %s", prefix, name)
+			}
+			if l.Model == "" && len(l.Models) == 0 {
+				bad("%sMODEL or %sMODELS is required for route %s", prefix, prefix, name)
+			}
+			if l.ContextTokens < 1 {
+				bad("%sCONTEXT_TOKENS is required for route %s", prefix, name)
+			}
+			if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
+				bad("%sCALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS", prefix)
+			}
+			for _, effort := range l.AllowedReasoningEfforts {
+				if !local.SupportsReasoningEffort(effort) {
+					bad("%sALLOWED_REASONING_EFFORTS contains an unsupported level", prefix)
+				}
+			}
+			r.Model = l.Model
+			if r.Model == "" && len(l.Models) > 0 {
+				r.Model = l.Models[0]
+			}
+			r.Local = l
+		}
+		if !r.Enabled {
+			continue
+		}
+		routes = append(routes, r)
+		if r.Pool {
+			if rank := qualityRank[r.Quality]; rank > poolQuality {
+				poolQuality = rank
+			}
+			for _, effort := range r.Local.AllowedReasoningEfforts {
+				poolEfforts[effort] = true
+			}
+		}
+	}
+	// The default profile becomes the dynamic pool profile. Its quality is the
+	// best pool route so that a min_quality order is never refused by the
+	// profile check before the selection sees the individual routes.
+	profile.Provider = ""
+	profile.Model = ""
+	for _, r := range routes {
+		if r.Pool && qualityRank[r.Quality] >= poolQuality {
+			profile.Quality = r.Quality
+		}
+	}
+	efforts := make([]string, 0, len(poolEfforts))
+	for effort := range poolEfforts {
+		efforts = append(efforts, effort)
+	}
+	sort.Strings(efforts)
+	profile.ReasoningEfforts = efforts
+	return routes, profile
 }
 
 func loadTokens(get func(string) string) ([]auth.Entry, error) {

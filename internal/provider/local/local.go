@@ -54,16 +54,28 @@ var unloadedStatuses = map[string]bool{
 	"sleeping": true, "stopped": true, "unloaded": true, "unloading": true,
 }
 
-// Config is one static endpoint with one model. Several engines at the same
-// time need several instances; a running adapter never switches its model.
+// Config is one endpoint with one model or one allowlist of models. An
+// endpoint that changes its engine over time declares every accepted model in
+// Models; the probe picks the model that the catalog currently reports as
+// loaded. A route with a single fixed model sets only Model.
 type Config struct {
-	BaseURL                 string
-	Model                   string
+	BaseURL string
+	// Model is the one fixed model of the route. Either Model or Models is
+	// required; Model wins when both are set.
+	Model string
+	// Models is the allowlist for endpoints that change engines. The order is
+	// the deterministic preference when several allowed models are loaded.
+	Models                  []string
 	ContextTokens           int
 	ReasoningEffort         string
 	AllowedReasoningEfforts []string
 	CallTimeout             time.Duration
 	DialTimeout             time.Duration
+	// StopSemantics declares the finish reason "stop": "distinct" means the
+	// route proves a complete answer with it, "ambiguous" means the same
+	// reason can also occur on budget exhaustion. Empty defaults to
+	// "ambiguous", the conservative reading for engines like Basalt.
+	StopSemantics string
 	// AllowedNets adds networks to the local ranges. Only an operator decision
 	// puts an endpoint outside them.
 	AllowedNets []string
@@ -71,6 +83,12 @@ type Config struct {
 	// production configuration leaves it empty.
 	Resolve func(context.Context, string) ([]string, error)
 }
+
+// Stop semantics values for Config.StopSemantics.
+const (
+	StopDistinct  = "distinct"
+	StopAmbiguous = "ambiguous"
+)
 
 // Adapter is the local provider implementation.
 type Adapter struct {
@@ -80,20 +98,40 @@ type Adapter struct {
 	chats   atomic.Int64
 	probes  atomic.Int64
 	runtime atomic.Value // string, the runtime family the endpoint reported
+	chosen  atomic.Value // string, the allowed model the catalog last reported loaded
+	// probedContext is the context window the catalog reported for the chosen
+	// model. Engines at one endpoint can differ, so the route bound and the
+	// probed bound are both kept and the smaller one wins.
+	probedContext atomic.Value // int
+	// flexible reports the allowlist mode: the endpoint may change engines and
+	// the route follows the catalog instead of pinning one model.
+	flexible bool
 }
 
 // New validates the configuration and builds the adapter. No request is made.
 func New(cfg Config) (*Adapter, error) {
-	if strings.TrimSpace(cfg.Model) == "" {
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	cfg.Models = normalizeModels(cfg.Models)
+	if cfg.Model == "" && len(cfg.Models) == 0 {
 		return nil, errors.New("local: missing model id")
+	}
+	if cfg.Model != "" {
+		// A fixed model is the strongest statement: the allowlist is exactly it.
+		cfg.Models = []string{cfg.Model}
 	}
 	if cfg.ContextTokens < 1 {
 		return nil, errors.New("local: context tokens must be positive")
 	}
-	cfg.Model = strings.TrimSpace(cfg.Model)
 	cfg.ReasoningEffort = strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
 	if cfg.ReasoningEffort != "" && !SupportsReasoningEffort(cfg.ReasoningEffort) {
 		return nil, fmt.Errorf("local: unknown reasoning effort %q", cfg.ReasoningEffort)
+	}
+	switch cfg.StopSemantics {
+	case "":
+		cfg.StopSemantics = StopAmbiguous
+	case StopDistinct, StopAmbiguous:
+	default:
+		return nil, fmt.Errorf("local: unknown stop semantics %q", cfg.StopSemantics)
 	}
 	if cfg.CallTimeout <= 0 {
 		return nil, errors.New("local: call timeout must be positive")
@@ -115,7 +153,68 @@ func New(cfg Config) (*Adapter, error) {
 		// A redirect is never followed: the new target was never configured.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Adapter{cfg: cfg, client: client, guard: guard}, nil
+	return &Adapter{cfg: cfg, client: client, guard: guard, flexible: cfg.Model == ""}, nil
+}
+
+// normalizeModels trims the allowlist and keeps the configured order.
+func normalizeModels(in []string) []string {
+	var out []string
+	for _, m := range in {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// allowed reports whether the model is on the allowlist of the route.
+func (a *Adapter) allowed(model string) bool {
+	return slices.Contains(a.cfg.Models, model)
+}
+
+// currentModel is the model the last successful probe reported loaded, or the
+// first allowed model when no probe has run yet.
+func (a *Adapter) currentModel() string {
+	if model, ok := a.chosen.Load().(string); ok && model != "" {
+		return model
+	}
+	return a.cfg.Models[0]
+}
+
+// Capabilities is the route's statement of the generic provider contract. The
+// claims are the adapter's: the endpoint reports no capability interface, so
+// the limits come from the operator configuration and the semantics from the
+// declared stop reading.
+// effectiveContext is the context bound the route currently enforces: the
+// smaller of the configured route bound and the window the catalog reported
+// for the chosen model. The configured bound wins while nothing is probed.
+func (a *Adapter) effectiveContext() int {
+	context := a.cfg.ContextTokens
+	if probed, ok := a.probedContext.Load().(int); ok && probed > 0 && probed < context {
+		context = probed
+	}
+	return context
+}
+
+func (a *Adapter) Capabilities() provider.Capabilities {
+	stop := provider.FinishDistinct
+	if a.cfg.StopSemantics == StopAmbiguous {
+		stop = provider.FinishAmbiguous
+	}
+	return provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{
+			"stop":   stop,
+			"length": provider.FinishDistinct,
+		},
+		ContextTokens:       a.effectiveContext(),
+		ReasoningEfforts:    slices.Clone(a.cfg.AllowedReasoningEfforts),
+		ReportsInputTokens:  true,
+		ReportsOutputTokens: true,
+		Unknown: []string{
+			provider.CapMaxOutputTokens, provider.CapReasoningTokens,
+			provider.CapTransportAborts, provider.CapSubproviderOrigin,
+		},
+	}
 }
 
 // Name is the provider name used in the ledger.
@@ -167,8 +266,13 @@ func (a *Adapter) Quota(ctx context.Context) (provider.QuotaState, error) {
 		return provider.QuotaState{}, perr
 	}
 	if info.contextTokens > 0 && a.cfg.ContextTokens > info.contextTokens {
-		return provider.QuotaState{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "config",
-			Detail: "configured context exceeds the context the endpoint reports"}
+		if !a.flexible {
+			return provider.QuotaState{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "config",
+				Detail: "configured context exceeds the context the endpoint reports"}
+		}
+		// Allowlist mode: the chosen engine reports a smaller window than the
+		// route bound. The smaller window binds the route from now on instead
+		// of refusing it. A fixed model keeps the strict v0.0.5 refusal.
 	}
 	return provider.QuotaState{Verified: true, NoMetering: true}, nil
 }
@@ -240,28 +344,45 @@ func (a *Adapter) probe(ctx context.Context) (catalogInfo, *provider.Error) {
 	if len(entries) == 0 {
 		entries = parsed.Models
 	}
-	var found *catalogEntry
+	byID := make(map[string]*catalogEntry, len(entries))
 	for i := range entries {
-		if entries[i].ID == a.cfg.Model {
-			found = &entries[i]
-			break
+		byID[entries[i].ID] = &entries[i]
+	}
+	// The allowlist order is the deterministic preference when several allowed
+	// engines are loaded at the same endpoint.
+	var found *catalogEntry
+	for _, model := range a.cfg.Models {
+		entry, ok := byID[model]
+		if !ok {
+			continue
 		}
+		found = entry
+		if entry.Asleep != nil && *entry.Asleep {
+			continue
+		}
+		if entry.Status != nil && unloadedStatuses[strings.ToLower(strings.TrimSpace(entry.Status.Value))] {
+			continue
+		}
+		// This allowed model is loaded; prefer it and stop.
+		a.chosen.Store(model)
+		break
 	}
 	if found == nil {
 		return catalogInfo{}, &provider.Error{Code: provider.CodeModelMismatch, Scope: "model",
-			Detail: "configured model is not in the catalog of the endpoint"}
+			Detail: "no configured model is in the catalog of the endpoint"}
 	}
-	if found.Asleep != nil && *found.Asleep {
+	if chosen, ok := a.chosen.Load().(string); !ok || chosen == "" {
+		// An allowed model is present but reports itself not loaded. That is a
+		// stopped engine: the order ends before anything is transmitted.
 		return catalogInfo{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "engine",
-			Detail: "endpoint reports the model asleep"}
-	}
-	if found.Status != nil && unloadedStatuses[strings.ToLower(strings.TrimSpace(found.Status.Value))] {
-		return catalogInfo{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "engine",
-			Detail: "endpoint reports the model as not loaded"}
+			Detail: "endpoint reports no allowed model as loaded"}
 	}
 	info := catalogInfo{runtime: strings.TrimSpace(found.OwnedBy), contextTokens: found.smallestContext()}
 	if info.runtime != "" {
 		a.runtime.Store(info.runtime)
+	}
+	if info.contextTokens > 0 {
+		a.probedContext.Store(info.contextTokens)
 	}
 	return info, nil
 }
@@ -305,7 +426,7 @@ func (a *Adapter) payload(req provider.Request) chatPayload {
 		effort = a.cfg.ReasoningEffort
 	}
 	payload := chatPayload{
-		Model: a.cfg.Model,
+		Model: a.currentModel(),
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt + jsonHint(req.Format)},
 			{Role: "user", Content: userContent(req)},
@@ -334,7 +455,7 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return provider.Result{}, internalError("payload")
 	}
 	needed := int64(len(encoded)) + chatTemplateTokens + int64(req.MaxOutputTokens)
-	if needed > int64(a.cfg.ContextTokens) {
+	if needed > int64(a.effectiveContext()) {
 		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "context",
 			Detail: "order does not fit the context window of the endpoint"}
 	}
@@ -414,7 +535,7 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(choice.Message.ToolCalls) > 0 && string(choice.Message.ToolCalls) != "null" {
 		return failure(provider.CodeUnexpectedAction, "engine", "tool call in response")
 	}
-	if parsed.Model != a.cfg.Model {
+	if !a.allowed(parsed.Model) {
 		return failure(provider.CodeModelMismatch, "model", "endpoint answered with another model")
 	}
 	if choice.Message.Content != nil {

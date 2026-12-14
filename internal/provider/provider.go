@@ -158,3 +158,10 @@ type Provider interface {
 	Quota(ctx context.Context) (QuotaState, error)
 	Infer(ctx context.Context, req Request) (Result, error)
 }
+
+// RouteInfo identifies the route an order was dispatched to. The model is the
+// route's configured model, which an allowlist route may refine at probe time.
+type RouteInfo struct {
+	Route string
+	Model string
+}

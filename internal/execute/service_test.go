@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -919,5 +920,225 @@ func TestExecuteBooksInvalidJSONAtReportedCost(t *testing.T) {
 	}
 	if f.monthBooked(t) != testCost || f.prov.Calls() != 1 {
 		t.Fatal("invalid answer must book the reported cost exactly once")
+	}
+}
+
+// cappedProvider wraps a mock provider with a capability contract.
+type cappedProvider struct {
+	*mock.Provider
+	caps provider.Capabilities
+}
+
+func (c *cappedProvider) Capabilities() provider.Capabilities { return c.caps }
+
+// routeSelector is a scripted selector.
+type routeSelector struct {
+	prov  provider.Provider
+	info  provider.RouteInfo
+	err   error
+	calls int
+}
+
+func (s *routeSelector) SelectOrder(context.Context, policy.Input) (provider.Provider,
+	provider.RouteInfo, error) {
+	s.calls++
+	return s.prov, s.info, s.err
+}
+
+// TestSelectorRoutesTheOrder covers the multi-route execution: the selected
+// route names the provider and model that the ledger books and the response
+// reports.
+func TestSelectorRoutesTheOrder(t *testing.T) {
+	f := newFixture(t, defaultBehavior())
+	sel := &routeSelector{prov: f.prov, info: provider.RouteInfo{Route: "basalt", Model: "basalt-1"}}
+	svc, err := execute.New(execute.Config{
+		Ledger:         f.led,
+		Selector:       sel,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := svc.Execute(context.Background(), testClient, order("r-sel-1", "draft"))
+	if resp.IsError() {
+		t.Fatalf("the order failed: %s", resp.JSON())
+	}
+	if resp.Provider != "mock" || resp.Model != "mock-model" {
+		t.Fatalf("the response lost the engine identity: %s", resp.JSON())
+	}
+	side, err := sql.Open("sqlite", "file:"+filepath.ToSlash(f.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	var bookedProvider, bookedModel string
+	if err := side.QueryRow(`SELECT provider, requested_model FROM attempts ORDER BY id DESC LIMIT 1`).
+		Scan(&bookedProvider, &bookedModel); err != nil {
+		t.Fatal(err)
+	}
+	if bookedProvider != "mock" || bookedModel != "basalt-1" {
+		t.Fatalf("the ledger booked %s/%s, want mock/basalt-1", bookedProvider, bookedModel)
+	}
+	if sel.calls != 1 {
+		t.Errorf("selection calls = %d, want 1", sel.calls)
+	}
+}
+
+// TestSelectorFailureRefusesWithoutReserving is the negative test: a failed
+// selection reserves nothing, so the same request id can be sent again.
+func TestSelectorFailureRefusesWithoutReserving(t *testing.T) {
+	f := newFixture(t, defaultBehavior())
+	sel := &routeSelector{err: errors.New("no route")}
+	svc, err := execute.New(execute.Config{
+		Ledger:         f.led,
+		Selector:       sel,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := order("r-sel-2", "draft")
+	if resp := svc.Execute(context.Background(), testClient, raw); !resp.IsError() ||
+		resp.Error.Code != policy.CodeNoModel {
+		t.Fatalf("selection error not mapped: %s", resp.JSON())
+	}
+	if f.prov.Calls() != 0 {
+		t.Fatalf("a refused order reached the provider: %d calls", f.prov.Calls())
+	}
+	sel.err, sel.prov, sel.info = nil, f.prov, provider.RouteInfo{Route: "basalt", Model: "basalt-1"}
+	if resp := svc.Execute(context.Background(), testClient, raw); resp.IsError() {
+		t.Fatalf("the retry after a failed selection was treated as a duplicate: %s", resp.JSON())
+	}
+	if f.prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", f.prov.Calls())
+	}
+}
+
+// TestAmbiguousStopOnEmptyAnswerIsTruncated covers the capability contract at
+// the classification boundary: an empty answer with finish reason stop is
+// truncated on a route that declares stop ambiguous, and stays invalid on a
+// route without a contract.
+func TestAmbiguousStopOnEmptyAnswerIsTruncated(t *testing.T) {
+	b := defaultBehavior()
+	b.Content = " "
+	capped := &cappedProvider{Provider: mock.New("mock", true, b), caps: provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishAmbiguous},
+	}}
+	path := filepath.Join(t.TempDir(), "worker.db")
+	led, err := ledger.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	svc, err := execute.New(execute.Config{
+		Ledger:         led,
+		Provider:       capped,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := svc.Execute(context.Background(), testClient, order("r-stop-1", "draft"))
+	if !resp.IsError() || resp.Error.Code != execute.CodeOutputTruncated {
+		t.Fatalf("ambiguous stop not treated as truncated: %s", resp.JSON())
+	}
+
+	plain := mock.New("mock", true, b)
+	led2, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led2.Close()
+	svc2, err := execute.New(execute.Config{
+		Ledger:         led2,
+		Provider:       plain,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2 := svc2.Execute(context.Background(), testClient, order("r-stop-2", "draft"))
+	if !resp2.IsError() || resp2.Error.Code != execute.CodeOutputInvalid {
+		t.Fatalf("no contract must keep the v0.0.5 reading: %s", resp2.JSON())
+	}
+}
+
+// TestAmbiguousStopWithUsableAnswerStaysComplete covers the non-empty case on
+// an ambiguous route: the answer stays usable and ok (v0.0.5 compatibility),
+// but the completion claim is no longer silent — the response carries the
+// ambiguity as an uncertainty.
+func TestAmbiguousStopWithUsableAnswerStaysComplete(t *testing.T) {
+	b := defaultBehavior()
+	capped := &cappedProvider{Provider: mock.New("mock", true, b), caps: provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishAmbiguous},
+	}}
+	path := filepath.Join(t.TempDir(), "worker.db")
+	led, err := ledger.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	svc, err := execute.New(execute.Config{
+		Ledger:         led,
+		Provider:       capped,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := svc.Execute(context.Background(), testClient, order("r-stop-3", "draft"))
+	if resp.IsError() || resp.ResultStatus != "complete" {
+		t.Fatalf("a usable answer was degraded: %s", resp.JSON())
+	}
+	found := false
+	for _, note := range resp.Uncertainties {
+		if strings.Contains(note, `finish_reason "stop" is ambiguous`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the ambiguous stop was not declared: %v", resp.Uncertainties)
+	}
+
+	// A route without a contract keeps the silent v0.0.5 behavior.
+	led2, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led2.Close()
+	svc2, err := execute.New(execute.Config{
+		Ledger:         led2,
+		Provider:       mock.New("mock", true, defaultBehavior()),
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2 := svc2.Execute(context.Background(), testClient, order("r-stop-4", "draft"))
+	if resp2.IsError() || resp2.ResultStatus != "complete" {
+		t.Fatalf("the no-contract route changed behavior: %s", resp2.JSON())
+	}
+	for _, note := range resp2.Uncertainties {
+		if strings.Contains(note, "ambiguous") {
+			t.Fatalf("the no-contract route declared an ambiguity it never claimed: %v", resp2.Uncertainties)
+		}
 	}
 }

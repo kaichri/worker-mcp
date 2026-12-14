@@ -27,6 +27,7 @@ import (
 	"worker-mcp/internal/ledger"
 	"worker-mcp/internal/mcpx"
 	"worker-mcp/internal/policy"
+	"worker-mcp/internal/pool"
 	"worker-mcp/internal/provider"
 	"worker-mcp/internal/provider/local"
 	"worker-mcp/internal/provider/mock"
@@ -122,16 +123,26 @@ func serve(stderr io.Writer) error {
 		logger.Warn("recovered interrupted attempts", "released", report.Released, "held", report.Held)
 	}
 
-	prov, err := buildProvider(cfg)
+	routes, profiles, err := buildRoutes(cfg)
 	if err != nil {
 		return err
 	}
+
 	profile := cfg.Profile
-	profile.Cloud = prov.Cloud()
+	routePool, err := pool.New(pool.Config{
+		Routes:         routes,
+		DefaultProfile: profile.Name,
+		Blocks:         blockSource(db),
+		Log:            logger,
+	})
+	if err != nil {
+		return err
+	}
+	go routePool.Run(ctx)
 	service, err := execute.New(execute.Config{
 		Ledger:                db,
-		Provider:              prov,
-		Profiles:              map[string]policy.Profile{profile.Name: profile},
+		Selector:              routePool,
+		Profiles:              profiles,
 		DefaultProfile:        profile.Name,
 		Limits:                cfg.Limits,
 		MonthLimitNano:        cfg.MonthLimitNano,
@@ -193,11 +204,13 @@ func serve(stderr io.Writer) error {
 			"version", versionString(),
 			"listen", cfg.ListenAddr,
 			"health", cfg.HealthAddr,
-			"provider", prov.Name(),
-			"model", profile.Model,
+			"routes", len(routes),
 			"profile", profile.Name,
-			"cloud", profile.Cloud,
 			"db", cfg.DBPath)
+		for _, s := range routePool.Snapshot() {
+			logger.Info("route configured", "route", s.Route, "provider", s.Provider,
+				"model", s.Model, "pool", s.Pool, "quality", s.Quality, "priority", s.Priority)
+		}
 		if err := healthSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("health listener: %w", err)
 		}
@@ -234,23 +247,82 @@ func serve(stderr io.Writer) error {
 		}
 	}
 	// Safety net: a provider owned process must not outlive the server.
-	finishShutdown(logger, service, prov)
+	finishShutdown(logger, service, routePool)
 	logger.Info("shutdown complete")
 	return nil
 }
 
-// finishShutdown closes the provider and then waits until every order that was
+// finishShutdown closes the routes and then waits until every order that was
 // already sent is written to the ledger. The ledger stays open until that
 // write is finished, so a late settlement is not cut off by the deferred close.
-func finishShutdown(logger *slog.Logger, service *execute.Service, prov provider.Provider) {
-	if closer, ok := prov.(interface{ Close() }); ok {
-		closer.Close()
-	}
+func finishShutdown(logger *slog.Logger, service *execute.Service, routes *pool.Pool) {
+	routes.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), service.SettleTimeout())
 	defer cancel()
 	if !service.WaitIdle(ctx) {
-		logger.Warn("order still in flight after the provider was closed; recovery closes it on the next start")
+		logger.Warn("order still in flight after the routes were closed; recovery closes it on the next start")
 	}
+}
+
+// blockSource adapts the ledger route blocks to the pool.
+func blockSource(db *ledger.Ledger) func(ctx context.Context) (map[pool.BlockKey]string, error) {
+	return func(ctx context.Context) (map[pool.BlockKey]string, error) {
+		blocks, err := db.ActiveBlocks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[pool.BlockKey]string, len(blocks))
+		for _, b := range blocks {
+			out[pool.BlockKey{Provider: b.Provider, Model: b.Model}] = b.Reason
+		}
+		return out, nil
+	}
+}
+
+// buildRoutes builds the pool routes and profiles. The legacy single-provider
+// configuration becomes one pinned route, so both modes share the same
+// selection and health path.
+func buildRoutes(cfg config.Config) ([]pool.Route, map[string]policy.Profile, error) {
+	profile := cfg.Profile
+	profiles := map[string]policy.Profile{}
+	var routes []pool.Route
+	if !cfg.RoutesMode {
+		p, err := buildProvider(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		profile.Cloud = p.Cloud()
+		profiles[profile.Name] = profile
+		routes = append(routes, pool.Route{
+			Name: profile.Name, Profile: profile.Name, Pool: true, Quality: profile.Quality,
+			Model: profile.Model, Provider: p,
+		})
+		return routes, profiles, nil
+	}
+	for _, r := range cfg.Routes {
+		var prov provider.Provider
+		switch r.Kind {
+		case config.RouteKindLocal:
+			p, err := local.New(r.Local)
+			if err != nil {
+				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
+			}
+			prov = p
+		default:
+			return nil, nil, fmt.Errorf("route %s: unsupported kind %q", r.Name, r.Kind)
+		}
+		profiles[r.Name] = policy.Profile{
+			Name: r.Name, Quality: r.Quality, Provider: r.Kind, Model: r.Model,
+			DefaultOutputTokens: profile.DefaultOutputTokens,
+			ReasoningEfforts:    r.Local.AllowedReasoningEfforts,
+		}
+		routes = append(routes, pool.Route{
+			Name: r.Name, Profile: r.Name, Pool: r.Pool, Quality: r.Quality,
+			Priority: r.Priority, CostRank: r.CostRank, Model: r.Model, Provider: prov,
+		})
+	}
+	profiles[profile.Name] = profile
+	return routes, profiles, nil
 }
 
 func buildProvider(cfg config.Config) (provider.Provider, error) {

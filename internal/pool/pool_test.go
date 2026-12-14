@@ -1,0 +1,461 @@
+package pool_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"worker-mcp/internal/policy"
+	"worker-mcp/internal/pool"
+	"worker-mcp/internal/provider"
+)
+
+// stub is a scripted route provider with mutable availability and an optional
+// capability contract. Every Infer call is a test failure: selection must
+// never send anything.
+type stub struct {
+	name  string
+	cloud bool
+	fail  bool
+	calls int
+	caps  provider.Capabilities
+}
+
+func (s *stub) Name() string    { return s.name }
+func (s *stub) Cloud() bool     { return s.cloud }
+func (s *stub) Close()          {}
+func (s *stub) InferCalls() int { return s.calls }
+
+func (s *stub) Estimate(provider.Request) (provider.Estimate, error) {
+	return provider.Estimate{BoundNanoUSD: 1000, Verified: true, Basis: "test"}, nil
+}
+
+func (s *stub) Quota(context.Context) (provider.QuotaState, error) {
+	if s.fail {
+		return provider.QuotaState{}, errors.New("dial refused")
+	}
+	return provider.QuotaState{}, nil
+}
+
+func (s *stub) Infer(context.Context, provider.Request) (provider.Result, error) {
+	s.calls++
+	return provider.Result{}, errors.New("selection must never call Infer")
+}
+
+func (s *stub) Capabilities() provider.Capabilities { return s.caps }
+
+func route(name, profile string, member bool, quality string, p provider.Provider) pool.Route {
+	return pool.Route{
+		Name: name, Profile: profile, Pool: member, Quality: quality,
+		Model: name + "-model", Priority: 100, Provider: p,
+	}
+}
+
+func order(minQuality, effort string) policy.Input {
+	in := policy.Input{
+		RequestID: "r-1", Profile: "default", MinQuality: minQuality,
+		MaxOutputTokens: 512, CloudAllowed: false,
+	}
+	in.Task = "do something"
+	in.ReasoningEffort = effort
+	return in
+}
+
+// TestSelectIsDeterministicForTheSameSnapshot covers the pool contract: the
+// same order against the same snapshot selects the same route, one hundred
+// times, regardless of map iteration order.
+func TestSelectIsDeterministicForTheSameSnapshot(t *testing.T) {
+	live := &stub{name: "basalt"}
+	backup := &stub{name: "maya"}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, live),
+			route("maya", "maya", true, policy.QualityHigh, backup),
+		},
+		DefaultProfile: "default",
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return map[pool.BlockKey]string{}, nil
+		},
+		Probe: func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		prov, info2, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prov != first || info2 != info {
+			t.Fatalf("iteration %d selected %v, want %v", i, info2, info)
+		}
+	}
+	if info.Route != "maya" {
+		t.Fatalf("selected %q, want the higher quality route", info.Route)
+	}
+}
+
+// TestSelectSkipsUnavailableRoutes covers the fail-fast rule: a route whose
+// last probe failed is not selected while another route is available, and a
+// pool without any available route refuses the order without sending.
+func TestSelectSkipsUnavailableRoutes(t *testing.T) {
+	down := &stub{name: "basalt", fail: true}
+	live := &stub{name: "maya"}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, down),
+			route("maya", "maya", true, policy.QualityStandard, live),
+		},
+		DefaultProfile: "default",
+		Probe: func(_ context.Context, r pool.Route) error {
+			if r.Provider == down {
+				return errors.New("dial refused")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	_, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Route != "maya" {
+		t.Fatalf("selected %q, want the available route", info.Route)
+	}
+
+	alone, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, down)},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alone.ProbeAll(context.Background())
+	if _, _, err := alone.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("err = %v, want ErrNoRoute", err)
+	}
+}
+
+// TestSelectSkipsBlockedRoutes covers the pool lock: a route blocked in the
+// ledger is not selected dynamically, while a pinned profile still resolves to
+// its route so that the ledger keeps reporting ROUTE_BLOCKED.
+func TestSelectSkipsBlockedRoutes(t *testing.T) {
+	blocked := &stub{name: "basalt"}
+	other := &stub{name: "maya"}
+	blocks := map[pool.BlockKey]string{{Provider: "basalt", Model: "basalt-model"}: "overrun"}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, blocked),
+			route("maya", "maya", true, policy.QualityStandard, other),
+		},
+		DefaultProfile: "default",
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return blocks, nil
+		},
+		Probe: func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Route != "maya" {
+		t.Fatalf("selected %q, want the unblocked route", info.Route)
+	}
+	pinned := order(policy.QualityStandard, "")
+	pinned.Profile = "basalt"
+	prov, info, err := pl.SelectOrder(context.Background(), pinned)
+	if err != nil || prov != blocked || info.Route != "basalt" {
+		t.Fatalf("pinned selection = %v, %v, %v", prov, info, err)
+	}
+}
+
+// TestSelectFiltersByContract covers the capability based filters: quality
+// level, reasoning effort, context size and output limit.
+func TestSelectFiltersByContract(t *testing.T) {
+	low := &stub{name: "low", caps: provider.Capabilities{ContextTokens: 1000, MaxOutputTokens: 256,
+		ReasoningEfforts: []string{"low"}}}
+	high := &stub{name: "high", caps: provider.Capabilities{ContextTokens: 8000, MaxOutputTokens: 4096,
+		ReasoningEfforts: []string{"low", "high"}}}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("low", "low", true, policy.QualityLow, low),
+			route("high", "high", true, policy.QualityHigh, high),
+		},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityHigh, "")); err != nil || info.Route != "high" {
+		t.Fatalf("min quality met by the high route: %v, %v, %v", info, err, info.Route)
+	}
+	onlyLow, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("low", "low", true, policy.QualityLow, low)},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := onlyLow.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("min quality above the only route: err = %v, want ErrNoRoute", err)
+	}
+	big := order(policy.QualityLow, "")
+	big.Context = string(make([]byte, 900))
+	big.MaxOutputTokens = 256
+	// 900 bytes of context plus the task plus the margin exceed 1000 tokens.
+	if _, info, err := pl.SelectOrder(context.Background(), big); err != nil || info.Route != "high" {
+		t.Fatalf("context filter: %v, %v, %v", info, err, info.Route)
+	}
+	wide := order(policy.QualityLow, "")
+	wide.MaxOutputTokens = 1024
+	if _, info, err := pl.SelectOrder(context.Background(), wide); err != nil || info.Route != "high" {
+		t.Fatalf("output filter: %v, %v, %v", info, err, info.Route)
+	}
+	effort := order(policy.QualityLow, "high")
+	if _, info, err := pl.SelectOrder(context.Background(), effort); err != nil || info.Route != "high" {
+		t.Fatalf("effort filter: %v, %v, %v", info, err, info.Route)
+	}
+}
+
+// TestSelectNeverUsesCloudRoutes covers the no-cloud-fallback rule: a cloud
+// provider in the pool is only reachable through its pinned profile.
+func TestSelectNeverUsesCloudRoutes(t *testing.T) {
+	cloud := &stub{name: "openrouter", cloud: true}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("openrouter", "openrouter", false, policy.QualityHigh, cloud),
+		},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pl.SelectOrder(context.Background(), order(policy.QualityLow, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("dynamic selection over a cloud-only pool: err = %v, want ErrNoRoute", err)
+	}
+	allowed := order(policy.QualityLow, "")
+	allowed.CloudAllowed = true
+	if _, _, err := pl.SelectOrder(context.Background(), allowed); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("cloud_allowed must not unlock the dynamic pool: err = %v", err)
+	}
+	pinned := order(policy.QualityLow, "")
+	pinned.Profile = "openrouter"
+	prov, info, err := pl.SelectOrder(context.Background(), pinned)
+	if err != nil || prov != cloud || info.Route != "openrouter" {
+		t.Fatalf("pinned cloud selection = %v, %v, %v", prov, info, err)
+	}
+}
+
+// TestSelectRejectsPinnedOrderWithoutCloudAllowed is a policy level note: the
+// pool does not re-check cloud_allowed for pinned profiles, the policy parser
+// owns that rule. This test only documents that pinned selection is position
+// independent of the cloud flag.
+func TestPinnedSelectionIgnoresDynamicFilters(t *testing.T) {
+	down := &stub{name: "basalt", fail: true}
+	pl, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityHigh, down)},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	pinned := order(policy.QualityLow, "high")
+	pinned.Profile = "basalt"
+	pinned.MaxOutputTokens = 4096
+	if _, info, err := pl.SelectOrder(context.Background(), pinned); err != nil || info.Route != "basalt" {
+		t.Fatalf("pinned selection must not apply dynamic filters: %v, %v", info, err)
+	}
+}
+
+// TestBackgroundLoopRefreshesStatesAndBlocks covers the health loop: a route
+// that recovers is re-released, and refreshed blocks are applied.
+func TestBackgroundLoopRefreshesStatesAndBlocks(t *testing.T) {
+	flap := &stub{name: "basalt", fail: true}
+	live := &stub{name: "maya"}
+	blocks := &blockMap{mu: &sync.Mutex{}, m: map[pool.BlockKey]string{}}
+	var probesBasalt, probesMaya atomic.Int64
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, flap),
+			route("maya", "maya", true, policy.QualityStandard, live),
+		},
+		DefaultProfile: "default",
+		Probe: func(_ context.Context, r pool.Route) error {
+			if r.Name == "basalt" {
+				probesBasalt.Add(1)
+				return errors.New("down")
+			}
+			probesMaya.Add(1)
+			return nil
+		},
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return blocks.snapshot(), nil
+		},
+		RefreshInterval: 5 * time.Millisecond,
+		StaleAfter:      10 * time.Millisecond,
+		Now:             time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go pl.Run(ctx)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && probesBasalt.Load() < 3 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if probesBasalt.Load() < 3 {
+		t.Fatalf("the loop stopped probing the unavailable route: %d", probesBasalt.Load())
+	}
+	if _, info, err := pl.SelectOrder(ctx, order(policy.QualityStandard, "")); err != nil || info.Route != "maya" {
+		t.Fatalf("selection under the loop: %v, %v", info, err)
+	}
+
+	blocks.set(pool.BlockKey{Provider: "maya", Model: "maya-model"}, "overrun")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, err := pl.SelectOrder(ctx, order(policy.QualityStandard, ""))
+		if errors.Is(err, pool.ErrNoRoute) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if _, _, err := pl.SelectOrder(ctx, order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("refreshed block not applied: err = %v", err)
+	}
+}
+
+// blockMap is a mutex-guarded stand-in for the ledger block source.
+type blockMap struct {
+	mu *sync.Mutex
+	m  map[pool.BlockKey]string
+}
+
+func (b *blockMap) set(k pool.BlockKey, reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.m[k] = reason
+}
+
+func (b *blockMap) snapshot() map[pool.BlockKey]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make(map[pool.BlockKey]string, len(b.m))
+	for k, v := range b.m {
+		out[k] = v
+	}
+	return out
+}
+
+// TestSelectionNeverSends is the negative test of the delegation rule: a
+// selection failure must not produce a single provider call.
+func TestSelectionNeverSends(t *testing.T) {
+	down := &stub{name: "basalt", fail: true}
+	pl, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, down)},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	if _, _, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatal(err)
+	}
+	if down.InferCalls() != 0 {
+		t.Fatalf("selection sent an inference call: %d", down.InferCalls())
+	}
+}
+
+// TestStaleAvailabilityStillSelectsButPreflightCatches covers the stale state
+// rule: a route whose last successful probe lies behind it stays selectable
+// until the next probe result arrives — the fail-fast is two levels deep. The
+// pool skips only routes that are known unavailable; the per-order preflight
+// (provider quota probe) re-checks the endpoint before anything is sent and
+// breaks the order there.
+func TestStaleAvailabilityStillSelectsButPreflightCatches(t *testing.T) {
+	var failing atomic.Bool
+	flaky := &flakyStub{check: func() bool { return failing.Load() }, name: "basalt"}
+	pl, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, flaky)},
+		DefaultProfile: "default",
+		Probe: func(_ context.Context, r pool.Route) error {
+			if failing.Load() {
+				return errors.New("host is off")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); err != nil || info.Route != "basalt" {
+		t.Fatalf("selection with a fresh available state failed: %v, %v", info, err)
+	}
+	// The host goes down without a new probe: the stale state keeps the route
+	// selectable. The preflight of the order, not the pool, ends it.
+	failing.Store(true)
+	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); err != nil || info.Route != "basalt" {
+		t.Fatalf("a stale available state must not block selection: %v, %v", info, err)
+	}
+	// After the next probe the route leaves the pool until it recovers.
+	pl.ProbeAll(context.Background())
+	if _, _, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a known unavailable route stayed selectable: err = %v", err)
+	}
+	// The host comes back: the next probe re-releases the route.
+	failing.Store(false)
+	pl.ProbeAll(context.Background())
+	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); err != nil || info.Route != "basalt" {
+		t.Fatalf("the recovered route was not re-released: %v, %v", info, err)
+	}
+}
+
+// flakyStub is a stub whose availability changes at runtime.
+type flakyStub struct {
+	check func() bool
+	name  string
+	calls int
+}
+
+func (s *flakyStub) Name() string { return s.name }
+func (s *flakyStub) Cloud() bool  { return false }
+func (s *flakyStub) Close()       {}
+
+func (s *flakyStub) Estimate(provider.Request) (provider.Estimate, error) {
+	return provider.Estimate{BoundNanoUSD: 1000, Verified: true, Basis: "test"}, nil
+}
+
+func (s *flakyStub) Quota(context.Context) (provider.QuotaState, error) {
+	if s.check() {
+		return provider.QuotaState{}, errors.New("host is off")
+	}
+	return provider.QuotaState{}, nil
+}
+
+func (s *flakyStub) Infer(context.Context, provider.Request) (provider.Result, error) {
+	s.calls++
+	return provider.Result{}, nil
+}

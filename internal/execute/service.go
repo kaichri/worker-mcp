@@ -104,10 +104,19 @@ func (r Response) JSON() string {
 // IsError reports whether the tool result must be flagged as an error.
 func (r Response) IsError() bool { return r.Status == "error" }
 
+// Selector chooses the provider for an order. A pool-backed selector returns
+// the selected route and model; an error means that no route matches and the
+// order is refused before anything is reserved or sent.
+type Selector interface {
+	SelectOrder(ctx context.Context, in policy.Input) (provider.Provider, provider.RouteInfo, error)
+}
+
 // Config wires the service.
 type Config struct {
-	Ledger                *ledger.Ledger
-	Provider              provider.Provider
+	Ledger   *ledger.Ledger
+	Provider provider.Provider
+	// Selector routes each order when set and takes precedence over Provider.
+	Selector              Selector
 	Profiles              map[string]policy.Profile
 	DefaultProfile        string
 	Limits                policy.Limits
@@ -127,7 +136,7 @@ type Service struct {
 
 // New builds the service.
 func New(cfg Config) (*Service, error) {
-	if cfg.Ledger == nil || cfg.Provider == nil {
+	if cfg.Ledger == nil || (cfg.Provider == nil && cfg.Selector == nil) {
 		return nil, errors.New("execute: ledger and provider are required")
 	}
 	if len(cfg.Profiles) == 0 {
@@ -184,8 +193,8 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		return resp
 	}
 	profile := s.cfg.Profiles[in.Profile]
-	prov := s.cfg.Provider
-	if profile.Provider != prov.Name() {
+	prov, route, serr := s.selectProvider(ctx, in, profile)
+	if serr != nil {
 		return reject(in.RequestID, policy.CodeNoModel, "profile", "no eligible route", 0)
 	}
 
@@ -193,7 +202,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		RequestID:       in.RequestID,
 		Task:            in.Task,
 		Context:         in.Context,
-		ModelID:         profile.Model,
+		ModelID:         route.Model,
 		MaxOutputTokens: in.MaxOutputTokens,
 		Format:          in.Format,
 		ReasoningEffort: in.ReasoningEffort,
@@ -249,7 +258,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		DataClass:               in.DataClass,
 		CloudAllowed:            in.CloudAllowed,
 		Provider:                prov.Name(),
-		RequestedModel:          profile.Model,
+		RequestedModel:          route.Model,
 		BoundNano:               bound,
 		RequestLimitNano:        in.BudgetNano,
 		MonthWindow:             started.UTC().Format("2006-01"),
@@ -286,7 +295,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
-		return s.logAndReturn(client, in, profile, resp, started, resp.Error.Code)
+		return s.logAndReturn(client, in, route, prov.Name(), resp, started, resp.Error.Code)
 	}
 
 	quota, qerr := prov.Quota(orderCtx)
@@ -304,7 +313,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 				Response: reject(in.RequestID, CodeBudgetExceeded, "credits", "credit quota below bound", 1).JSON(),
 			})
-			return s.logAndReturn(client, in, profile,
+			return s.logAndReturn(client, in, route, prov.Name(),
 				reject(in.RequestID, CodeBudgetExceeded, "credits", "credit quota below bound", 1), started,
 				CodeBudgetExceeded)
 		}
@@ -320,7 +329,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 				DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 				Response: reject(in.RequestID, code, scope, "pre-flight check failed", 1).JSON(),
 			})
-			return s.logAndReturn(client, in, profile,
+			return s.logAndReturn(client, in, route, prov.Name(),
 				reject(in.RequestID, code, scope, "pre-flight check failed", 1), started, code)
 		}
 		if quota.NoMetering {
@@ -333,7 +342,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 					DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 					Response: reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1).JSON(),
 				})
-				return s.logAndReturn(client, in, profile,
+				return s.logAndReturn(client, in, route, prov.Name(),
 					reject(in.RequestID, CodeBudgetUnverified, "key", "no verified key limit", 1), started,
 					CodeBudgetUnverified)
 			}
@@ -347,7 +356,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 					DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 					Response: reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1).JSON(),
 				})
-				return s.logAndReturn(client, in, profile,
+				return s.logAndReturn(client, in, route, prov.Name(),
 					reject(in.RequestID, CodeBudgetExceeded, "key", "key budget below bound", 1), started,
 					CodeBudgetExceeded)
 			}
@@ -355,7 +364,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
-		return s.logAndReturn(client, in, profile, resp, started, resp.Error.Code)
+		return s.logAndReturn(client, in, route, prov.Name(), resp, started, resp.Error.Code)
 	}
 
 	sendCtx, cancelSend := s.settleCtx()
@@ -367,7 +376,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			DurationMS: s.elapsed(started), Now: s.cfg.Now(),
 			Response: reject(in.RequestID, CodeInternal, "", "send marker failed", 0).JSON(),
 		})
-		return s.logAndReturn(client, in, profile,
+		return s.logAndReturn(client, in, route, prov.Name(),
 			reject(in.RequestID, CodeInternal, "", "send marker failed", 0), started, CodeInternal)
 	}
 
@@ -395,7 +404,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		}
 		resp.Provider = prov.Name()
 		resp.ReasoningEffort = in.ReasoningEffort
-		resp.Model = profile.Model
+		resp.Model = route.Model
 		settle := ledger.SettleInput{
 			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
 			Now: s.cfg.Now(),
@@ -425,7 +434,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 				if reported > boundCredits {
 					settle.Overrun = true
 					resp.Uncertainties = append(resp.Uncertainties, "reported credits exceeded the reserved bound")
-					s.blockRoute(prov.Name(), profile.Model, "reported credits exceeded reserved bound")
+					s.blockRoute(prov.Name(), route.Model, "reported credits exceeded reserved bound")
 				}
 			} else {
 				resp.Uncertainties = append(resp.Uncertainties, "credits: unknown, reservation stays bound")
@@ -450,7 +459,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 				if amount > bound {
 					settle.Overrun = true
 					resp.Uncertainties = append(resp.Uncertainties, "reported cost exceeded the reserved bound")
-					s.blockRoute(prov.Name(), profile.Model, "reported cost exceeded reserved bound")
+					s.blockRoute(prov.Name(), route.Model, "reported cost exceeded reserved bound")
 				}
 			}
 		}
@@ -471,7 +480,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		}
 		settle.Response = stored
 		s.settle(outcome.AttemptPK, settle)
-		return s.logAndReturn(client, in, profile, resp, started, code)
+		return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 	}
 
 	resp := Response{
@@ -504,7 +513,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if result.Usage.OutputTokens == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "output_tokens: unknown")
 	}
-	code := classifyResult(&resp)
+	code := classifyResult(&resp, provider.CapabilitiesOf(prov).FinishReasons)
 	if quotaNote != "" {
 		resp.Uncertainties = append(resp.Uncertainties, quotaNote)
 	}
@@ -547,9 +556,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			if reported > boundCredits {
 				settle.Overrun = true
 				resp.Uncertainties = append(resp.Uncertainties, "reported credits exceeded the reserved bound")
-				s.blockRoute(prov.Name(), profile.Model, "reported credits exceeded reserved bound")
+				s.blockRoute(prov.Name(), route.Model, "reported credits exceeded reserved bound")
 				if s.cfg.Logger != nil {
-					s.cfg.Logger.Error("credit overrun", "provider", prov.Name(), "model", profile.Model,
+					s.cfg.Logger.Error("credit overrun", "provider", prov.Name(), "model", route.Model,
 						"bound_credits_nano", boundCredits, "reported_credits_nano", reported)
 				}
 			}
@@ -565,9 +574,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		if reported > bound {
 			settle.Overrun = true
 			resp.Uncertainties = append(resp.Uncertainties, "reported cost exceeded the reserved bound")
-			s.blockRoute(prov.Name(), profile.Model, "reported cost exceeded reserved bound")
+			s.blockRoute(prov.Name(), route.Model, "reported cost exceeded reserved bound")
 			if s.cfg.Logger != nil {
-				s.cfg.Logger.Error("cost overrun", "provider", prov.Name(), "model", profile.Model,
+				s.cfg.Logger.Error("cost overrun", "provider", prov.Name(), "model", route.Model,
 					"bound_nano", bound, "reported_nano", reported)
 			}
 		}
@@ -586,28 +595,57 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 	settle.Response = resp.JSON()
 	s.settle(outcome.AttemptPK, settle)
-	return s.logAndReturn(client, in, profile, resp, started, code)
+	return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 }
 
-func classifyResult(resp *Response) string {
+func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) string {
 	var code, detail string
 	switch {
 	case resp.FinishReason == "length":
 		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated, "output limit reached"
 	case resp.FinishReason != "stop":
 		resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed, "provider did not confirm a complete answer"
+	case strings.TrimSpace(resp.Result) == "" && finish[resp.FinishReason] == provider.FinishAmbiguous:
+		// The route declares "stop" as ambiguous: the same reason can also
+		// occur on budget exhaustion, so an empty answer is treated as
+		// truncated instead of as a proven empty result.
+		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated,
+			"empty answer on a route that reports completion ambiguously"
 	case strings.TrimSpace(resp.Result) == "":
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is empty"
 	case resp.Format == provider.FormatJSON && !json.Valid([]byte(resp.Result)):
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is not valid JSON"
 	default:
 		resp.ResultStatus = "complete"
+		if finish[resp.FinishReason] == provider.FinishAmbiguous {
+			// The route reports "stop" ambiguously: the same reason also occurs
+			// at budget exhaustion, so a cut-off cannot be excluded. The answer
+			// stays usable and ok (v0.0.5 compatibility), but the completion
+			// claim is no longer silent: strict consumers can require an empty
+			// uncertainties list.
+			resp.Uncertainties = append(resp.Uncertainties,
+				`finish_reason "stop" is ambiguous on this route; a cut-off cannot be excluded`)
+		}
 		return ""
 	}
 	resp.Status = "error"
 	resp.Result = ""
 	resp.Error = &ErrorOut{Code: code, Scope: "result", Detail: detail}
 	return code
+}
+
+// selectProvider resolves the route of one order. Without a selector the
+// single configured provider serves every profile that names it, which is the
+// v0.0.5 behaviour.
+func (s *Service) selectProvider(ctx context.Context, in policy.Input,
+	profile policy.Profile) (provider.Provider, provider.RouteInfo, error) {
+	if s.cfg.Selector != nil {
+		return s.cfg.Selector.SelectOrder(ctx, in)
+	}
+	if profile.Provider != s.cfg.Provider.Name() {
+		return nil, provider.RouteInfo{}, errors.New("execute: profile names another provider")
+	}
+	return s.cfg.Provider, provider.RouteInfo{Route: profile.Name, Model: profile.Model}, nil
 }
 
 // reportedCredits returns the credits that a failed call still reported.
@@ -669,10 +707,13 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 	if resp.Status == "ok" && resp.ResultStatus == "" {
 		// v0.0.4 did not store the finish reason. Its explicit length warning
 		// is evidence of truncation; other legacy successes remain unconfirmed.
+		// The stored response was classified at settle time; this second pass
+		// only upgrades legacy v0.0.4 responses without a result status, whose
+		// route semantics are unknown.
 		if slices.Contains(resp.Uncertainties, "output truncated at max_output_tokens") {
 			resp.FinishReason = "length"
 		}
-		classifyResult(&resp)
+		classifyResult(&resp, nil)
 	}
 	return resp
 }
@@ -716,15 +757,16 @@ func (s *Service) elapsed(start time.Time) int64 {
 	return s.cfg.Now().Sub(start).Milliseconds()
 }
 
-func (s *Service) logAndReturn(client string, in policy.Input, profile policy.Profile, resp Response,
-	started time.Time, code string) Response {
+func (s *Service) logAndReturn(client string, in policy.Input, route provider.RouteInfo,
+	providerName string, resp Response, started time.Time, code string) Response {
 	if s.cfg.Logger != nil {
 		attrs := []any{
 			"order", newOrderID(),
 			"client", client,
 			"profile", in.Profile,
-			"provider", profile.Provider,
-			"model", profile.Model,
+			"route", route.Route,
+			"provider", providerName,
+			"model", route.Model,
 			"attempts", resp.Attempts,
 			"duration_ms", s.elapsed(started),
 			"status", resp.Status,

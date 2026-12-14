@@ -13,16 +13,20 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
 
 	"worker-mcp/internal/auth"
+	"worker-mcp/internal/config"
 	"worker-mcp/internal/execute"
 	"worker-mcp/internal/ledger"
 	"worker-mcp/internal/policy"
+	"worker-mcp/internal/pool"
 	"worker-mcp/internal/provider"
+	"worker-mcp/internal/provider/local"
 )
 
 func TestRunTokenProducesMatchingEntry(t *testing.T) {
@@ -151,6 +155,16 @@ func TestFinishShutdownSettlesAnOrderThatWasAlreadySent(t *testing.T) {
 		t.Fatal(err)
 	}
 	prov := &closingProvider{closed: make(chan struct{})}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{{
+			Name: "default", Profile: "default", Pool: true,
+			Quality: policy.QualityStandard, Model: "mock-model", Provider: prov,
+		}},
+		DefaultProfile: "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc, err := execute.New(execute.Config{
 		Ledger:   db,
@@ -191,7 +205,7 @@ func TestFinishShutdownSettlesAnOrderThatWasAlreadySent(t *testing.T) {
 		t.Fatalf("the order was not sent: state %q", state)
 	}
 
-	finishShutdown(logger, svc, prov)
+	finishShutdown(logger, svc, pl)
 	// main returns here, so the deferred close of the ledger follows at once.
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -200,5 +214,137 @@ func TestFinishShutdownSettlesAnOrderThatWasAlreadySent(t *testing.T) {
 
 	if state := attemptState(t, side); state != ledger.StateHeld {
 		t.Fatalf("the sent order was not settled before the ledger closed: state %q", state)
+	}
+}
+
+// TestRoutedModeServesAnOrderEndToEnd covers the composed multi-route server:
+// the route table becomes two local routes, the dynamic default profile
+// selects the route that matches the quality of the order, and the ledger
+// books the selected route.
+func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
+	engineURLs := map[string]string{}
+	var mu sync.Mutex
+	var mayaDown atomic.Bool
+	chats := map[string]int{}
+	for _, name := range []string{"basalt", "maya"} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+			if name == "maya" && mayaDown.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"` + name + `-1","object":"model",` +
+				`"meta":{"n_ctx":262144}}]}`))
+		})
+		mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			chats[name]++
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"model":"` + name + `-1","choices":[{"index":0,` +
+				`"finish_reason":"stop","message":{"role":"assistant","content":"fertig"}}],` +
+				`"usage":{"prompt_tokens":31,"completion_tokens":4}}`))
+		})
+		server := httptest.NewServer(mux)
+		defer server.Close()
+		engineURLs[name] = server.URL
+	}
+
+	cfg := config.Config{
+		RoutesMode: true,
+		Profile: policy.Profile{
+			Name: "default", Quality: policy.QualityHigh, DefaultOutputTokens: 2048,
+		},
+		Routes: []config.Route{
+			{
+				Name: "basalt", Kind: config.RouteKindLocal, Enabled: true, Pool: true,
+				Quality: policy.QualityStandard, Priority: 100, Model: "basalt-1",
+				Local: local.Config{
+					BaseURL: engineURLs["basalt"] + "/v1", Model: "basalt-1",
+					ContextTokens: 262144, CallTimeout: 5 * time.Second, DialTimeout: time.Second,
+				},
+			},
+			{
+				Name: "maya", Kind: config.RouteKindLocal, Enabled: true, Pool: true,
+				Quality: policy.QualityHigh, Priority: 10, Model: "maya-1",
+				Local: local.Config{
+					BaseURL: engineURLs["maya"] + "/v1", Model: "maya-1",
+					ContextTokens: 262144, CallTimeout: 5 * time.Second, DialTimeout: time.Second,
+				},
+			},
+		},
+		Limits: policy.Limits{
+			MaxTaskBytes: 2000, MaxContextBytes: 4000, MaxOutputTokens: 2048,
+			DefaultTimeoutMS: 5000, MaxTimeoutMS: 10_000, RequestLimitNano: 5_000_000,
+		},
+		MonthLimitNano: 10_000_000,
+	}
+	routes, profiles, err := buildRoutes(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 2 || len(profiles) != 3 {
+		t.Fatalf("routes = %d, profiles = %d", len(routes), len(profiles))
+	}
+	db, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	routePool, err := pool.New(pool.Config{
+		Routes: routes, DefaultProfile: cfg.Profile.Name,
+		Probe: func(ctx context.Context, r pool.Route) error {
+			_, err := r.Provider.Quota(ctx)
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routePool.ProbeAll(context.Background())
+	svc, err := execute.New(execute.Config{
+		Ledger:         db,
+		Selector:       routePool,
+		Profiles:       profiles,
+		DefaultProfile: cfg.Profile.Name,
+		Limits:         cfg.Limits,
+		MonthLimitNano: cfg.MonthLimitNano,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"request_id":"e2e-1","task":"rechne","min_quality":"high","cloud_allowed":true}`)
+	resp := svc.Execute(context.Background(), "codex", raw)
+	if resp.IsError() {
+		t.Fatalf("the routed order failed: %s", resp.JSON())
+	}
+	if resp.Provider != "local" || resp.Model != "maya-1" {
+		t.Fatalf("the order did not reach the high quality route: %s", resp.JSON())
+	}
+	mu.Lock()
+	if chats["maya"] != 1 || chats["basalt"] != 0 {
+		t.Fatalf("chat counts = %v, want maya only", chats)
+	}
+	mu.Unlock()
+
+	// The preferred route keeps serving while it is available.
+	standard := json.RawMessage(`{"request_id":"e2e-2","task":"rechne","cloud_allowed":true}`)
+	if resp := svc.Execute(context.Background(), "codex", standard); resp.IsError() ||
+		resp.Model != "maya-1" {
+		t.Fatalf("the standard order did not stay on the preferred route: %s", resp.JSON())
+	}
+
+	// When the preferred route fails its health probe, the pool falls over to
+	// the remaining route without sending anything to the dead one.
+	mayaDown.Store(true)
+	routePool.ProbeAll(context.Background())
+	failover := json.RawMessage(`{"request_id":"e2e-3","task":"rechne","cloud_allowed":true}`)
+	if resp := svc.Execute(context.Background(), "codex", failover); resp.IsError() ||
+		resp.Model != "basalt-1" {
+		t.Fatalf("the order did not fail over to the remaining route: %s", resp.JSON())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if chats["basalt"] != 1 || chats["maya"] != 2 {
+		t.Fatalf("chat counts = %v", chats)
 	}
 }
