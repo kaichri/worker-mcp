@@ -17,11 +17,87 @@ Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vo
 | v0.0.4 | Erfolgreich integriert und funktional qualifiziert | Produktive Delegation von ChatGPT über CK MCP und Worker MCP an Basalt auf dem lokalen Pfad. [Abnahme](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt). Erneuter Root-Abgleich offen. |
 | v0.0.5 · Phase 1 | Ergebnisvertrag, Abschlussgrund, Versanddiagnose und Abrechnung unbrauchbarer Ergebnisse — **geliefert** | Worker und CK melden vollständige, abgeschnittene, ungültige und unbestätigte Antworten maschinenlesbar. JSON braucht einen bestätigten Abschluss und gültige Syntax. Berichteter Verbrauch bleibt verbucht und dieselbe Auftrags-ID löst bei einem verbuchten Ergebnis keinen weiteren Versuch aus. Offline-Nachweis für alle Adapter und MCP. [Änderungsgeschichte](CHANGELOG.md) |
 | v0.0.5 · Phase 2 | Flexible Ausgabelimits bis 16.384, auftragsspezifisches Reasoning und verständliche MCP-Parameter — **geliefert und produktiv gesetzt** | Ziel sind 8.192 Gesamtausgabetokens als Standard, 16.384 für umfangreiche Aufträge und kleinere explizite Budgets. Die Zielvorgabe und den geprüften Softwarestand getrennt bewerten. Unabhängiger Gesamtreview, Deployment-Qualifikation und gesonderter Produktionsentscheid mit dokumentiertem Restrisiko. [Review- und Freigabeunterlage](docs/reviews/V0_0_5_RELEASE_REVIEW.md). [Umschaltung](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026) |
-| v0.0.6 | Dynamisches Routing, feste Profile, Kontingente und dynamische Modellauswahl | Mehrere freigegebene Endpunkte, deterministische Auswahl bei 100 Wiederholungen desselben Snapshots, geprüfte Pool-Sperre und Wiederfreigabe. Parallelität, Batches, Fallbacks und Metriken getrennt qualifizieren. Kein Datenrennen und keine Doppelbuchung nach Abbruch und Neustart. |
-| v0.0.6 · Provider-Vertrag | Generischer Vertrag für tatsächlich bestätigte Provider-Fähigkeiten | Einheitlich beschreiben, welche Abschlussgründe sicher unterscheidbar sind, welche Ausgabe- und Kontextgrenzen gelten, welche Reasoning-Parameter und Usage-Felder unterstützt werden und wie Transportabbrüche gemeldet werden. Unbekannte Fähigkeiten explizit ausweisen, Anbieter mit denselben Vertragsfällen prüfen. Basalts mehrdeutiges `stop` in dieser späteren Entwicklungsphase behandeln. 32K und 64K erst nach Nachweis für Kontext, Laufzeit, Antwortgröße, Budget und Transport je Route zulassen. |
+| v0.0.6 | Dynamisches Routing, feste Profile, Kontingente und dynamische Modellauswahl — **Phase 1 im Arbeitszweig, nicht produktiv** | Mehrere freigegebene Endpunkte, deterministische Auswahl bei 100 Wiederholungen desselben Snapshots, geprüfte Pool-Sperre und Wiederfreigabe. Parallelität, Batches, Fallbacks und Metriken getrennt qualifizieren. Kein Datenrennen und keine Doppelbuchung nach Abbruch und Neustart. [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md) |
+| v0.0.6 · Provider-Vertrag — **Phase 1 im Arbeitszweig** | Generischer Vertrag für tatsächlich bestätigte Provider-Fähigkeiten | Einheitlich beschreiben, welche Abschlussgründe sicher unterscheidbar sind, welche Ausgabe- und Kontextgrenzen gelten, welche Reasoning-Parameter und Usage-Felder unterstützt werden und wie Transportabbrüche gemeldet werden. Unbekannte Fähigkeiten explizit ausweisen, Anbieter mit denselben Vertragsfällen prüfen. Basalts mehrdeutiges `stop` wird seit Phase 1 als Abschneiden klassifiziert; 32K und 64K erst nach Nachweis für Kontext, Laufzeit, Antwortgröße, Budget und Transport je Route zulassen. |
 | v0.1 | Vollständige Produktionsqualifikation und Dogfooding | Unabhängiges Review ohne offene Blocker, drei Clients geprüft, [NAS-Abnahme](DEPLOYMENT.md) samt Restore und 24-h-Test bestanden. Separater Betreiberentscheid für den technischen Betrieb. |
 | v0.1 · Netz | LAN- und WAN-Erreichbarkeit wie beim bestehenden CK MCP | Verbindliche Anforderung, keine optionale Erweiterung. [Netzabnahme](DEPLOYMENT.md) vollständig bestanden: Zugriff aus LAN und externem Netz über Port 443, gültiges HTTPS-Zertifikat, korrekte Authentifizierung, Ablehnung fehlender oder ungültiger Zugangsdaten, keine direkte externe Erreichbarkeit interner Ports, funktionierende NAT-Loopback-Lösung, Zugriff bei ausgeschaltetem Windows-PC, unveränderte Funktion des bestehenden CK MCP, unveränderte Budget- und Sicherheitsgrenzen. |
 | v0.1 · Nutzen | [A/B](docs/benchmarks/AB.md) | Unveränderte Qualität und mindestens 20 % belegte Netto-Einsparung für Astra, Hauptziel 35 %. Ohne Nachweis keine wirtschaftliche Abnahme oder Ausweitung des Regelbetriebs. |
+
+## v0.0.6 · Verbindliche Erweiterung: Aktive Nutzung, Cloud, Verwaltung, Gesamtqualifikation
+
+**Befund vom 14.12.2026:** `worker_execute` ist über CK MCP in ChatGPT und Codex
+installiert und funktionsfähig, wird im regulären Entwicklungsalltag aber kaum
+verwendet. Die bloße Verfügbarkeit eines MCP-Werkzeugs reicht nicht. v0.0.6 ist
+deshalb verbindlich um eine aktive, modellübergreifende Delegationsstrategie
+erweitert; die ausführliche Strategie mit Entwürfen für Tool-Beschreibung,
+Server-Instructions, Skill und AGENTS.md-Regeln steht in
+[Delegationsstrategie](docs/DELEGATION.md).
+
+| Phase | Lieferumfang | Nachweis für Abschluss |
+| --- | --- | --- |
+| v0.0.6 · Phase 2 — Cloud-Provider | Qoder und OpenRouter produktiv qualifizieren: verfügbare Modelle, Credits, Kontingente und Kosten je Route; konfigurierbare Provider-Prioritäten; lokale Worker bevorzugt, wenn sie für die Aufgabe geeignet sind; bei ausgeschalteter lokaler Hardware autorisierte Cloud-Alternativen; Cloud-Aufträge nur bei zulässiger Datenklasse, Betreiberfreigabe und ausreichendem Budget | Beide Provider gegen denselben Capability-Vertrag geprüft (Abschlussgründe, Grenzen, Reasoning, Usage, Transportabbrüche). Aktivierung je Route über Konfiguration mit ausdrücklicher Betreiberfreigabe. Kein ungefragter Cloud-Fallback: Pool-Auswahl bleibtCloud-frei, `cloud_allowed` öffnet nur gepinnte, freigegebene Cloud-Profile. Kostenlimits und Kontingente nachweislich wirksam. Live-Qualifikation erst nach separater Freigabe. |
+| v0.0.6 · Phase 3 — Verwaltungs-API | Administration über das bestehende authentifizierte CK-MCP-Plugin: Status und Verfügbarkeit, Provider- und Modellübersicht, Provider aktivieren/deaktivieren, Routing-Prioritäten, Standardbudgets, Timeouts und Reasoning-Profile, Cloud-Kostenlimits und Kontingente, Auftragsübersicht und Fehlerdiagnose, Nutzungs- und Verbrauchsstatistiken | Lesende und schreibende Verwaltungsoperationen sind getrennt autorisiert (eigene Scopes und Token). Jede Änderung ist auditierbar (Ledger- oder Audit-Protokoll mit Zeit, Klient, vorher/nachher). Keine Secrets in Antworten. Keine zusätzlichen öffentlichen Administrationsendpunkte — Verwaltung läuft ausschließlich über den bestehenden CK-MCP-Pfad. Änderungen wirken ohne Neustart oder sind als Neustart-Abhängigkeit dokumentiert. |
+| v0.0.6 · Phase 4 — Integration und Gesamtqualifikation | Aktive Delegationsstrategie in ChatGPT, Codex, Antigravity, Qoder, OpenClaw und lokalen Coding-Harnesses integrieren; dynamische AGENTS.md-Regeln; MCP-Tool-Beschreibung mit Einsatzempfehlungen, Server-Instructions und unterstützte Plugin-Skills (`SKILL.md`); Nutzung im Entwicklungsalltag messen: Tokenverbrauch, Provider-Kosten, Erfolgsquote, Laufzeiten, Delegationshäufigkeit; Master-Einsparungen aus verglichenen Aufgaben mit und ohne Worker | Messplan in [Delegationsstrategie](docs/DELEGATION.md) umgesetzt. Keine Einsparung aus Worker-Tokenzahlen allein abgeleitet. Keine Abhängigkeit von einem einzelnen Master-Modell oder Client. Erfolgskriterien der nächsten Tabelle gemessen, nicht nur behauptet. |
+
+### Verbindliche Delegationsstrategie (gilt ab Umsetzung von Phase 4, Entwurf ab sofort)
+
+- Bei umfangreichen Aufgaben bevorzugt das Master-Modell geeignete Teilaufgaben
+  an verfügbare Worker: Implementierungsentwürfe, Unit-Tests und
+  Testfallgenerierung, unabhängige Code-Reviews, Fehler- und Loganalyse,
+  Refactoring, Dokumentation, technische Vergleiche und Analysen begrenzter
+  Codeabschnitte.
+- Das Master-Modell bleibt verantwortlich für Architektur, Planung,
+  Integration, Sicherheitsentscheidungen, Ergebnisvalidierung und produktive
+  Änderungen. Ein Worker-Erfolg ist kein Auftrag zur Ausführung.
+- Bei umfangreichen Aufgaben wird mindestens eine geeignete Teilaufgabe
+  delegiert, sofern ein Worker verfügbar ist und ein tatsächlicher Nutzen
+  entsteht. Keine künstlichen Delegationen bei trivialen Aufgaben, keine
+  unnötigen Wiederholungen. Wird eine geeignete Aufgabe nicht delegiert, ist
+  der Grund nachvollziehbar zu benennen (Worker nicht erreichbar, Geheimhaltungs-
+  oder Datenklasse, Kosten-Nutzen, enger Kontextbezug).
+- Keine fest codierten Provider, Tokenbudgets oder Timeouts in AGENTS.md oder
+  Client-Regeln. Tokenbudgets, Timeouts und Reasoning bestimmen sich nach
+  Aufgabenprofil, Provider-Capabilities und qualifizierten Client-Grenzen;
+  technische Worker-Kapazität und tatsächliche Client-Transportgrenzen werden
+  getrennt behandelt, keine ungeprüfte Unterstützung langer Aufträge
+  vorausgesetzt.
+- Worker-Verfügbarkeit ist vor umfangreichen Aufgaben abrufbar (Phase 3
+  liefert den Status; bis dahin genügt ein kurzer Testaufruf). Bei nicht
+  verfügbaren Workern kehrt das Master-Modell sofort zum eigenen Lösen zurück.
+- Keine unerlaubten Cloud-Aufträge: Cloud nur bei freigegebener Datenklasse,
+  Betreiberfreigabe und ausreichendem Budget, nie als stiller Fallback.
+- Diese Strategie installiert keine Client-Konfiguration von selbst; die
+  Integration je Client (Tool-Beschreibung, Server-Instructions, Skill,
+  AGENTS.md global und projektspezifisch) ist Phase-4-Umfang mit eigener
+  Prüfung.
+
+### Erfolgskriterien v0.0.6 (angestrebte, noch zu qualifizierende Zielwerte)
+
+| Kriterium | Zielwert | Messung |
+| --- | --- | --- |
+| Delegation geeigneter Teilaufgaben | ≥ 80 % | Zählung delegationsfähiger Aufgaben gegen tatsächliche Delegationen im Messzeitraum |
+| Fachlich akzeptable Worker-Ergebnisse | ≥ 90 % | Master-Bewertung je Ergebnis, dokumentiert im Messplan |
+| Master-Einsparung | ≥ 20 %, Ziel 35 %, langfristig ambitioniert 50 % | Vergleichbare Aufgaben mit und ohne Worker; keine Ableitung aus Worker-Tokenzahlen allein |
+| Unerlaubte Cloud-Aufträge | 0 | Ledger-Auswertung: Cloud-Aufrufe ohne Freigabe/Datenklasse/Budget |
+| Doppelte Inferenzbuchungen | 0 | Ledger-Auswertung je Auftrags-ID |
+| Künstliche Delegationen / unnötiger Master-Tokenverbrauch | 0 messbar | Master-Tokenverbrauch mit Worker nicht höher als ohne bei trivialen Aufgaben |
+
+### Deployment und Infrastruktur
+
+- Die neu installierte zentrale passwortlose NAS-Verwaltung ist verbindlich zu
+  verwenden: keine neuen projektspezifischen SSH-/sudo-Verfahren, gemeinsame
+  Verwaltungs-CLI, bestehende NAS-Deployment-Regeln und AGENTS.md beachten.
+- Das künftige v0.0.6-Deployment wird der erste reguläre Praxistest der neuen
+  NAS-Verwaltung. Keine künstlichen produktiven Containerwechsel zu
+  Testzwecken; Qualifikation läuft offline und im lokalen Testcontainer.
+
+**14.12.2026 · Phase 1 von v0.0.6 im Arbeitszweig abgeschlossen.** Capability-Vertrag,
+mehrdeutiges `stop` (leer → Abschneiden, nutzbar → `complete` mit ausdrücklicher
+Unsicherheit), Modell-Allowlisten mit modellspezifischer Kontextgrenze,
+deterministischer Routen-Pool mit Hintergrundproben, Fail-fast, Pool-Sperren und
+Engine-Wechsel-Behandlung. Windows-Suite 20 Pakete / 338 Tests grün; Race-Suite im
+lokalen Linux-Docker-Testcontainer grün, wobei ein reales Datenrennen in der
+Pool-Auswahl gefunden und behoben wurde. Nicht produktiv gesetzt. [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md).
 
 **13.12.2026 · v0.0.5 geliefert und produktiv gesetzt.** Ergebnisvertrag, verhandelte Budgets und Reasoning je Auftrag laufen auf der DS423+; Worker-Quelle `07063f3`, CK-Quelle `55fccc7`, Lauf `v005-20261213-184006-c3`. Beide Container nach dem Wechsel `healthy`, Sicherungen, Wiederherstellungsprüfungen und die Abnahme über ChatGPT und Codex laut Betreiber erfolgreich. Der lokale Standard bleibt 8.192 mit 16.384 als Maximum; **verwaltete Clients bekommen konservativ 2.000 Tokens und 30 Sekunden als ausdrückliche Vorgabe.** Das dokumentierte Restrisiko bleibt Basalts mehrdeutiges `stop` und geht mit dem Provider-Capability-Vertrag in v0.0.6. Nachweise, Launcher und Rückweg: [Deployment](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
 
