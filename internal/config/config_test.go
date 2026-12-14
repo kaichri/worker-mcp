@@ -269,9 +269,10 @@ func TestRoutesModeParsesRoutes(t *testing.T) {
 	}
 }
 
-// TestRoutesModeRefusesAnEnabledCloudRoute is the negative activation test:
-// cloud kinds are recognized but cannot be enabled in this phase.
-func TestRoutesModeRefusesAnEnabledCloudRoute(t *testing.T) {
+// TestRoutesModeDefaultsCloudRoutesToDisabled keeps the activation rule: a
+// cloud route is recognized but disabled by default, and an enabled one needs
+// its full route configuration.
+func TestRoutesModeDefaultsCloudRoutesToDisabled(t *testing.T) {
 	e := localRouteEnv()
 	e["WORKER_ROUTES"] = "basalt"
 	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
@@ -284,9 +285,17 @@ func TestRoutesModeRefusesAnEnabledCloudRoute(t *testing.T) {
 
 	e["WORKER_ROUTES"] = "basalt, cloud"
 	e["WORKER_ROUTE_CLOUD_KIND"] = "qoder"
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatalf("a disabled cloud route is a reserved slot, not an error: %v", err)
+	}
+	if len(cfg.Routes) != 1 {
+		t.Errorf("a disabled cloud route must not enter the route table: %+v", cfg.Routes)
+	}
+
 	e["WORKER_ROUTE_CLOUD_ENABLED"] = "true"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "cloud activation") {
-		t.Fatalf("an enabled cloud route was accepted: %v", err)
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "SECRET_FILE") {
+		t.Fatalf("an enabled but unconfigured cloud route was accepted: %v", err)
 	}
 }
 

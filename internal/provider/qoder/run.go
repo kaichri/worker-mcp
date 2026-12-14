@@ -55,9 +55,9 @@ func (o *runOutcome) result() provider.Result {
 // consumes its output until the process ends or an abort condition is met, and
 // always waits for the regular process end.
 func (a *Adapter) run(ctx context.Context, j *job, payload []byte, controlID string,
-	maxOutputTokens int) (*runOutcome, *provider.Error) {
+	effort string, maxOutputTokens int) (*runOutcome, *provider.Error) {
 	out := &runOutcome{st: newStream(controlID), exitCode: -1}
-	cmd := exec.Command(a.cfg.CLIPath, a.argv(j, maxOutputTokens)...)
+	cmd := exec.Command(a.cfg.CLIPath, a.argv(j, effort, maxOutputTokens)...)
 	cmd.Dir = j.work
 	cmd.Env = a.env(j)
 	cmd.SysProcAttr = processAttr()

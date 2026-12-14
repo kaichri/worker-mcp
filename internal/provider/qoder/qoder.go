@@ -216,7 +216,11 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	}
 	defer func() { _ = a.removeJob(job) }()
 
-	out, runErr := a.run(ctx, job, payload, controlID, req.MaxOutputTokens)
+	effort := req.ReasoningEffort
+	if effort == "" {
+		effort = a.cfg.Effort
+	}
+	out, runErr := a.run(ctx, job, payload, controlID, effort, req.MaxOutputTokens)
 	cleanupErr := a.removeJob(job)
 	if cleanupErr != nil {
 		out.cleanupFailed = true
@@ -297,13 +301,13 @@ func (j *job) remove() error { return os.RemoveAll(j.root) }
 
 // argv builds the documented flag set of the qualified path. The order text is
 // not part of it: it travels over the standard input of the runtime.
-func (a *Adapter) argv(j *job, maxOutputTokens int) []string {
+func (a *Adapter) argv(j *job, effort string, maxOutputTokens int) []string {
 	return []string{
 		"--print",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--model", a.cfg.Model,
-		"--reasoning-effort", a.cfg.Effort,
+		"--reasoning-effort", effort,
 		"--max-turns", "1",
 		"--max-output-tokens", strconv.Itoa(maxOutputTokens),
 		"--max-model-request-retries", "0",
@@ -349,7 +353,7 @@ func (a *Adapter) checkRequest(req provider.Request) *provider.Error {
 		return &provider.Error{Code: provider.CodeInvalidResponse, Scope: "request",
 			Detail: "output limit out of range"}
 	}
-	if req.ReasoningEffort != "" && req.ReasoningEffort != a.cfg.Effort {
+	if req.ReasoningEffort != "" && !contains(a.cfg.Efforts, req.ReasoningEffort) {
 		return &provider.Error{Code: provider.CodeDenied, Scope: "reasoning",
 			Detail: "requested reasoning level is not configured"}
 	}

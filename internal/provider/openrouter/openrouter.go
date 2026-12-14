@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -43,9 +44,22 @@ type Config struct {
 	InputOverheadTokens    int
 	ReasoningEffort        string
 	ReasoningOutputBound   int
-	CallTimeout            time.Duration
-	AllowInsecure          bool
-	Client                 *http.Client
+	// AllowedReasoningEfforts lists the effort levels an order may request.
+	// An empty list keeps the route pinned to ReasoningEffort.
+	AllowedReasoningEfforts []string
+	// ContextTokens and MaxOutputTokens are operator-configured limits of the
+	// route. Zero means unknown and is declared as an unclaimed capability,
+	// never as an unlimited value.
+	ContextTokens   int
+	MaxOutputTokens int
+	// DisableSubproviderVerification turns off the response check against the
+	// configured subprovider. Verification is on by default: the response must
+	// report the pinned subprovider, compared case-insensitively, because
+	// OpenRouter reports a display name while the routing is pinned by slug.
+	DisableSubproviderVerification bool
+	CallTimeout                    time.Duration
+	AllowInsecure                  bool
+	Client                         *http.Client
 }
 
 // Adapter is the OpenRouter provider implementation.
@@ -75,6 +89,19 @@ func New(cfg Config) (*Adapter, error) {
 	}
 	if cfg.ReasoningEffort != "" && cfg.ReasoningOutputBound <= 0 {
 		return nil, errors.New("openrouter: reasoning needs an output bound")
+	}
+	for _, effort := range cfg.AllowedReasoningEfforts {
+		if !validReasoningEffort(effort) {
+			return nil, fmt.Errorf("openrouter: unknown reasoning effort %q", effort)
+		}
+	}
+	if len(cfg.AllowedReasoningEfforts) > 0 && cfg.ReasoningOutputBound <= 0 {
+		// The bound covers the reasoning tokens of every allowed level, so a
+		// per-order effort without a bound would be an unenforceable cost cap.
+		return nil, errors.New("openrouter: allowed reasoning efforts need an output bound")
+	}
+	if cfg.ContextTokens < 0 || cfg.MaxOutputTokens < 0 {
+		return nil, errors.New("openrouter: negative capability claim")
 	}
 	if cfg.CallTimeout <= 0 {
 		cfg.CallTimeout = 15 * time.Second
@@ -110,6 +137,48 @@ func New(cfg Config) (*Adapter, error) {
 
 func (a *Adapter) Name() string { return "openrouter" }
 func (a *Adapter) Cloud() bool  { return true }
+
+// Capabilities is the route's statement of the generic provider contract. The
+// finish reasons are OpenRouter's normalized values, which with
+// require_parameters are reported as documented: "stop" means the model ended,
+// "length" means the output limit was reached, and both are distinct. Every
+// unclaimed capability is named in Unknown instead of implying a default.
+func (a *Adapter) Capabilities() provider.Capabilities {
+	caps := provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{
+			"stop":   provider.FinishDistinct,
+			"length": provider.FinishDistinct,
+		},
+		ContextTokens:    a.cfg.ContextTokens,
+		MaxOutputTokens:  a.cfg.MaxOutputTokens,
+		ReasoningEfforts: slices.Clone(a.cfg.AllowedReasoningEfforts),
+	}
+	caps.Unknown = provider.UnknownList(caps)
+	return caps
+}
+
+// validReasoningEffort lists the effort levels OpenRouter accepts on the
+// reasoning parameter.
+func validReasoningEffort(effort string) bool {
+	switch effort {
+	case "minimal", "low", "medium", "high":
+		return true
+	}
+	return false
+}
+
+// effortFor resolves the effective effort of an order. A per-order effort must
+// be on the configured allowlist; otherwise the pinned default applies.
+func (a *Adapter) effortFor(req provider.Request) (string, *provider.Error) {
+	if req.ReasoningEffort == "" {
+		return a.cfg.ReasoningEffort, nil
+	}
+	if !slices.Contains(a.cfg.AllowedReasoningEfforts, req.ReasoningEffort) {
+		return "", &provider.Error{Code: provider.CodeInvalidRequest, Scope: "reasoning_effort",
+			Detail: "effort is not enabled for this route"}
+	}
+	return req.ReasoningEffort, nil
+}
 
 // Posts counts billable inference requests.
 func (a *Adapter) Posts() int64 { return a.posts.Load() }
@@ -290,6 +359,7 @@ type chatResponse struct {
 // payload builds the exact request body, so that the cost bound can be derived
 // from the bytes that are actually transmitted.
 func (a *Adapter) payload(req provider.Request) chatPayload {
+	effort, _ := a.effortFor(req)
 	payload := chatPayload{
 		Model: a.cfg.Model,
 		Messages: []chatMessage{
@@ -311,8 +381,8 @@ func (a *Adapter) payload(req provider.Request) chatPayload {
 			},
 		},
 	}
-	if a.cfg.ReasoningEffort != "" {
-		payload.Reasoning = &reasoningPayload{Effort: a.cfg.ReasoningEffort}
+	if effort != "" {
+		payload.Reasoning = &reasoningPayload{Effort: effort}
 	}
 	return payload
 }
@@ -321,6 +391,28 @@ func (a *Adapter) payload(req provider.Request) chatPayload {
 func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return provider.Result{}, contextError(err)
+	}
+	if _, perr := a.effortFor(req); perr != nil {
+		return provider.Result{}, perr
+	}
+	if a.cfg.MaxOutputTokens > 0 && req.MaxOutputTokens > a.cfg.MaxOutputTokens {
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "output",
+			Detail: "order exceeds the configured output limit of the route"}
+	}
+	// The context bound is operator-configured. The input estimate is the
+	// serialized request plus the overhead, which every tokenizer stays below,
+	// so an order that passes here cannot overflow the window.
+	if a.cfg.ContextTokens > 0 {
+		encoded, err := json.Marshal(a.payload(req))
+		if err != nil {
+			return provider.Result{}, &provider.Error{Code: provider.CodeInternal, Scope: "request", Detail: "payload"}
+		}
+		needed := int64(len(encoded)) + int64(a.cfg.InputOverheadTokens) +
+			int64(req.MaxOutputTokens) + int64(a.cfg.ReasoningOutputBound)
+		if needed > int64(a.cfg.ContextTokens) {
+			return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "context",
+				Detail: "order does not fit the context window of the route"}
+		}
 	}
 	a.posts.Add(1)
 	payload := a.payload(req)
@@ -398,7 +490,33 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if parsed.Model != a.cfg.Model {
 		return failure(provider.CodeModelMismatch, "model", "provider returned another model")
 	}
+	// The routing pinned one subprovider by slug. The response reports the
+	// same origin as a display name, so the comparison is case-insensitive; a
+	// reported origin outside the pin means the requirements of the order were
+	// not enforced, and the answer is refused.
+	if !a.cfg.DisableSubproviderVerification {
+		reported := strings.TrimSpace(parsed.Provider)
+		if reported == "" {
+			return failure(provider.CodeInvalidResponse, "subprovider", "response names no subprovider")
+		}
+		if normalizeOrigin(reported) != normalizeOrigin(a.cfg.Subprovider) {
+			return failure(provider.CodeModelMismatch, "subprovider",
+				"response was served by another subprovider than the configured one")
+		}
+	}
 	return res, nil
+}
+
+// normalizeOrigin reduces a subprovider name to its letters and digits, so
+// that the configured slug and the reported display name compare stably.
+func normalizeOrigin(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (a *Adapter) call(ctx context.Context, method, path string, payload any) (int, http.Header, []byte, *provider.Error) {

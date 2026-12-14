@@ -52,6 +52,35 @@ type Capabilities struct {
 	Unknown []string
 }
 
+// UnknownList derives the explicit gap list of a contract. It names every
+// capability the adapter does not claim, so that an operator can see the gaps
+// without comparing the contract fields. The reporting of reasoning tokens,
+// transport aborts and the subprovider origin stays unclaimable for the
+// adapters, so these names are always listed.
+func UnknownList(c Capabilities) []string {
+	var out []string
+	if c.FinishReasons == nil {
+		out = append(out, CapFinishReasons)
+	}
+	if c.ContextTokens <= 0 {
+		out = append(out, CapContextTokens)
+	}
+	if c.MaxOutputTokens <= 0 {
+		out = append(out, CapMaxOutputTokens)
+	}
+	if len(c.ReasoningEfforts) == 0 {
+		out = append(out, CapReasoningEfforts)
+	}
+	if !c.ReportsInputTokens {
+		out = append(out, CapReportsInputTok)
+	}
+	if !c.ReportsOutputTokens {
+		out = append(out, CapReportsOutputTok)
+	}
+	out = append(out, CapReasoningTokens, CapTransportAborts, CapSubproviderOrigin)
+	return out
+}
+
 // Capabler is implemented by adapters that publish a capability contract.
 type Capabler interface {
 	Capabilities() Capabilities

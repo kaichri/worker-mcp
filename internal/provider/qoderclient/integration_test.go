@@ -258,6 +258,7 @@ func TestOrderTextNeverReachesTheAdapterLog(t *testing.T) {
 			Model:           testExpect().Model,
 			ModelID:         testExpect().ModelID,
 			Effort:          testExpect().Effort,
+			Efforts:         []string{testExpect().Effort},
 			MaxOutputTokens: testExpect().MaxOutputTokens,
 			CreditBoundNano: testExpect().CreditBoundNano,
 			CLISHA256:       testExpect().CLISHA256,

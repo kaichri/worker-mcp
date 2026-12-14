@@ -574,7 +574,7 @@ func ceilDiv(a, b int64) int64 {
 
 func TestInferPreservesTruncationAndUsageWithoutContent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"model":"vendor/model","choices":[{"finish_reason":"length","message":{"content":null}}],"usage":{"completion_tokens":12,"cost":0.001}}`)
+		_, _ = io.WriteString(w, `{"model":"vendor/model","provider":"Azure","choices":[{"finish_reason":"length","message":{"content":null}}],"usage":{"completion_tokens":12,"cost":0.001}}`)
 	}))
 	defer srv.Close()
 	res, err := newAdapter(t, srv.URL, nil).Infer(context.Background(), testRequest())

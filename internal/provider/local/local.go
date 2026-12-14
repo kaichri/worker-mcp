@@ -201,7 +201,7 @@ func (a *Adapter) Capabilities() provider.Capabilities {
 	if a.cfg.StopSemantics == StopAmbiguous {
 		stop = provider.FinishAmbiguous
 	}
-	return provider.Capabilities{
+	caps := provider.Capabilities{
 		FinishReasons: map[string]provider.FinishSemantics{
 			"stop":   stop,
 			"length": provider.FinishDistinct,
@@ -210,11 +210,9 @@ func (a *Adapter) Capabilities() provider.Capabilities {
 		ReasoningEfforts:    slices.Clone(a.cfg.AllowedReasoningEfforts),
 		ReportsInputTokens:  true,
 		ReportsOutputTokens: true,
-		Unknown: []string{
-			provider.CapMaxOutputTokens, provider.CapReasoningTokens,
-			provider.CapTransportAborts, provider.CapSubproviderOrigin,
-		},
 	}
+	caps.Unknown = provider.UnknownList(caps)
+	return caps
 }
 
 // Name is the provider name used in the ledger.

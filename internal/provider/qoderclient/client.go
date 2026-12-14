@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -169,6 +170,10 @@ func (c *Client) Infer(ctx context.Context, req provider.Request) (provider.Resu
 	if err := c.checkOpen(); err != nil {
 		return provider.Result{}, err
 	}
+	if req.ReasoningEffort != "" && !slices.Contains(c.hello.Efforts, req.ReasoningEffort) {
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "reasoning_effort",
+			Detail: "effort is not reported by the adapter"}
+	}
 	// The identity is verified again before every order, so an adapter restart
 	// with a different runtime or model cannot receive an order.
 	if _, err := c.handshake(ctx); err != nil {
@@ -287,6 +292,10 @@ func (c *Client) verify(hello qoderapi.Hello) *provider.Error {
 		return mismatch("model_id")
 	case hello.Effort != c.cfg.Expect.Effort:
 		return mismatch("effort")
+	case !slices.Contains(hello.Efforts, hello.Effort):
+		// The pinned default effort must be among the levels the adapter
+		// reports, otherwise per-order efforts are untrustworthy.
+		return mismatch("efforts")
 	case hello.MaxOutputTokens != c.cfg.Expect.MaxOutputTokens:
 		return mismatch("max_output_tokens")
 	case hello.CreditBoundNano != c.cfg.Expect.CreditBoundNano:
@@ -297,6 +306,35 @@ func (c *Client) verify(hello qoderapi.Hello) *provider.Error {
 		return mismatch("settings_sha256")
 	}
 	return nil
+}
+
+// Capabilities is the capability contract derived from the verified handshake.
+// The output limit and the effort levels are identity-confirmed fields of the
+// adapter. The runtime reports no context window in tokens and no usable token
+// usage, so these capabilities stay unclaimed and are named in Unknown. The
+// runtime reports "max_tokens" only when the output limit was reached, so that
+// reason is distinct; whether "stop" always proves a complete answer is part
+// of the open live qualification and stays ambiguous here.
+func (c *Client) Capabilities() provider.Capabilities {
+	c.mu.Lock()
+	hello := c.hello
+	c.mu.Unlock()
+	caps := provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{
+			"length": provider.FinishDistinct,
+		},
+		MaxOutputTokens:  hello.MaxOutputTokens,
+		ReasoningEfforts: slices.Clone(hello.Efforts),
+	}
+	caps.Unknown = provider.UnknownList(caps)
+	return caps
+}
+
+// Efforts returns the effort levels the adapter reported in its handshake.
+func (c *Client) Efforts() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.hello.Efforts)
 }
 
 // wireState records what reached the socket, so that a transport failure can be

@@ -286,6 +286,7 @@ func buildRoutes(cfg config.Config) ([]pool.Route, map[string]policy.Profile, er
 	profile := cfg.Profile
 	profiles := map[string]policy.Profile{}
 	var routes []pool.Route
+	var qoderPoolEfforts []string
 	if !cfg.RoutesMode {
 		p, err := buildProvider(cfg)
 		if err != nil {
@@ -301,6 +302,7 @@ func buildRoutes(cfg config.Config) ([]pool.Route, map[string]policy.Profile, er
 	}
 	for _, r := range cfg.Routes {
 		var prov provider.Provider
+		efforts := []string{}
 		switch r.Kind {
 		case config.RouteKindLocal:
 			p, err := local.New(r.Local)
@@ -308,19 +310,50 @@ func buildRoutes(cfg config.Config) ([]pool.Route, map[string]policy.Profile, er
 				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
 			}
 			prov = p
+			efforts = r.Local.AllowedReasoningEfforts
+		case config.RouteKindOpenRouter:
+			p, err := openrouter.New(r.OpenRouter)
+			if err != nil {
+				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
+			}
+			prov = p
+			efforts = r.OpenRouter.AllowedReasoningEfforts
+		case config.RouteKindQoder:
+			p, err := qoderclient.New(r.Qoder)
+			if err != nil {
+				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
+			}
+			prov = p
+			efforts = p.Efforts()
+			if r.Pool {
+				qoderPoolEfforts = efforts
+			}
 		default:
 			return nil, nil, fmt.Errorf("route %s: unsupported kind %q", r.Name, r.Kind)
 		}
 		profiles[r.Name] = policy.Profile{
 			Name: r.Name, Quality: r.Quality, Provider: r.Kind, Model: r.Model,
+			Cloud:               prov.Cloud(),
 			DefaultOutputTokens: profile.DefaultOutputTokens,
-			ReasoningEfforts:    r.Local.AllowedReasoningEfforts,
+			ReasoningEfforts:    efforts,
 		}
 		routes = append(routes, pool.Route{
 			Name: r.Name, Profile: r.Name, Pool: r.Pool, Quality: r.Quality,
 			Priority: r.Priority, CostRank: r.CostRank, Model: r.Model, Provider: prov,
 		})
 	}
+	// The dynamic default profile accepts every effort level that any pool
+	// route claims, so a per-order effort reaches the routes that support it.
+	// The Qoder route reports its levels in the verified handshake, which the
+	// static configuration cannot know.
+	poolEfforts := map[string]bool{}
+	for _, effort := range profile.ReasoningEfforts {
+		poolEfforts[effort] = true
+	}
+	for _, effort := range qoderPoolEfforts {
+		poolEfforts[effort] = true
+	}
+	profile.ReasoningEfforts = sortedKeys(poolEfforts)
 	profiles[profile.Name] = profile
 	return routes, profiles, nil
 }

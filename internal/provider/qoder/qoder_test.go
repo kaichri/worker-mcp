@@ -595,7 +595,7 @@ func TestInferRejectsUnqualifiedRequests(t *testing.T) {
 			provider.Request{Task: "scenario:success", MaxOutputTokens: 100_000},
 			provider.CodeInvalidResponse, "request"},
 		{"reasoning level that is not configured",
-			provider.Request{Task: "scenario:success", MaxOutputTokens: 256, ReasoningEffort: "high"},
+			provider.Request{Task: "scenario:success", MaxOutputTokens: 256, ReasoningEffort: "max"},
 			provider.CodeDenied, "reasoning"},
 	}
 	for _, tc := range cases {

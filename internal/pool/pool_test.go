@@ -233,9 +233,10 @@ func TestSelectFiltersByContract(t *testing.T) {
 	}
 }
 
-// TestSelectNeverUsesCloudRoutes covers the no-cloud-fallback rule: a cloud
-// provider in the pool is only reachable through its pinned profile.
-func TestSelectNeverUsesCloudRoutes(t *testing.T) {
+// TestSelectNeverUsesUnreleasedCloudRoutes keeps the activation rule: a cloud
+// route that is not a pool member stays pinned-only, and cloud_allowed never
+// unlocks a route that the operator did not release into the pool.
+func TestSelectNeverUsesUnreleasedCloudRoutes(t *testing.T) {
 	cloud := &stub{name: "openrouter", cloud: true}
 	pl, err := pool.New(pool.Config{
 		Routes: []pool.Route{
@@ -261,6 +262,162 @@ func TestSelectNeverUsesCloudRoutes(t *testing.T) {
 	if err != nil || prov != cloud || info.Route != "openrouter" {
 		t.Fatalf("pinned cloud selection = %v, %v, %v", prov, info, err)
 	}
+}
+
+// TestSelectPrefersLocalBeforeCloud covers the tier rule: a suitable local
+// route always wins over an authorized cloud route, and a cloud route is only
+// considered for an order that carries cloud_allowed. The cloud decision is
+// part of the pre-dispatch selection; there is no fallback afterwards.
+func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
+	basalt := &stub{name: "basalt", caps: provider.Capabilities{
+		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens:    262144,
+		ReasoningEfforts: []string{"low", "high"},
+	}}
+	maya := &stub{name: "maya", caps: provider.Capabilities{
+		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens:    262144,
+		ReasoningEfforts: []string{"low", "high"},
+	}}
+	openrouter := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{
+		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens:    262144,
+		ReasoningEfforts: []string{"low", "high"},
+	}}
+	quoder := &stub{name: "qoder", cloud: true, caps: provider.Capabilities{
+		MaxOutputTokens:  4096,
+		ReasoningEfforts: []string{"low", "medium", "high"},
+	}}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, basalt),
+			route("maya", "maya", true, policy.QualityStandard, maya),
+			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
+			route("qoder", "qoder", true, policy.QualityHigh, quoder),
+		},
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Basalt is available: the default order stays on it even though the cloud
+	// routes claim a higher quality and the order allows cloud.
+	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); err != nil || info.Route != "basalt" {
+		t.Fatalf("a suitable local route must win over cloud: %v, %v", info, err)
+	}
+	// The local PC is off: with cloud_allowed the released cloud routes are the
+	// alternative, decided by priority and cost rank.
+	plLocal, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, &downStub{&stub{}}),
+			route("maya", "maya", true, policy.QualityStandard, &downStub{&stub{}}),
+			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
+			route("qoder", "qoder", true, policy.QualityHigh, quoder),
+		},
+		DefaultProfile: "default",
+		Probe: func(_ context.Context, r pool.Route) error {
+			if r.Provider.Cloud() {
+				return nil
+			}
+			return errors.New("host is off")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plLocal.ProbeAll(context.Background())
+	allowed := order(policy.QualityStandard, "")
+	allowed.CloudAllowed = true
+	if _, info, err := plLocal.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("the released cloud routes were not considered without a local route: %v, %v", info, err)
+	}
+	// The same pool without cloud_allowed stays cloud-free and refuses.
+	if _, _, err := plLocal.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("an order without cloud_allowed reached a cloud route: err = %v", err)
+	}
+	// Cloud routes also stay candidates only after the filters: an effort the
+	// qoder route does not claim and the local routes are gone leaves no route.
+	unknownEffort := order(policy.QualityStandard, "ultra")
+	unknownEffort.CloudAllowed = true
+	if _, _, err := plLocal.SelectOrder(context.Background(), unknownEffort); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a cloud route without the claimed effort was selected: err = %v", err)
+	}
+	// A min_quality above the local tier is refused as long as cloud stays
+	// unauthorized, even though the released cloud routes claim high quality.
+	if _, _, err := plLocal.SelectOrder(context.Background(), order(policy.QualityHigh, "")); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("min_quality above the local tier must not fall through to cloud: err = %v", err)
+	}
+	// With cloud_allowed the same order is served by the high cloud routes.
+	allowedHigh := allowed
+	allowedHigh.MinQuality = policy.QualityHigh
+	if _, info, err := plLocal.SelectOrder(context.Background(), allowedHigh); err != nil || info.Route != "openrouter" {
+		t.Fatalf("min_quality high with cloud_allowed: %v, %v", info, err)
+	}
+}
+
+// TestSelectAppliesCloudFilters covers the order filters for the cloud tier:
+// context, output limit and blocks apply to cloud routes like to local ones.
+func TestSelectAppliesCloudFilters(t *testing.T) {
+	openrouter := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{
+		FinishReasons:   map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens:   128000,
+		MaxOutputTokens: 8192,
+	}}
+	blocks := &blockMap{mu: &sync.Mutex{}, m: map[pool.BlockKey]string{
+		{Provider: "openrouter", Model: "openrouter-model"}: "overrun",
+	}}
+	pl, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("openrouter", "openrouter", true, policy.QualityHigh, openrouter)},
+		DefaultProfile: "default",
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return blocks.snapshot(), nil
+		},
+		Probe:           func(context.Context, pool.Route) error { return nil },
+		RefreshInterval: 2 * time.Millisecond,
+		Now:             time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go pl.Run(ctx)
+	allowed := order(policy.QualityStandard, "")
+	allowed.CloudAllowed = true
+	if _, _, err := pl.SelectOrder(context.Background(), allowed); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a blocked cloud route was selected: err = %v", err)
+	}
+	blocks.clear()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, info, err := pl.SelectOrder(context.Background(), allowed)
+		if err == nil && info.Route == "openrouter" {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("the unblocked cloud route was not selected: %v, %v", info, err)
+	}
+	big := allowed
+	big.Context = string(make([]byte, 130000))
+	if _, _, err := pl.SelectOrder(context.Background(), big); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a cloud route with a too small context window was selected: err = %v", err)
+	}
+	wide := allowed
+	wide.MaxOutputTokens = 16384
+	if _, _, err := pl.SelectOrder(context.Background(), wide); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a cloud route with a too small output limit was selected: err = %v", err)
+	}
+}
+
+// downStub is a local provider whose probes fail, so the route leaves the
+// dynamic tier.
+type downStub struct{ *stub }
+
+func (s *downStub) Quota(context.Context) (provider.QuotaState, error) {
+	return provider.QuotaState{}, errors.New("host is off")
 }
 
 // TestSelectRejectsPinnedOrderWithoutCloudAllowed is a policy level note: the
@@ -355,6 +512,12 @@ func (b *blockMap) set(k pool.BlockKey, reason string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.m[k] = reason
+}
+
+func (b *blockMap) clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.m = map[pool.BlockKey]string{}
 }
 
 func (b *blockMap) snapshot() map[pool.BlockKey]string {

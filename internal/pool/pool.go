@@ -1,8 +1,12 @@
 // Package pool holds the registry of configured inference routes and selects
 // the route for an order. Selection is a deterministic function of the order
 // and a snapshot of the pool state: route metadata, last availability probes
-// and the active ledger route blocks. The pool never retries, never falls back
-// to a cloud route and never sends a second attempt for one order.
+// and the active ledger route blocks. Selection runs once, before inference:
+// after a dispatched or unclear order the pool never selects again and never
+// sends a second attempt. Suitable local routes always win; a cloud route is
+// considered only for an order that carries cloud_allowed and only when no
+// local route matches, which is an allowed pre-dispatch decision and not a
+// fallback.
 package pool
 
 import (
@@ -41,8 +45,10 @@ type Route struct {
 	// Profile is the profile name that pins an order to this route. Empty
 	// means the route is only reachable through dynamic selection.
 	Profile string
-	// Pool marks the route as a member of the dynamic default pool. Cloud
-	// routes are never pool members: the pool contains no cloud fallback.
+	// Pool marks the route as a member of the dynamic default pool. A cloud
+	// pool route is considered only for orders with cloud_allowed and only
+	// when no local route matches; without that flag the selection stays
+	// cloud-free.
 	Pool bool
 	// Model is the configured primary model, used for ledger booking and for
 	// route blocks. An allowlist route may answer with another allowed model.
@@ -175,6 +181,10 @@ func defaultProbe(ctx context.Context, r Route) error {
 // SelectOrder picks the route for one order. It implements the execute
 // selector contract. A pinned profile always resolves to its route; the
 // default profile dynamically selects among the available pool members.
+// Local routes are preferred: a cloud pool route is a candidate only for an
+// order that carries cloud_allowed, and only when no local route matches the
+// order. There is no selection after a dispatch: execute runs exactly one
+// attempt, so a failed or unclear inference never falls back to another route.
 func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provider, provider.RouteInfo, error) {
 	p.mu.RLock()
 	routeName, pinned := p.byProfile[in.Profile]
@@ -201,39 +211,62 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		route   Route
 		quality int
 	}
-	var candidates []candidate
-	for _, r := range p.byName {
-		if !r.Pool || r.Provider.Cloud() {
-			continue
-		}
+	// matches applies the order filters to one pool route.
+	matches := func(r Route) bool {
 		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
-			continue
+			return false
 		}
 		if in.ReasoningEffort != "" &&
 			!provider.CapabilitiesOf(r.Provider).SupportsEffort(in.ReasoningEffort) {
-			continue
+			return false
 		}
 		capabilities := provider.CapabilitiesOf(r.Provider)
 		if needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens; capabilities.ContextTokens > 0 &&
 			needed > capabilities.ContextTokens {
-			continue
+			return false
 		}
 		if capabilities.MaxOutputTokens > 0 && in.MaxOutputTokens > capabilities.MaxOutputTokens {
-			continue
+			return false
 		}
 		if state, ok := states[r.Name]; ok && !state.available {
-			continue
+			return false
 		}
 		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
+			return false
+		}
+		return true
+	}
+	var local, cloud []candidate
+	for _, r := range p.byName {
+		if !r.Pool {
 			continue
 		}
-		candidates = append(candidates, candidate{route: r, quality: qualityRank[r.Quality]})
+		if !matches(r) {
+			continue
+		}
+		c := candidate{route: r, quality: qualityRank[r.Quality]}
+		if r.Provider.Cloud() {
+			// The order must explicitly authorize cloud before a cloud route
+			// becomes a candidate at all.
+			if in.CloudAllowed {
+				cloud = append(cloud, c)
+			}
+			continue
+		}
+		local = append(local, c)
 	}
-	if len(candidates) == 0 {
+	tier := local
+	if len(tier) == 0 {
+		// A cloud route is only an alternative when no suitable local route is
+		// available. That decision happens here, once, before any dispatch;
+		// there is no second selection after a failed order.
+		tier = cloud
+	}
+	if len(tier) == 0 {
 		return nil, provider.RouteInfo{}, ErrNoRoute
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
+	sort.SliceStable(tier, func(i, j int) bool {
+		a, b := tier[i], tier[j]
 		switch {
 		case a.route.Priority != b.route.Priority:
 			return a.route.Priority < b.route.Priority
@@ -245,7 +278,7 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 			return a.route.Name < b.route.Name
 		}
 	})
-	best := candidates[0].route
+	best := tier[0].route
 	return best.Provider, provider.RouteInfo{Route: best.Name, Model: best.Model}, nil
 }
 

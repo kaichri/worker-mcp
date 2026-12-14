@@ -35,7 +35,7 @@ Server-Instructions, Skill und AGENTS.md-Regeln steht in
 
 | Phase | Lieferumfang | Nachweis für Abschluss |
 | --- | --- | --- |
-| v0.0.6 · Phase 2 — Cloud-Provider | Qoder und OpenRouter produktiv qualifizieren: verfügbare Modelle, Credits, Kontingente und Kosten je Route; konfigurierbare Provider-Prioritäten; lokale Worker bevorzugt, wenn sie für die Aufgabe geeignet sind; bei ausgeschalteter lokaler Hardware autorisierte Cloud-Alternativen; Cloud-Aufträge nur bei zulässiger Datenklasse, Betreiberfreigabe und ausreichendem Budget | Beide Provider gegen denselben Capability-Vertrag geprüft (Abschlussgründe, Grenzen, Reasoning, Usage, Transportabbrüche). Aktivierung je Route über Konfiguration mit ausdrücklicher Betreiberfreigabe. Kein ungefragter Cloud-Fallback: Pool-Auswahl bleibtCloud-frei, `cloud_allowed` öffnet nur gepinnte, freigegebene Cloud-Profile. Kostenlimits und Kontingente nachweislich wirksam. Live-Qualifikation erst nach separater Freigabe. |
+| v0.0.6 · Phase 2 — Cloud-Provider | Qoder und OpenRouter produktiv qualifizieren: verfügbare Modelle, Credits, Kontingente und Kosten je Route; konfigurierbare Provider-Prioritäten; lokale Worker bevorzugt, wenn sie für die Aufgabe geeignet sind; bei ausgeschalteter lokaler Hardware autorisierte Cloud-Alternativen; Cloud-Aufträge nur bei zulässiger Datenklasse, Betreiberfreigabe und ausreichendem Budget | Beide Provider gegen denselben Capability-Vertrag geprüft (Abschlussgründe, Grenzen, Reasoning, Usage, Transportabbrüche). Aktivierung je Route über Konfiguration mit ausdrücklicher Betreiberfreigabe. Kein ungefragter Cloud-Fallback: die dynamische Auswahl betrachtet eine Cloud-Route nur, wenn sie freigegeben, Pool-Mitglied und der Auftrag als `cloud_allowed` gekennzeichnet ist; ungefragt bleibt die Auswahl Cloud-frei, nicht freigegebene Cloud-Routen bleiben gepinnt. Nach erfolgtem Dispatch gibt es keinen zweiten Versuch, keine Ersatzinferenz und kein Umschalten. Geeignete lokale Routen schlagen eine freigegebene Cloud-Route. Kostenlimits und Kontingente nachweislich wirksam. Live-Qualifikation erst nach separater Freigabe. |
 | v0.0.6 · Phase 3 — Verwaltungs-API | Administration über das bestehende authentifizierte CK-MCP-Plugin: Status und Verfügbarkeit, Provider- und Modellübersicht, Provider aktivieren/deaktivieren, Routing-Prioritäten, Standardbudgets, Timeouts und Reasoning-Profile, Cloud-Kostenlimits und Kontingente, Auftragsübersicht und Fehlerdiagnose, Nutzungs- und Verbrauchsstatistiken | Lesende und schreibende Verwaltungsoperationen sind getrennt autorisiert (eigene Scopes und Token). Jede Änderung ist auditierbar (Ledger- oder Audit-Protokoll mit Zeit, Klient, vorher/nachher). Keine Secrets in Antworten. Keine zusätzlichen öffentlichen Administrationsendpunkte — Verwaltung läuft ausschließlich über den bestehenden CK-MCP-Pfad. Änderungen wirken ohne Neustart oder sind als Neustart-Abhängigkeit dokumentiert. |
 | v0.0.6 · Phase 4 — Integration und Gesamtqualifikation | Aktive Delegationsstrategie in ChatGPT, Codex, Antigravity, Qoder, OpenClaw und lokalen Coding-Harnesses integrieren; dynamische AGENTS.md-Regeln; MCP-Tool-Beschreibung mit Einsatzempfehlungen, Server-Instructions und unterstützte Plugin-Skills (`SKILL.md`); Nutzung im Entwicklungsalltag messen: Tokenverbrauch, Provider-Kosten, Erfolgsquote, Laufzeiten, Delegationshäufigkeit; Master-Einsparungen aus verglichenen Aufgaben mit und ohne Worker | Messplan in [Delegationsstrategie](docs/DELEGATION.md) umgesetzt. Keine Einsparung aus Worker-Tokenzahlen allein abgeleitet. Keine Abhängigkeit von einem einzelnen Master-Modell oder Client. Erfolgskriterien der nächsten Tabelle gemessen, nicht nur behauptet. |
 
@@ -90,6 +90,18 @@ Server-Instructions, Skill und AGENTS.md-Regeln steht in
 - Das künftige v0.0.6-Deployment wird der erste reguläre Praxistest der neuen
   NAS-Verwaltung. Keine künstlichen produktiven Containerwechsel zu
   Testzwecken; Qualifikation läuft offline und im lokalen Testcontainer.
+
+**14.12.2026 · Phase 2 von v0.0.6 im Arbeitszweig abgeschlossen.** Aktive
+Cloud-Delegation: der Pool wählt lokale Routen immer zuerst, freigegebene
+Cloud-Routen (Qoder, OpenRouter) nur bei `cloud_allowed` und ohne lokale
+Alternative; Auswahl einmal vor dem Dispatch, kein Fallback danach. Reasoning
+je Auftrag durchgängig geprüft, Capability-Vertrag mit Kontext- und
+Output-Grenzen voll belegt, OpenRouter bestätigt den Subprovider, Qoder
+reserviert Credits ohne kopflose Kontingentschnittstelle. 11 Abnahme-Szenarien
+über den echten Execute-Service. Windows-Suite 21 Pakete / 356 Tests grün;
+Race-Suite im Linux-Docker-Testcontainer grün. Keine Live-Qualifikation der
+Cloud-Routen; minimale Live-Tests vorbereitet, nicht ausgeführt. Nicht
+produktiv gesetzt. [Phase-2-Bericht](docs/reviews/V0_0_6_PHASE2_REPORT.md).
 
 **14.12.2026 · Phase 1 von v0.0.6 im Arbeitszweig abgeschlossen.** Capability-Vertrag,
 mehrdeutiges `stop` (leer → Abschneiden, nutzbar → `complete` mit ausdrücklicher

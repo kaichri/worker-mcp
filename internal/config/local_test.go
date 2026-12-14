@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"worker-mcp/internal/policy"
-	"worker-mcp/internal/provider/openrouter"
 	"worker-mcp/internal/provider/qoderclient"
 )
 
@@ -130,8 +129,8 @@ func TestLocalProviderNeedsNoCloudCredentials(t *testing.T) {
 	if cfg.Provider.Qoder != (qoderclient.Config{}) {
 		t.Errorf("the qoder control channel must stay unread for a local route: %+v", cfg.Provider.Qoder)
 	}
-	if cfg.Provider.OpenRouter != (openrouter.Config{}) {
-		t.Errorf("the cloud route must stay unread for a local route: %+v", cfg.Provider.OpenRouter)
+	if or := cfg.Provider.OpenRouter; or.APIKey != "" || or.Model != "" || or.Subprovider != "" {
+		t.Errorf("the cloud route must stay unread for a local route: %+v", or)
 	}
 	if cfg.Provider.Local.ReasoningEffort != "" {
 		t.Errorf("unexpected reasoning effort: %+v", cfg.Provider.Local)

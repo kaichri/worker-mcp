@@ -51,7 +51,9 @@ type Config struct {
 
 // Route is one configured inference route of the multi-route mode. Every
 // enabled route gets a pinned profile with its own name; the default profile
-// dynamically selects among the routes that are pool members.
+// dynamically selects among the routes that are pool members. A cloud route
+// participates in that selection only for orders with cloud_allowed and only
+// when no local route matches.
 type Route struct {
 	Name     string
 	Kind     string
@@ -62,14 +64,19 @@ type Route struct {
 	CostRank int
 	Model    string
 	Local    local.Config
+	// OpenRouter and Qoder are the cloud configurations of the route. They
+	// are only filled for the matching kind.
+	OpenRouter openrouter.Config
+	Qoder      qoderclient.Config
 }
 
 // RouteKind values of the multi-route mode.
 const (
 	RouteKindLocal = "local"
-	// RouteKindOpenRouter and RouteKindQoder are recognized so that a route
-	// slot can be reserved, but they cannot be enabled in this phase: the
-	// cloud activation needs its own operator release.
+	// RouteKindOpenRouter and RouteKindQoder are the cloud kinds. A cloud
+	// route stays disabled by default: enabling it is the explicit operator
+	// release, and every order additionally needs cloud_allowed and a
+	// permitted data class.
 	RouteKindOpenRouter = "openrouter"
 	RouteKindQoder      = "qoder"
 )
@@ -219,7 +226,7 @@ func Load(get func(string) string) (Config, error) {
 	}
 
 	if cfg.RoutesMode {
-		cfg.Routes, profile = loadRoutes(get, routeNames, lim, profile, &errs)
+		cfg.Routes, profile = loadRoutes(get, routeNames, lim, cfg.MonthLimitNanoCredits, profile, &errs)
 		cfg.Limits = lim
 	} else {
 		cfg.Provider.Kind = kind
@@ -307,67 +314,12 @@ func Load(get func(string) string) (Config, error) {
 			profile.Provider = "local"
 			profile.Model = l.Model
 		case "openrouter":
-			apiKey := strings.TrimSpace(get("WORKER_OR_API_KEY"))
-			if apiKey == "" {
-				if path := strings.TrimSpace(get("WORKER_OR_API_KEY_FILE")); path != "" {
-					raw, err := os.ReadFile(path)
-					if err != nil {
-						bad("WORKER_OR_API_KEY_FILE is not readable")
-					} else {
-						apiKey = strings.TrimSpace(string(raw))
-					}
-				}
-			}
-			or := openrouter.Config{
-				BaseURL:         text(get, "WORKER_OR_BASE_URL", ""),
-				APIKey:          apiKey,
-				Model:           strings.TrimSpace(get("WORKER_OR_MODEL")),
-				Subprovider:     strings.TrimSpace(get("WORKER_OR_SUBPROVIDER")),
-				ReasoningEffort: strings.ToLower(strings.TrimSpace(get("WORKER_OR_REASONING_EFFORT"))),
-				AllowInsecure:   boolean(get, "WORKER_OR_ALLOW_INSECURE", false),
-			}
-			if v, ok := integer(get, "WORKER_OR_PRICE_INPUT_NANO_PER_MTOK", 0, &errs); ok {
-				or.PriceInputNanoPerMTok = v
-			}
-			if v, ok := integer(get, "WORKER_OR_PRICE_OUTPUT_NANO_PER_MTOK", 0, &errs); ok {
-				or.PriceOutputNanoPerMTok = v
-			}
-			if v, ok := integer(get, "WORKER_OR_PRICE_REQUEST_NANO", 0, &errs); ok {
-				or.PriceRequestNano = v
-			}
-			if v, ok := integer(get, "WORKER_OR_INPUT_OVERHEAD_TOKENS", 64, &errs); ok {
-				or.InputOverheadTokens = int(v)
-			}
-			if v, ok := integer(get, "WORKER_OR_REASONING_OUTPUT_BOUND", 0, &errs); ok {
-				or.ReasoningOutputBound = int(v)
-			}
-			or.CallTimeout = duration(get, "WORKER_OR_CALL_TIMEOUT_MS", 30_000, &errs)
-			if or.APIKey == "" {
-				bad("WORKER_OR_API_KEY or WORKER_OR_API_KEY_FILE is required for the openrouter provider")
-			}
-			if or.Model == "" {
-				bad("WORKER_OR_MODEL is required for the openrouter provider")
-			}
-			if or.Subprovider == "" {
-				bad("WORKER_OR_SUBPROVIDER is required for the openrouter provider")
-			}
-			if or.PriceInputNanoPerMTok <= 0 || or.PriceOutputNanoPerMTok <= 0 {
-				bad("openrouter prices must be positive so that a cost bound is enforceable")
-			}
-			if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
-				bad("openrouter overhead values must not be negative")
-			}
-			if or.InputOverheadTokens < openrouter.MinInputOverheadTokens {
-				bad("WORKER_OR_INPUT_OVERHEAD_TOKENS must be at least %d so that a cost bound is enforceable",
-					openrouter.MinInputOverheadTokens)
-			}
-			if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
-				bad("WORKER_OR_REASONING_EFFORT needs a positive WORKER_OR_REASONING_OUTPUT_BOUND")
-			}
+			or := loadOpenRouter("WORKER_OR_", lim, get, &errs)
 			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(or.CallTimeout.Milliseconds()))
 			cfg.Provider.OpenRouter = or
 			profile.Provider = "openrouter"
 			profile.Model = or.Model
+			profile.ReasoningEfforts = or.AllowedReasoningEfforts
 		case "qoder":
 			// The route stays disabled by default. A real Qoder route is only
 			// enabled by an explicit operator decision.
@@ -375,63 +327,8 @@ func Load(get func(string) string) (Config, error) {
 				bad("WORKER_QODER_ENABLED must be true for the qoder provider")
 				break
 			}
-			// The core neither knows the runtime nor holds its access token. A core
-			// environment that carries these values is a deployment mistake.
-			for _, key := range []string{
-				"WORKER_QODER_TOKEN_FILE", "WORKER_QODER_CLI", "WORKER_QODER_SETTINGS",
-			} {
-				if strings.TrimSpace(get(key)) != "" {
-					bad("%s belongs into the adapter container, not into the core", key)
-				}
-			}
-			q := qoderclient.Config{
-				SocketPath: text(get, "WORKER_QODER_SOCKET", qoderapi.DefaultSocketPath),
-				SecretFile: strings.TrimSpace(get("WORKER_QODER_SECRET_FILE")),
-				Expect: qoderclient.Expect{
-					Model:          strings.TrimSpace(get("WORKER_QODER_MODEL")),
-					ModelID:        strings.TrimSpace(get("WORKER_QODER_MODEL_ID")),
-					Effort:         strings.ToLower(strings.TrimSpace(get("WORKER_QODER_EFFORT"))),
-					CLISHA256:      strings.ToLower(strings.TrimSpace(get("WORKER_QODER_CLI_SHA256"))),
-					SettingsSHA256: strings.ToLower(strings.TrimSpace(get("WORKER_QODER_SETTINGS_SHA256"))),
-				},
-			}
-			if v, ok := integer(get, "WORKER_QODER_MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), &errs); ok {
-				if v < 1 || int(v) > lim.MaxOutputTokens {
-					bad("WORKER_QODER_MAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS")
-				} else {
-					q.Expect.MaxOutputTokens = int(v)
-				}
-			}
-			if v, ok := credits(get, "WORKER_QODER_CREDIT_BOUND", "", &errs); ok {
-				q.Expect.CreditBoundNano = v
-			}
-			q.DialTimeout = duration(get, "WORKER_QODER_DIAL_TIMEOUT_MS", 2_000, &errs)
-			q.RequestTimeout = duration(get, "WORKER_QODER_REQUEST_TIMEOUT_MS", 180_000, &errs)
-			if q.SecretFile == "" {
-				bad("WORKER_QODER_SECRET_FILE is required")
-			}
-			if len(q.Expect.CLISHA256) != 64 || len(q.Expect.SettingsSHA256) != 64 {
-				bad("WORKER_QODER_CLI_SHA256 and WORKER_QODER_SETTINGS_SHA256 must be 64 hex characters")
-			}
-			if q.Expect.Model == "" || q.Expect.ModelID == "" {
-				bad("WORKER_QODER_MODEL and WORKER_QODER_MODEL_ID are required")
-			}
-			if q.Expect.Effort == "" {
-				bad("WORKER_QODER_EFFORT is required")
-			}
-			if q.Expect.CreditBoundNano <= 0 {
-				bad("WORKER_QODER_CREDIT_BOUND must be positive")
-			}
-			if lim.RequestLimitNanoCredits <= 0 {
-				bad("WORKER_REQUEST_LIMIT_CREDITS must be positive for the qoder provider")
-			}
-			if cfg.MonthLimitNanoCredits < lim.RequestLimitNanoCredits {
-				bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
-			}
-			if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
-				bad("WORKER_QODER_CREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS")
-			}
-			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(q.RequestTimeout.Milliseconds()))
+			q, requestTimeout := loadQoder("WORKER_QODER_", cfg.MonthLimitNanoCredits, lim, get, &errs)
+			lim.MaxTimeoutMS = min(lim.MaxTimeoutMS, int(requestTimeout.Milliseconds()))
 			if q.Expect.MaxOutputTokens > 0 {
 				lim.MaxOutputTokens = min(lim.MaxOutputTokens, q.Expect.MaxOutputTokens)
 			}
@@ -458,11 +355,175 @@ func Load(get func(string) string) (Config, error) {
 // routeNamePattern is the allowed shape of a route and profile name.
 var routeNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
+// loadOpenRouter builds the OpenRouter configuration of one route slot. The
+// prefix is the key prefix: "WORKER_OR_" for the single provider and
+// "<WORKER_ROUTE_X_>OR_" for a route of the multi-route mode.
+func loadOpenRouter(prefix string, lim policy.Limits, get func(string) string, errs *[]string) openrouter.Config {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Sprintf(format, args...)) }
+	apiKey := strings.TrimSpace(get(prefix + "API_KEY"))
+	if apiKey == "" {
+		if path := strings.TrimSpace(get(prefix + "API_KEY_FILE")); path != "" {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				bad("%sAPI_KEY_FILE is not readable", prefix)
+			} else {
+				apiKey = strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	or := openrouter.Config{
+		BaseURL:                 text(get, prefix+"BASE_URL", ""),
+		APIKey:                  apiKey,
+		Model:                   strings.TrimSpace(get(prefix + "MODEL")),
+		Subprovider:             strings.TrimSpace(get(prefix + "SUBPROVIDER")),
+		ReasoningEffort:         strings.ToLower(strings.TrimSpace(get(prefix + "REASONING_EFFORT"))),
+		AllowedReasoningEfforts: list(get, prefix+"ALLOWED_REASONING_EFFORTS", nil),
+		AllowInsecure:           boolean(get, prefix+"ALLOW_INSECURE", false),
+	}
+	if v, ok := integer(get, prefix+"PRICE_INPUT_NANO_PER_MTOK", 0, errs); ok {
+		or.PriceInputNanoPerMTok = v
+	}
+	if v, ok := integer(get, prefix+"PRICE_OUTPUT_NANO_PER_MTOK", 0, errs); ok {
+		or.PriceOutputNanoPerMTok = v
+	}
+	if v, ok := integer(get, prefix+"PRICE_REQUEST_NANO", 0, errs); ok {
+		or.PriceRequestNano = v
+	}
+	if v, ok := integer(get, prefix+"INPUT_OVERHEAD_TOKENS", 64, errs); ok {
+		or.InputOverheadTokens = int(v)
+	}
+	if v, ok := integer(get, prefix+"REASONING_OUTPUT_BOUND", 0, errs); ok {
+		or.ReasoningOutputBound = int(v)
+	}
+	if v, ok := integer(get, prefix+"CONTEXT_TOKENS", 0, errs); ok {
+		or.ContextTokens = int(v)
+	}
+	if v, ok := integer(get, prefix+"MAX_OUTPUT_TOKENS", 0, errs); ok {
+		or.MaxOutputTokens = int(v)
+	}
+	if v := strings.TrimSpace(get(prefix + "VERIFY_SUBPROVIDER")); v != "" {
+		or.DisableSubproviderVerification = !boolean(get, prefix+"VERIFY_SUBPROVIDER", true)
+	}
+	or.CallTimeout = duration(get, prefix+"CALL_TIMEOUT_MS", 30_000, errs)
+	if or.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
+		bad("%sCALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS", prefix)
+	}
+	if or.APIKey == "" {
+		bad("%sAPI_KEY or %sAPI_KEY_FILE is required", prefix, prefix)
+	}
+	if or.Model == "" {
+		bad("%sMODEL is required", prefix)
+	}
+	if or.Subprovider == "" {
+		bad("%sSUBPROVIDER is required", prefix)
+	}
+	if or.PriceInputNanoPerMTok <= 0 || or.PriceOutputNanoPerMTok <= 0 {
+		bad("%s prices must be positive so that a cost bound is enforceable", strings.TrimSuffix(prefix, "_"))
+	}
+	if or.InputOverheadTokens < 0 || or.ReasoningOutputBound < 0 {
+		bad("%s overhead values must not be negative", strings.TrimSuffix(prefix, "_"))
+	}
+	if or.InputOverheadTokens < openrouter.MinInputOverheadTokens {
+		bad("%sINPUT_OVERHEAD_TOKENS must be at least %d so that a cost bound is enforceable",
+			prefix, openrouter.MinInputOverheadTokens)
+	}
+	if or.ReasoningEffort != "" && or.ReasoningOutputBound <= 0 {
+		bad("%sREASONING_EFFORT needs a positive %sREASONING_OUTPUT_BOUND", prefix, prefix)
+	}
+	for _, effort := range or.AllowedReasoningEfforts {
+		if !validEffort(effort) {
+			bad("%sALLOWED_REASONING_EFFORTS contains an unsupported level", prefix)
+		}
+	}
+	if len(or.AllowedReasoningEfforts) > 0 && or.ReasoningOutputBound <= 0 {
+		bad("%sALLOWED_REASONING_EFFORTS needs a positive %sREASONING_OUTPUT_BOUND", prefix, prefix)
+	}
+	return or
+}
+
+// loadQoder builds the core-side control channel configuration of one Qoder
+// route slot. The prefix is the key prefix: "WORKER_QODER_" for the single
+// provider and "<WORKER_ROUTE_X_>QODER_" for a route of the multi-route mode.
+// It returns the request timeout so that the caller can apply it to the shared
+// limits.
+func loadQoder(prefix string, monthCredits int64, lim policy.Limits,
+	get func(string) string, errs *[]string) (qoderclient.Config, time.Duration) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Sprintf(format, args...)) }
+	// The core neither knows the runtime nor holds its access token. A core
+	// environment that carries these values is a deployment mistake.
+	for _, key := range []string{"TOKEN_FILE", "CLI", "SETTINGS"} {
+		if strings.TrimSpace(get(prefix+key)) != "" {
+			bad("%s%s belongs into the adapter container, not into the core", prefix, key)
+		}
+	}
+	q := qoderclient.Config{
+		SocketPath: text(get, prefix+"SOCKET", qoderapi.DefaultSocketPath),
+		SecretFile: strings.TrimSpace(get(prefix + "SECRET_FILE")),
+		Expect: qoderclient.Expect{
+			Model:          strings.TrimSpace(get(prefix + "MODEL")),
+			ModelID:        strings.TrimSpace(get(prefix + "MODEL_ID")),
+			Effort:         strings.ToLower(strings.TrimSpace(get(prefix + "EFFORT"))),
+			CLISHA256:      strings.ToLower(strings.TrimSpace(get(prefix + "CLI_SHA256"))),
+			SettingsSHA256: strings.ToLower(strings.TrimSpace(get(prefix + "SETTINGS_SHA256"))),
+		},
+	}
+	if v, ok := integer(get, prefix+"MAX_OUTPUT_TOKENS", int64(lim.MaxOutputTokens), errs); ok {
+		if v < 1 || int(v) > lim.MaxOutputTokens {
+			bad("%sMAX_OUTPUT_TOKENS must be between 1 and WORKER_MAX_OUTPUT_TOKENS", prefix)
+		} else {
+			q.Expect.MaxOutputTokens = int(v)
+		}
+	}
+	if v, ok := credits(get, prefix+"CREDIT_BOUND", "", errs); ok {
+		q.Expect.CreditBoundNano = v
+	}
+	q.DialTimeout = duration(get, prefix+"DIAL_TIMEOUT_MS", 2_000, errs)
+	q.RequestTimeout = duration(get, prefix+"REQUEST_TIMEOUT_MS", 180_000, errs)
+	if q.RequestTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
+		bad("%sREQUEST_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS", prefix)
+	}
+	if q.SecretFile == "" {
+		bad("%sSECRET_FILE is required", prefix)
+	}
+	if len(q.Expect.CLISHA256) != 64 || len(q.Expect.SettingsSHA256) != 64 {
+		bad("%sCLI_SHA256 and %sSETTINGS_SHA256 must be 64 hex characters", prefix, prefix)
+	}
+	if q.Expect.Model == "" || q.Expect.ModelID == "" {
+		bad("%sMODEL and %sMODEL_ID are required", prefix, prefix)
+	}
+	if q.Expect.Effort == "" {
+		bad("%sEFFORT is required", prefix)
+	}
+	if q.Expect.CreditBoundNano <= 0 {
+		bad("%sCREDIT_BOUND must be positive", prefix)
+	}
+	if lim.RequestLimitNanoCredits <= 0 {
+		bad("%sREQUEST_LIMIT_CREDITS must be positive for the qoder kind", strings.TrimSuffix(prefix, "_"))
+	}
+	if monthCredits < lim.RequestLimitNanoCredits {
+		bad("WORKER_MONTH_LIMIT_CREDITS must be at least the credit request limit")
+	}
+	if q.Expect.CreditBoundNano > lim.RequestLimitNanoCredits {
+		bad("%sCREDIT_BOUND must not exceed WORKER_REQUEST_LIMIT_CREDITS", prefix)
+	}
+	return q, q.RequestTimeout
+}
+
+// validEffort lists the reasoning effort levels the adapters accept.
+func validEffort(effort string) bool {
+	switch effort {
+	case "minimal", "low", "medium", "high":
+		return true
+	}
+	return false
+}
+
 // loadRoutes parses the multi-route configuration. Every enabled route gets a
 // pinned profile named after the route; the default profile becomes the
-// dynamic pool profile. Cloud kinds are recognized but cannot be enabled in
-// this phase: the cloud activation needs its own operator release.
-func loadRoutes(get func(string) string, names []string, lim policy.Limits,
+// dynamic pool profile. Cloud routes are disabled by default: enabling one is
+// the explicit operator release. The dynamic selection stays cloud-free unless
+// the order itself carries cloud_allowed.
+func loadRoutes(get func(string) string, names []string, lim policy.Limits, monthCredits int64,
 	profile policy.Profile, errs *[]string) ([]Route, policy.Profile) {
 	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Sprintf(format, args...)) }
 	replace := strings.NewReplacer("-", "_", ".", "_")
@@ -516,14 +577,8 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits,
 		}
 		r.Enabled = boolean(get, prefix+"ENABLED", r.Kind == RouteKindLocal)
 		r.Pool = boolean(get, prefix+"POOL", r.Enabled && r.Kind == RouteKindLocal)
-		if r.Pool && r.Kind != RouteKindLocal {
-			bad("%sPOOL is only allowed for the local kind", prefix)
-		}
-		if r.Enabled && r.Kind != RouteKindLocal {
-			bad("route %s: kind %s cannot be enabled in this phase; cloud activation needs its own release",
-				name, r.Kind)
-		}
-		if r.Enabled && r.Kind == RouteKindLocal {
+		switch {
+		case r.Enabled && r.Kind == RouteKindLocal:
 			l := local.Config{
 				BaseURL:                 val("BASE_URL"),
 				Model:                   val("MODEL"),
@@ -569,6 +624,16 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits,
 				r.Model = l.Models[0]
 			}
 			r.Local = l
+		case r.Enabled && r.Kind == RouteKindOpenRouter:
+			// Enabling a cloud route is the operator release of that route.
+			// The order level additionally needs cloud_allowed.
+			r.OpenRouter = loadOpenRouter(prefix+"OR_", lim, get, errs)
+			r.Model = r.OpenRouter.Model
+		case r.Enabled && r.Kind == RouteKindQoder:
+			r.Qoder, _ = loadQoder(prefix+"QODER_", monthCredits, lim, get, errs)
+			r.Model = r.Qoder.Expect.Model
+		case r.Enabled:
+			bad("route %s has an unknown kind %s", name, r.Kind)
 		}
 		if !r.Enabled {
 			continue
@@ -579,6 +644,9 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits,
 				poolQuality = rank
 			}
 			for _, effort := range r.Local.AllowedReasoningEfforts {
+				poolEfforts[effort] = true
+			}
+			for _, effort := range r.OpenRouter.AllowedReasoningEfforts {
 				poolEfforts[effort] = true
 			}
 		}
