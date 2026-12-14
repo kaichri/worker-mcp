@@ -1,5 +1,33 @@
 # Worker MCP
 
+## English overview
+
+Worker MCP is a self-hosted Go service for bounded inference delegation from an MCP client to an explicitly configured model provider. A coordinating agent delegates focused drafts or analyses and independently verifies the result. The worker does not execute commands, edit files, control GPUs or recursively delegate work.
+
+- **Protocol:** one authenticated Streamable HTTP MCP tool, `worker_execute`, with explicit limits, request identifiers and bounded responses.
+- **Providers:** mock and a configured local OpenAI-compatible endpoint. OpenRouter and Qoder paths require separate qualification and approval; Qoder is not an enabled production route. No automatic retries or fallback.
+- **Accounting:** SQLite ledger, per-request limits and separate accounting units where applicable.
+- **Deployment:** separate Docker service with optional integration through [Synology MCP Server](https://github.com/kaichri/synology-mcp-server) on a dedicated network. The documented NAS deployment has no independent public Worker endpoint.
+
+**Status:** early-stage software; v0.0.5 is reported deployed by the maintainer. The intended reduction in premium-model usage is a project goal, not a demonstrated general saving.
+
+### Get started safely
+
+Use the Go version declared in [go.mod](go.mod). In an isolated checkout, run:
+
+```bash
+go vet ./...
+go test ./...
+```
+
+Dependencies may require an initial download. Use synthetic data, the mock provider, a dedicated expiring test token and separate data volumes for initial evaluation. Follow [DEPLOYMENT.md](DEPLOYMENT.md) and [config.env.example](config.env.example); never reuse production credentials or ledgers.
+
+Read [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and [ROADMAP.md](ROADMAP.md) for details. Contributions are welcome: [contribution guidelines](CONTRIBUTING.md), [license](LICENSE), and [public release checklist](docs/public-release-checklist.md).
+
+---
+
+## Deutsche Projektdokumentation
+
 **v0.0.5 ist produktiv gesetzt.** Ergebnisvertrag, verhandelte Ausgabelimits und Reasoning je Auftrag laufen auf der DS423+; verwaltete Clients arbeiten konservativ mit 2.000 Tokens und 30 Sekunden. [Umschaltung und Rückweg](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026) · [Änderungsgeschichte](CHANGELOG.md) · [Übergabe](HANDOFF.md) · [Gesamtreview v0.0.5](docs/reviews/V0_0_5_RELEASE_REVIEW.md) · [Nachprüfung v0.0.3](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
 
 v0.0.3 brachte die lokale Modellintegration über einen statischen Endpunkt mit Modellidentität aus der Antwort und ohne Abrechnung in USD oder Credits. v0.0.4 brachte das erste Synology-Deployment und den Zugang ausschließlich über CK MCP.
