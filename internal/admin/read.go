@@ -151,14 +151,15 @@ type RouteConfigView struct {
 }
 
 // ConfigGet reports the effective configuration and the stored overrides.
-// The override output is limited to keys the update engine classifies: a
-// foreign or hand-edited key never leaves the server.
+// The override output is limited to runtime-applyable keys of the effective
+// configuration: unknown, restart-required and credential keys never leave
+// the server.
 func (s *Service) ConfigGet() *ConfigView {
 	s.mu.Lock()
 	cfg := s.effective
 	overrides := make(map[string]string, len(s.overrides))
 	for k, v := range s.overrides {
-		if _, _, _, ok := classifyKey(k, cfg); ok {
+		if _, _, dynamic, ok := classifyKey(k, cfg); ok && dynamic {
 			overrides[k] = v
 		}
 	}
@@ -191,7 +192,11 @@ func (s *Service) ConfigGet() *ConfigView {
 		out.Limits.MonthLimitCredits = money.FormatCredits(cfg.MonthLimitNanoCredits)
 	}
 	if s.file != nil {
-		if file, err := s.file.load(); err == nil {
+		// The file metadata describes the committed revision. If an external
+		// writer has advanced the file since the runtime was loaded, the file
+		// metadata must not be mixed with the still-running revision: both
+		// stay hidden until the next apply adopts the new state.
+		if file, err := s.file.load(); err == nil && file.Revision == revision {
 			out.UpdatedAt, out.UpdatedBy = file.UpdatedAt, file.UpdatedBy
 		}
 	}

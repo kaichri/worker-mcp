@@ -149,11 +149,23 @@ func TestApplyDynamicGlobalField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Kind != ledger.EventConfigApplied {
-		t.Fatalf("events %+v", events)
+	var applied, started int
+	for _, e := range events {
+		switch e.Kind {
+		case ledger.EventConfigApplied:
+			applied++
+			if !strings.Contains(e.Detail, "WORKER_PROFILE_QUALITY") {
+				t.Fatalf("audit detail %q", e.Detail)
+			}
+			if !strings.Contains(e.Detail, `"committed":true`) || !strings.Contains(e.Detail, `"completed":true`) {
+				t.Fatalf("committed audit detail %q", e.Detail)
+			}
+		case ledger.EventConfigApplyStarted:
+			started++
+		}
 	}
-	if !strings.Contains(events[0].Detail, "WORKER_PROFILE_QUALITY") {
-		t.Fatalf("audit detail %q", events[0].Detail)
+	if applied != 1 || started != 1 {
+		t.Fatalf("events: config_apply_started=%d config_applied=%d, want 1 and 1 (%+v)", started, applied, events)
 	}
 }
 
@@ -219,7 +231,7 @@ func TestApplyCostRaiseNeedsRelease(t *testing.T) {
 	if _, err := h2.apply(map[string]string{"WORKER_MONTH_LIMIT_USD": "10"}, "  Freigabe vom Betreiber  "); err != nil {
 		t.Fatalf("apply with padded release failed: %v", err)
 	}
-	events, err := h2.db.Events(context.Background(), "", nil, nil, 10)
+	events, err := h2.db.Events(context.Background(), ledger.EventConfigApplied, nil, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

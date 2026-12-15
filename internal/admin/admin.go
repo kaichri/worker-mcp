@@ -35,6 +35,7 @@ type Service struct {
 	mu              sync.Mutex
 	base            func(string) string
 	file            *fileStore
+	startup         *Startup
 	overrides       map[string]string
 	revision        int64
 	effective       config.Config
@@ -50,6 +51,21 @@ type Service struct {
 	retireAfter     time.Duration
 	schemaSync      func(OrderBounds)
 	httpTimeoutSync func(time.Duration)
+	// hooks are nil in production; tests inject failures or process exits at
+	// the transaction boundaries of Apply.
+	hooks applyHooks
+}
+
+// applyHooks are test-only injection points at the transaction boundaries of
+// one configuration apply. Production leaves every hook nil.
+type applyHooks struct {
+	beforePersist      func()
+	afterPersist       func()
+	beforeRuntimeSwap  func()
+	afterRuntimeSwap   func()
+	beforeAuditApplied func()
+	afterAuditApplied  func()
+	applyRuntime       func(execute.Runtime) error
 }
 
 // Config builds the service. The caller passes the running pool, the
@@ -83,6 +99,7 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 	s := &Service{
 		base:      cfg.BaseEnv,
 		effective: cfg.Effective,
+		startup:   cfg.Startup,
 		execute:   cfg.Execute,
 		pool:      existing,
 		ledger:    cfg.Ledger,
@@ -107,11 +124,22 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 		if cfg.Effective.ConfigFile != "" {
 			s.file = newFileStore(cfg.Effective.ConfigFile)
 		}
+		if cfg.Startup.DroppedFields > 0 && cfg.Logger != nil {
+			cfg.Logger.Warn("ignored stale route overrides of removed routes",
+				"count", cfg.Startup.DroppedFields, "config_file", cfg.Effective.ConfigFile)
+		}
 	} else {
 		s.overrides = map[string]string{}
 	}
 	for _, st := range s.pool.Snapshot() {
 		s.reuse[st.Route] = st.ProviderRef
+	}
+	// Close the audit trail of configuration attempts that a previous process
+	// started but never completed. The effective configuration itself comes
+	// from the override file, which is validated by LoadStartup before the
+	// pool is built; reconciliation only resolves the durable attempt record.
+	if err := s.reconcileStartupAttempts(); err != nil {
+		return nil, err
 	}
 	return s, nil
 }

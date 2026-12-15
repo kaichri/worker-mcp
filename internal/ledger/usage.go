@@ -8,15 +8,20 @@ import (
 	"time"
 )
 
-// Event kinds of the event table. EventConfigApplyFailed documents an apply
-// whose audit event was written but which then failed to commit, so the trail
-// never presents a failed configuration change as applied.
+// Event kinds of the event table. A configuration change is a durable attempt:
+// EventConfigApplyStarted records the intent before any state changes,
+// EventConfigApplied confirms a committed configuration revision and
+// EventConfigApplyFailed closes an attempt that did not commit. An attempt is
+// identified by its attempt_id, which is independent of the configuration
+// revision; the trail never presents a failed or interrupted attempt as
+// applied.
 const (
-	EventAudit             = "audit"
-	EventRejected          = "rejected"
-	EventDuplicate         = "duplicate"
-	EventConfigApplied     = "config_applied"
-	EventConfigApplyFailed = "config_apply_failed"
+	EventAudit              = "audit"
+	EventRejected           = "rejected"
+	EventDuplicate          = "duplicate"
+	EventConfigApplyStarted = "config_apply_started"
+	EventConfigApplied      = "config_applied"
+	EventConfigApplyFailed  = "config_apply_failed"
 )
 
 // EventInput is one recorded event. Detail carries a JSON document, for audits
@@ -71,6 +76,32 @@ func (l *Ledger) Events(ctx context.Context, kind string, from, to *time.Time, l
 	query += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := l.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.Kind, &e.Client, &e.Action, &e.Target, &e.Detail, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ConfigAttemptEvents returns the configuration attempt events of all three
+// attempt kinds, newest first, up to limit. Startup reconciliation scans them
+// to find attempts that were started but never completed.
+func (l *Ledger) ConfigAttemptEvents(ctx context.Context, limit int) ([]Event, error) {
+	if limit <= 0 {
+		limit = 10000
+	}
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT id, kind, client, action, target, detail, created_at FROM events
+		 WHERE kind IN (?, ?, ?) ORDER BY id DESC LIMIT ?`,
+		EventConfigApplyStarted, EventConfigApplied, EventConfigApplyFailed, limit)
 	if err != nil {
 		return nil, err
 	}

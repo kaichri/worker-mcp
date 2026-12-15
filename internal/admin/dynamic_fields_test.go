@@ -44,6 +44,9 @@ func reasonHas(reasons []string, want string) bool {
 // qoder and openrouter routes are enabled and carry their required identity
 // fields; no connection is made at load time.
 func classificationEnv() map[string]string {
+	// The openrouter route's base URL stays on loopback so that qualification
+	// never reaches openrouter.ai; the explicit wire test below points this
+	// route at its own local stub instead.
 	return map[string]string{
 		"WORKER_TOKENS":                                    testTokens,
 		"WORKER_ROUTES":                                    "unit, price, qt",
@@ -60,6 +63,8 @@ func classificationEnv() map[string]string {
 		"WORKER_ROUTE_PRICE_OR_API_KEY":                    "sk-test",
 		"WORKER_ROUTE_PRICE_OR_MODEL":                      "cloud-model",
 		"WORKER_ROUTE_PRICE_OR_SUBPROVIDER":                "sub-provider",
+		"WORKER_ROUTE_PRICE_OR_BASE_URL":                   "http://127.0.0.1:1",
+		"WORKER_ROUTE_PRICE_OR_ALLOW_INSECURE":             "true",
 		"WORKER_ROUTE_PRICE_OR_CALL_TIMEOUT_MS":            "8000",
 		"WORKER_ROUTE_PRICE_OR_PRICE_INPUT_NANO_PER_MTOK":  "1000000000",
 		"WORKER_ROUTE_PRICE_OR_PRICE_OUTPUT_NANO_PER_MTOK": "2000000000",

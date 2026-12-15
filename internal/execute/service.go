@@ -195,6 +195,13 @@ func (s *Service) ApplyRuntime(r Runtime) error {
 	return nil
 }
 
+// Runtime returns the currently installed runtime view. The management API
+// uses it to restore the previous view when an apply fails after the swap but
+// before its audit completion is durable.
+func (s *Service) Runtime() Runtime {
+	return *s.live.Load()
+}
+
 func (s *Service) InputSchema() json.RawMessage {
 	// The live runtime, not the start configuration: after a dynamic limit
 	// change the advertised schema must match the enforced bounds.

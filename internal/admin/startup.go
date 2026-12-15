@@ -6,6 +6,7 @@ package admin
 
 import (
 	"fmt"
+	"strings"
 
 	"worker-mcp/internal/config"
 )
@@ -19,6 +20,15 @@ type Startup struct {
 	Overrides map[string]string
 	// Revision is the file revision the overrides were loaded from.
 	Revision int64
+	// AttemptID is the apply attempt that committed the loaded file revision,
+	// or empty for a legacy or externally written file. Startup reconciliation
+	// uses it to tell an interrupted apply that reached the durable file from
+	// one that did not.
+	AttemptID string
+	// DroppedFields counts stale route overrides that were ignored because
+	// their route is no longer configured. They are never effective; the next
+	// apply rewrites the sanitized override state.
+	DroppedFields int
 }
 
 // LoadStartup applies the stored overrides to the base configuration. Every
@@ -36,12 +46,24 @@ func LoadStartup(cfg config.Config, getenv func(string) string) (*Startup, error
 		return nil, err
 	}
 	st.Revision = file.Revision
+	st.AttemptID = file.AttemptID
 	if len(file.Overrides) == 0 {
 		return st, nil
 	}
+	kept := make(map[string]string, len(file.Overrides))
 	for _, key := range sortedKeys(file.Overrides) {
 		_, _, dynamic, ok := classifyKey(key, cfg)
 		if !ok {
+			// A route override for a route that is no longer configured (for
+			// example after removing the route from WORKER_ROUTES) is a stale
+			// change: ignoring it keeps the next start possible until the
+			// sanitized state is written by the next apply. Any other unknown
+			// key, and a wrong-form field of a configured route, still fails
+			// loudly.
+			if isOrphanRouteKey(key, cfg) {
+				st.DroppedFields++
+				continue
+			}
 			return nil, fmt.Errorf("persisted configuration: %s is not a configuration field of this server", key)
 		}
 		// Apply stores only runtime-applyable keys; a restart-required key in
@@ -51,13 +73,31 @@ func LoadStartup(cfg config.Config, getenv func(string) string) (*Startup, error
 		if !dynamic {
 			return nil, fmt.Errorf("persisted configuration: %s is not a runtime-applyable field; the file was not written by this server", key)
 		}
+		kept[key] = file.Overrides[key]
 	}
-	merged := overlayGet(file.Overrides, getenv)
+	merged := overlayGet(kept, getenv)
 	overlaid, err := config.Load(merged)
 	if err != nil {
 		return nil, fmt.Errorf("persisted configuration is invalid: %w", err)
 	}
 	st.Config = overlaid
-	st.Overrides = file.Overrides
+	st.Overrides = kept
 	return st, nil
+}
+
+// isOrphanRouteKey reports whether key is a route override whose route name is
+// not configured at all. A wrong-form field of a configured route is not
+// orphan; it stays a loud startup failure.
+func isOrphanRouteKey(key string, cfg config.Config) bool {
+	if !strings.HasPrefix(key, "WORKER_ROUTE_") {
+		return false
+	}
+	rest := strings.TrimPrefix(key, "WORKER_ROUTE_")
+	for _, r := range cfg.Routes {
+		prefix := routePrefix(r.Name)
+		if strings.HasPrefix(rest, prefix[len("WORKER_ROUTE_"):]) {
+			return false
+		}
+	}
+	return true
 }

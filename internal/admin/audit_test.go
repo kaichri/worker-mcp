@@ -172,16 +172,15 @@ func TestStartupRefusesForeignOverrideFile(t *testing.T) {
 	}
 }
 
-// TestFailedApplyIsNotRecordedAsApplied keeps the audit trail honest: an
-// apply that already wrote its config_applied event and then fails to commit
-// gains a compensating config_apply_failed event with the same revision, and
-// the running state stays untouched. The trail never presents a failed
-// configuration change as applied.
+// TestFailedApplyIsNotRecordedAsApplied keeps the audit trail honest: a
+// failed apply writes a durable intent and one closing config_apply_failed
+// event with the attempt id, the refused change set and committed=false; it
+// never writes config_applied, and the running state stays untouched.
 func TestFailedApplyIsNotRecordedAsApplied(t *testing.T) {
 	h := newHarness(t, map[string]string{"WORKER_MAX_OUTPUT_TOKENS": "2048"})
 	before := h.service.ConfigGet().Limits.MaxOutputTokens
 	// Persistence fails because the override file points into a missing
-	// directory; the audit event of the apply is written before that step.
+	// directory; only the intent audit event precedes that step.
 	h.service.file = newFileStore(filepath.Join(t.TempDir(), "missing", "overrides.json"))
 	_, err := h.apply(map[string]string{"WORKER_MAX_OUTPUT_TOKENS": "1024"}, "")
 	if err == nil {
@@ -197,10 +196,12 @@ func TestFailedApplyIsNotRecordedAsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var applied, failed int
+	var applied, failed, started int
 	var failedDetail string
 	for _, e := range events {
 		switch e.Kind {
+		case "config_apply_started":
+			started++
 		case "config_applied":
 			applied++
 		case "config_apply_failed":
@@ -208,19 +209,30 @@ func TestFailedApplyIsNotRecordedAsApplied(t *testing.T) {
 			failedDetail = e.Detail
 		}
 	}
-	if applied != 1 || failed != 1 {
-		t.Fatalf("events: config_applied=%d config_apply_failed=%d, want 1 and 1", applied, failed)
+	if started != 1 || applied != 0 || failed != 1 {
+		t.Fatalf("events: config_apply_started=%d config_applied=%d config_apply_failed=%d, want 1, 0 and 1",
+			started, applied, failed)
 	}
 	var doc struct {
-		Committed bool   `json:"committed"`
-		Revision  int64  `json:"revision"`
-		Stage     string `json:"stage"`
+		AttemptID      string            `json:"attempt_id"`
+		Committed      bool              `json:"committed"`
+		Completed      bool              `json:"completed"`
+		Persisted      bool              `json:"persisted"`
+		Revision       int64             `json:"revision"`
+		TargetRevision int64             `json:"target_revision"`
+		Stage          string            `json:"stage"`
+		Changes        map[string]string `json:"changes"`
 	}
 	if err := json.Unmarshal([]byte(failedDetail), &doc); err != nil {
 		t.Fatalf("failed apply event detail unreadable: %v", err)
 	}
-	if doc.Committed || doc.Stage != "persistence" || doc.Revision != 1 {
-		t.Fatalf("failed apply event: committed=%v stage=%q revision=%d", doc.Committed, doc.Stage, doc.Revision)
+	if doc.AttemptID == "" || doc.Committed || !doc.Completed || doc.Persisted || doc.Stage != "persistence" ||
+		doc.Revision != 0 || doc.TargetRevision != 1 {
+		t.Fatalf("failed apply event: attempt=%q committed=%v completed=%v stage=%q revision=%d target=%d",
+			doc.AttemptID, doc.Committed, doc.Completed, doc.Stage, doc.Revision, doc.TargetRevision)
+	}
+	if doc.Changes["WORKER_MAX_OUTPUT_TOKENS"] == "" {
+		t.Fatalf("failed apply event carries no change set: %s", failedDetail)
 	}
 }
 

@@ -314,6 +314,66 @@ func mergeOverrides(stored, patch map[string]string) map[string]string {
 	return out
 }
 
+// invalidOverrideKeys reports the sorted keys of an override set that cannot
+// be adopted at runtime: unknown fields, restart-required fields and
+// credentials. Only the count of dropped fields is reported; their names and
+// values never leave the server.
+func invalidOverrideKeys(overrides map[string]string, cfg config.Config) []string {
+	var out []string
+	for _, key := range sortedKeys(overrides) {
+		_, _, dynamic, ok := classifyKey(key, cfg)
+		if !ok || !dynamic {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// validOverrideKeys copies only the runtime-applyable fields of an override
+// set. Unknown, restart-required and credential fields are dropped.
+func validOverrideKeys(overrides map[string]string, cfg config.Config) map[string]string {
+	out := make(map[string]string, len(overrides))
+	for key, value := range overrides {
+		if _, _, dynamic, ok := classifyKey(key, cfg); ok && dynamic {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// diffEffectiveOverrides renders the audit diff between the configuration the
+// server currently serves and the configuration an attempt would commit. The
+// patched keys are always listed; changed foreign overrides are listed too, so
+// the trail names every effective change of the committed revision.
+func diffEffectiveOverrides(before, after map[string]string, base func(string) string, patch map[string]string) map[string]string {
+	keys := map[string]struct{}{}
+	for key := range before {
+		keys[key] = struct{}{}
+	}
+	for key := range after {
+		keys[key] = struct{}{}
+	}
+	for key := range patch {
+		keys[key] = struct{}{}
+	}
+	out := map[string]string{}
+	for _, key := range sortedKeys(keys) {
+		b, ok := before[key]
+		if !ok {
+			b = base(key)
+		}
+		a, ok := after[key]
+		if !ok {
+			a = base(key)
+		}
+		if _, patched := patch[key]; !patched && b == a {
+			continue
+		}
+		out[key] = formatChange(key, b, a)
+	}
+	return out
+}
+
 // overlayGet returns an environment getter that prefers the overrides.
 func overlayGet(overrides map[string]string, base func(string) string) func(string) string {
 	return func(key string) string {

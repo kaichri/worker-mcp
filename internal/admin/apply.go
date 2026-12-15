@@ -1,13 +1,22 @@
-// The apply path of the management API. One update runs validation, the
-// release gate, the route build, the persistence and the runtime swap in this
-// order; a failure before the swap leaves the running server untouched.
+// The apply path of the management API. One update is a durable attempt:
+// validation, release gate and route build first; then the audit intent is
+// written, the override file is persisted atomically, the runtime and pool are
+// swapped, and only after both are committed is the attempt confirmed as
+// config_applied. A failure at any boundary rolls the earlier steps back and
+// closes the attempt as config_apply_failed; a process end between the steps
+// leaves a started attempt that startup reconciliation resolves against the
+// committed override file. The attempt id is independent of the configuration
+// revision: only a committed attempt consumes a revision.
 package admin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"worker-mcp/internal/config"
@@ -50,14 +59,38 @@ type UpdateRequest struct {
 
 // UpdateResponse reports one applied update.
 type UpdateResponse struct {
-	Status   string            `json:"status"`
-	Revision int64             `json:"config_revision"`
-	Applied  []string          `json:"applied,omitempty"`
-	Changes  map[string]string `json:"changes,omitempty"`
+	Status   string `json:"status"`
+	Revision int64  `json:"config_revision"`
+	// AttemptID identifies the attempt that committed this revision.
+	AttemptID string `json:"attempt_id,omitempty"`
+	// Persisted is false for a runtime-only update without a configured
+	// override file; such a change is not restored by a restart.
+	Persisted bool              `json:"persisted"`
+	Applied   []string          `json:"applied,omitempty"`
+	Changes   map[string]string `json:"changes,omitempty"`
+	// Rejected counts foreign override fields that were dropped because they
+	// are unknown, restart-required or credentials. Neither their names nor
+	// their values are reported.
+	Rejected int `json:"rejected_field_count,omitempty"`
 }
 
 // maxReleaseLength bounds the free-text release note.
 const maxReleaseLength = 512
+
+// attemptSeq is the fallback counter when the random source for an attempt id
+// is unavailable.
+var attemptSeq atomic.Uint64
+
+// newAttemptID returns a unique identity for one configuration attempt. It is
+// independent of the committed configuration revision.
+func newAttemptID(now time.Time) string {
+	stamp := now.UTC().Format("20060102T150405.000000000Z")
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("%s-%d", stamp, attemptSeq.Add(1))
+	}
+	return stamp + "-" + hex.EncodeToString(raw[:])
+}
 
 // Apply runs one update. It is serialized against other updates; orders keep
 // running against the configuration they started with.
@@ -88,6 +121,9 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, &UpdateError{Code: CodeCancelled, Detail: "request context was cancelled while waiting for the apply lock"}
+	}
 
 	cfg := s.effective
 	// Classify the patch before anything else. A patch with one unknown or
@@ -128,23 +164,66 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 
 	// The persisted file is read before the merge, so an override that another
 	// process wrote since the last apply is carried forward instead of being
-	// silently overwritten. Its revision is the concurrency token of the save.
-	var file *overrideFile
+	// silently overwritten. Its revision is the concurrency token of the save
+	// and of the committed configuration revision.
+	var loaded *overrideFile
 	if s.file != nil {
-		loaded, err := s.file.load()
+		f, err := s.file.load()
 		if err != nil {
 			return nil, &UpdateError{Code: CodeUnavailable, Detail: err.Error()}
 		}
-		file = &loaded
+		loaded = &f
 	}
-	previous := s.overrides
-	if file != nil {
-		previous = file.Overrides
+
+	// Validate the foreign override file completely before adopting anything:
+	// unknown, restart-required and credential keys are dropped and counted.
+	// Their names and values never enter the merge, the audit or the response.
+	rejected := []string{}
+	validForeign := map[string]string{}
+	if loaded != nil {
+		rejected = invalidOverrideKeys(loaded.Overrides, cfg)
+		validForeign = validOverrideKeys(loaded.Overrides, cfg)
 	}
-	merged := mergeOverrides(previous, req.Patch)
+
+	// The file revision is the concurrency base of the attempt and the
+	// committed revision this server reports after a success. A file that went
+	// backwards behind the running revision is refused instead of silently
+	// rolling back committed configuration.
+	runtimeRev := s.revision
+	fileRev := runtimeRev
+	if loaded != nil {
+		if loaded.Revision < s.revision {
+			return nil, &UpdateError{Code: CodeUnavailable,
+				Detail: fmt.Sprintf("config file revision %d is behind the running revision %d; refusing to roll back the committed configuration",
+					loaded.Revision, s.revision)}
+		}
+		fileRev = loaded.Revision
+	}
+	targetRev := fileRev + 1
+
+	merged := mergeOverrides(validForeign, req.Patch)
 	newCfg, err := config.Load(overlayGet(merged, s.base))
 	if err != nil {
-		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
+		// A foreign file with valid keys but values that cannot be loaded must
+		// not keep a valid patch from applying nor endanger the next start:
+		// its content is discarded, the patch is validated against the running
+		// state and the rewritten file contains only loadable overrides.
+		runtimeMerged := mergeOverrides(s.overrides, req.Patch)
+		fallbackCfg, fallbackErr := config.Load(overlayGet(runtimeMerged, s.base))
+		if fallbackErr != nil {
+			return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
+		}
+		if loaded != nil {
+			rejected = append(rejected, sortedKeys(validForeign)...)
+		}
+		merged = runtimeMerged
+		newCfg = fallbackCfg
+	}
+	// Defensive: the merged override set must stay runtime-applyable. This
+	// also guarantees that the file written below is accepted by LoadStartup.
+	if invalid := invalidOverrideKeys(merged, cfg); len(invalid) > 0 {
+		return nil, &UpdateError{Code: CodeInvalidConfig,
+			Detail: "override set contains fields that cannot be applied at runtime: " + strings.Join(invalid, ", ")}
 	}
 
 	gated := diffGated(cfg, newCfg)
@@ -168,44 +247,73 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
 
-	// The audit event is written with its own context before any state
-	// changes: a configuration change is never committed without its audit
-	// record, and a dead request context cannot swallow the record. A failed
-	// audit aborts the apply with the running state untouched; the residue is
-	// at most an audit event for an apply that was then refused by the
-	// persistence or the swap, which the error response and the server log
-	// report.
-	changes := map[string]string{}
-	for _, key := range sortedKeys(req.Patch) {
-		before, hadOverride := previous[key]
-		if !hadOverride {
-			before = s.base(key)
+	// The audit diff spans every effective change between the running
+	// configuration and the state this attempt would commit, including valid
+	// foreign overrides that are adopted now.
+	changes := diffEffectiveOverrides(s.overrides, merged, s.base, req.Patch)
+
+	// If the attempt has to be rolled back after the file was written, the
+	// previous file state is restored. When that previous state carried
+	// foreign content that could not be loaded or started (invalid keys or
+	// unloadable values), the rollback target is sanitized instead, so a
+	// failed apply can never leave the next start blocked by untrusted content.
+	rollbackTarget := overrideFile{}
+	if loaded != nil {
+		rollbackTarget = *loaded
+		rollbackOverrides := validForeign
+		if _, err := config.Load(overlayGet(rollbackOverrides, s.base)); err != nil {
+			rollbackOverrides = s.overrides
 		}
-		after := req.Patch[key]
-		if after == "" {
-			after = s.base(key)
-		}
-		changes[key] = formatChange(key, before, after)
-	}
-	if err := s.recordAudit(client, req, changes, gated, s.revision+1); err != nil {
-		return nil, &UpdateError{Code: CodeAuditFailed,
-			Detail: "audit event not written; the patch was not applied: " + err.Error()}
+		rollbackTarget.Overrides = rollbackOverrides
 	}
 
-	// Persist before the swap: a failed persistence aborts the apply with the
-	// running state untouched. The audit event of this apply is already on
-	// record, so the failure is documented with its own compensating event;
-	// without it the trail would present the refused change as applied.
-	if file != nil {
-		file.Overrides = merged
-		if err := s.file.save(*file, client, s.now()); err != nil {
-			s.recordApplyFailure(client, req, s.revision+1, "persistence", err)
+	if err := ctx.Err(); err != nil {
+		return nil, &UpdateError{Code: CodeCancelled, Detail: "request context was cancelled before the attempt started"}
+	}
+
+	attemptID := newAttemptID(s.now())
+	persisted := loaded != nil
+
+	// 1. Durable intent. It is written with its own bounded context before any
+	// state change; a failed write aborts the attempt with the running state
+	// untouched. The trail never confirms an attempt as applied without it.
+	if err := s.recordAuditStarted(client, req, attemptID, runtimeRev, fileRev, targetRev, changes, len(rejected), gated); err != nil {
+		return nil, &UpdateError{Code: CodeAuditFailed,
+			Detail: "audit intent not written; the patch was not applied: " + err.Error()}
+	}
+
+	// 2. Persist the override file. The atomic rename is the durable commit
+	// point of the file; the runtime still serves the old configuration until
+	// the swap below.
+	if s.hooks.beforePersist != nil {
+		s.hooks.beforePersist()
+	}
+	if loaded != nil {
+		next := *loaded
+		next.Overrides = merged
+		next.AttemptID = attemptID
+		if err := s.saveFile(next, client, s.now()); err != nil {
+			// The save refuses before the rename, so the previous file stays
+			// in place. Close the attempt with its change set.
+			_ = s.recordApplyFailed(client, req, attemptID, runtimeRev, fileRev, targetRev, "persistence", changes, len(rejected), err)
 			return nil, &UpdateError{Code: CodeUnavailable, Detail: "config file not written: " + err.Error()}
 		}
 	}
+	if s.hooks.afterPersist != nil {
+		s.hooks.afterPersist()
+	}
 
-	// Swap the runtime and the pool. From here the apply is committed.
-	if err := s.execute.ApplyRuntime(execute.Runtime{
+	// 3. Swap the runtime and the pool. From here the change is committed only
+	// once the completion audit below is durable as well.
+	oldRuntime := s.execute.Runtime()
+	if s.hooks.beforeRuntimeSwap != nil {
+		s.hooks.beforeRuntimeSwap()
+	}
+	swap := s.execute.ApplyRuntime
+	if s.hooks.applyRuntime != nil {
+		swap = s.hooks.applyRuntime
+	}
+	if err := swap(execute.Runtime{
 		Selector:              selectorFor(newCfg, newPool),
 		Provider:              singleProvider(newCfg, routes),
 		Profiles:              profiles,
@@ -214,14 +322,59 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		MonthLimitNano:        newCfg.MonthLimitNano,
 		MonthLimitNanoCredits: newCfg.MonthLimitNanoCredits,
 	}); err != nil {
-		s.recordApplyFailure(client, req, s.revision+1, "runtime_swap", err)
+		// The file is already new: roll it back so the next start does not
+		// adopt an attempt that failed. If the rollback itself is impossible,
+		// the attempt stays pending and startup reconciliation decides from
+		// the file.
+		if loaded != nil {
+			if rerr := s.restoreFile(rollbackTarget, attemptID); rerr != nil {
+				if s.logger != nil {
+					s.logger.Error("runtime swap failed and the override file could not be rolled back; the attempt stays pending",
+						"attempt_id", attemptID, "error", rerr)
+				}
+				return nil, &UpdateError{Code: CodeUnavailable,
+					Detail: "runtime swap failed and the override file could not be rolled back; restart reconciles the attempt: " + err.Error()}
+			}
+		}
+		_ = s.recordApplyFailed(client, req, attemptID, runtimeRev, fileRev, targetRev, "runtime_swap", changes, len(rejected), err)
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
-	// Only after the commit do the reused qoder clients get their new dynamic
-	// fields: a retune before the commit would have changed the running server
-	// even when persistence or the swap failed. Wiring only reuses clients
-	// whose verified identity is unchanged, so a retune failure here cannot
-	// happen; it is logged instead of failing a committed apply.
+	if s.hooks.afterRuntimeSwap != nil {
+		s.hooks.afterRuntimeSwap()
+	}
+
+	// 4. Confirm the commit in the audit trail. Only now is an attempt
+	// config_applied. If the completion cannot be written, the swap and the
+	// persisted file are rolled back so that no refused change stays durable.
+	if s.hooks.beforeAuditApplied != nil {
+		s.hooks.beforeAuditApplied()
+	}
+	if err := s.recordAuditApplied(client, req, attemptID, runtimeRev, fileRev, targetRev, changes, len(rejected), gated, persisted); err != nil {
+		rollbackErr := s.execute.ApplyRuntime(oldRuntime)
+		if rollbackErr == nil && loaded != nil {
+			rollbackErr = s.restoreFile(rollbackTarget, attemptID)
+		}
+		if rollbackErr == nil {
+			_ = s.recordApplyFailed(client, req, attemptID, runtimeRev, fileRev, targetRev, "audit", changes, len(rejected), err)
+			return nil, &UpdateError{Code: CodeAuditFailed,
+				Detail: "audit completion not written; the change was rolled back: " + err.Error()}
+		}
+		// The commit stays on disk; startup reconciliation completes the
+		// attempt from the file and the pending intent.
+		if s.logger != nil {
+			s.logger.Error("audit completion failed and rollback was incomplete; the attempt stays pending for startup reconciliation",
+				"attempt_id", attemptID, "error", rollbackErr)
+		}
+		return nil, &UpdateError{Code: CodeAuditFailed,
+			Detail: "audit completion not written and rollback failed; the change stays committed on disk and is reconciled at the next start: " + rollbackErr.Error()}
+	}
+	if s.hooks.afterAuditApplied != nil {
+		s.hooks.afterAuditApplied()
+	}
+
+	// 5. Commit the in-memory state. The order is unchanged: the reused qoder
+	// clients get their new dynamic fields only now, and the replaced pool is
+	// retired after the committed settlement grace.
 	for _, r := range newCfg.Routes {
 		if r.Kind != config.RouteKindQoder {
 			continue
@@ -241,7 +394,7 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 	s.pool = newPool
 	s.effective = newCfg
 	s.overrides = merged
-	s.revision++
+	s.revision = targetRev
 
 	// Track the live providers and retire the replaced ones after the
 	// settlement grace of an order that may still hold them.
@@ -300,11 +453,25 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		s.httpTimeoutSync(time.Duration(newCfg.Limits.MaxTimeoutMS) * time.Millisecond)
 	}
 
-	resp := &UpdateResponse{Status: "ok", Revision: s.revision, Changes: changes}
+	resp := &UpdateResponse{
+		Status: "ok", Revision: targetRev, AttemptID: attemptID, Persisted: persisted,
+		Changes: changes, Rejected: len(rejected),
+	}
 	for _, key := range sortedKeys(req.Patch) {
 		resp.Applied = append(resp.Applied, key)
 	}
 	return resp, nil
+}
+
+// saveFile persists one override state through the file store.
+func (s *Service) saveFile(next overrideFile, client string, now time.Time) error {
+	return s.file.save(next, client, now)
+}
+
+// restoreFile rolls back a persisted attempt. The file store refuses when a
+// concurrent writer has advanced the file in the meantime.
+func (s *Service) restoreFile(previous overrideFile, attemptID string) error {
+	return s.file.restore(previous, attemptID)
 }
 
 // selectorFor returns the selector of the new runtime. The single-provider
@@ -325,23 +492,16 @@ func singleProvider(cfg config.Config, routes []pool.Route) provider.Provider {
 	return nil
 }
 
-// recordAudit writes the applied update to the ledger event table. It runs
-// before the state changes on a context of its own, so the record neither
-// blocks on the caller's deadline nor dies with a cancelled request context.
-// A failed write aborts the apply; the change is never committed without its
-// audit record.
-func (s *Service) recordAudit(client string, req UpdateRequest, changes map[string]string, gated []string, revision int64) error {
-	doc := map[string]any{"changes": changes, "kind": req.Kind, "revision": revision}
-	if len(gated) > 0 {
-		doc["operator_release"] = req.Release
-	}
-	raw, err := json.Marshal(doc)
+// recordApplyEvent writes one configuration attempt event with a bounded
+// context of its own, so the record neither blocks on the caller's deadline
+// nor dies with a cancelled request context.
+func (s *Service) recordApplyEvent(kind, client, action string, d applyAudit) error {
+	raw, err := json.Marshal(d)
 	if err != nil {
 		raw = []byte("{}")
 	}
 	event := ledger.EventInput{
-		Kind: ledger.EventConfigApplied, Client: client,
-		Action: req.Kind, Target: "configuration",
+		Kind: kind, Client: client, Action: action, Target: "configuration",
 		Detail: string(raw), Timestamp: s.now(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), auditTimeout)
@@ -349,28 +509,52 @@ func (s *Service) recordAudit(client string, req UpdateRequest, changes map[stri
 	return s.ledger.RecordEvent(ctx, event)
 }
 
-// recordApplyFailure documents an apply whose audit event was written but
-// which then failed to commit, at the stage that refused it. The trail must
-// never present a failed configuration change as applied: next to the
-// config_applied record of the attempt stands a config_apply_failed record
-// with the same revision. A compensating write that itself fails is logged
-// loudly; the ledger is then broken anyway and the error response and the
-// server log carry the refusal.
-func (s *Service) recordApplyFailure(client string, req UpdateRequest, revision int64, stage string, cause error) {
-	doc := map[string]any{"committed": false, "revision": revision, "stage": stage, "error": cause.Error()}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		raw = []byte("{}")
+// recordAuditStarted writes the durable intent of an attempt before any state
+// change. A failed write aborts the attempt. An intent has not persisted
+// anything yet, so its persisted flag is false.
+func (s *Service) recordAuditStarted(client string, req UpdateRequest, attemptID string, baseRev, fileRev, targetRev int64, changes map[string]string, rejected int, gated []string) error {
+	d := applyAudit{
+		AttemptID: attemptID, State: attemptStateStarted, Committed: false, Completed: false,
+		Kind: req.Kind, BaseRevision: baseRev, FileRevision: fileRev, TargetRevision: targetRev,
+		Revision: baseRev, Persisted: false, Changes: changes, RejectedFields: rejected,
 	}
-	event := ledger.EventInput{
-		Kind: ledger.EventConfigApplyFailed, Client: client,
-		Action: req.Kind, Target: "configuration",
-		Detail: string(raw), Timestamp: s.now(),
+	if len(gated) > 0 {
+		d.OperatorRelease = req.Release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), auditTimeout)
-	defer cancel()
-	if err := s.ledger.RecordEvent(ctx, event); err != nil && s.logger != nil {
+	return s.recordApplyEvent(ledger.EventConfigApplyStarted, client, req.Kind, d)
+}
+
+// recordAuditApplied confirms a committed attempt after persistence and the
+// runtime swap succeeded. This is the only event that presents a change as
+// applied; its committed and completed flags are true.
+func (s *Service) recordAuditApplied(client string, req UpdateRequest, attemptID string, baseRev, fileRev, targetRev int64, changes map[string]string, rejected int, gated []string, persisted bool) error {
+	d := applyAudit{
+		AttemptID: attemptID, State: attemptStateCommitted, Committed: true, Completed: true,
+		Kind: req.Kind, BaseRevision: baseRev, FileRevision: fileRev, TargetRevision: targetRev,
+		Revision: targetRev, Persisted: persisted, Changes: changes, RejectedFields: rejected,
+	}
+	if len(gated) > 0 {
+		d.OperatorRelease = req.Release
+	}
+	return s.recordApplyEvent(ledger.EventConfigApplied, client, req.Kind, d)
+}
+
+// recordApplyFailed closes an attempt that did not commit, at the stage that
+// refused it. The event carries the attempt id, the refused change set and
+// committed=false; it is never paired with a config_applied event. The caller
+// decides whether a failed write is logged or aborts a rollback. A failed
+// attempt leaves no persisted state, so its persisted flag is false.
+func (s *Service) recordApplyFailed(client string, req UpdateRequest, attemptID string, baseRev, fileRev, targetRev int64, stage string, changes map[string]string, rejected int, cause error) error {
+	d := applyAudit{
+		AttemptID: attemptID, State: attemptStateFailed, Committed: false, Completed: true,
+		Kind: req.Kind, BaseRevision: baseRev, FileRevision: fileRev, TargetRevision: targetRev,
+		Revision: baseRev, Persisted: false, Stage: stage, Error: cause.Error(),
+		Changes: changes, RejectedFields: rejected,
+	}
+	err := s.recordApplyEvent(ledger.EventConfigApplyFailed, client, req.Kind, d)
+	if err != nil && s.logger != nil {
 		s.logger.Error("apply failure event not written; the trail cannot record the refused apply",
-			"stage", stage, "revision", revision, "error", err)
+			"attempt_id", attemptID, "stage", stage, "error", err)
 	}
+	return err
 }

@@ -233,3 +233,53 @@ func TestSchemaFollowsDynamicLimitChange(t *testing.T) {
 		t.Fatal("the schema sync callback did not run after the apply")
 	}
 }
+
+// TestLoadStartupDropsOrphanRouteOverrides keeps a removed route from
+// bricking the next start: a stale route override whose route is no longer
+// configured is ignored and counted, while a wrong-form field of a configured
+// route still fails loudly.
+func TestLoadStartupDropsOrphanRouteOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "overrides.json")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Single-provider base without any route: WORKER_ROUTE_GONE_* is orphan.
+	get := testEnv(map[string]string{"WORKER_TOKENS": testTokens})
+	cfg, err := config.Load(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConfigFile = path
+	write(`{"version":1,"revision":4,"overrides":{"WORKER_ROUTE_GONE_ENABLED":"true","WORKER_PROFILE_QUALITY":"high"}}`)
+	st, err := LoadStartup(cfg, get)
+	if err != nil {
+		t.Fatalf("an orphan route override blocked the startup: %v", err)
+	}
+	if st.Revision != 4 || st.DroppedFields != 1 {
+		t.Fatalf("startup revision=%d dropped=%d, want 4 and 1", st.Revision, st.DroppedFields)
+	}
+	if len(st.Overrides) != 1 || st.Overrides["WORKER_PROFILE_QUALITY"] != "high" {
+		t.Fatalf("loaded overrides = %v, want only the valid dynamic field", st.Overrides)
+	}
+	if st.Config.Profile.Quality != "high" {
+		t.Fatalf("valid override not effective: quality=%q", st.Config.Profile.Quality)
+	}
+
+	// A wrong-form field of a configured route is not an orphan and stays a
+	// loud startup failure.
+	routeEnv := classificationEnv()
+	routeGet := func(key string) string { return routeEnv[key] }
+	routeCfg, err := config.Load(routeGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeCfg.ConfigFile = path
+	write(`{"version":1,"revision":4,"overrides":{"WORKER_ROUTE_PRICE_OR_QUALITY":"high"}}`)
+	if _, err := LoadStartup(routeCfg, routeGet); err == nil {
+		t.Fatal("a wrong-form field of a configured route was accepted at startup")
+	}
+}
