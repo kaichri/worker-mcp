@@ -873,6 +873,9 @@ func TestEngineSwapBetweenProbeAndInfer(t *testing.T) {
 	if !substituted {
 		t.Fatalf("an engine substitution without new capability confirmation was not reported: %v", res.Uncertainties)
 	}
+	if !res.ModelSwitched {
+		t.Fatal("the engine substitution did not mark the result as switched")
+	}
 	stub.chatBody = answerJSON("intruder-9b", "42")
 	if _, err := adapter.Infer(context.Background(), request()); err == nil {
 		t.Fatal("a foreign engine answer was accepted")
@@ -958,5 +961,71 @@ func TestProbeAllowlistReappliesModelContext(t *testing.T) {
 	}
 	if adapter.Chats() != 0 {
 		t.Fatalf("refused order reached the endpoint: %d chats", adapter.Chats())
+	}
+}
+
+// TestRouteConfirmsItsOutputBound keeps the route output bound a real
+// capability: the adapter reports it, an order above it is refused before the
+// wire and an order within it dispatches with its own cap.
+func TestRouteConfirmsItsOutputBound(t *testing.T) {
+	stub, endpoint := newStub(t)
+	adapter := newTestAdapter(t, endpoint, func(c *Config) { c.MaxOutputTokens = 5 })
+	caps := adapter.Capabilities()
+	if caps.MaxOutputTokens != 5 {
+		t.Fatalf("capabilities = %+v, want the configured output bound 5", caps)
+	}
+	for _, unknown := range caps.Unknown {
+		if unknown == "max_output_tokens" {
+			t.Fatalf("the output bound is claimed, the unknown list must not name it: %v", caps.Unknown)
+		}
+	}
+	big := request()
+	big.MaxOutputTokens = 12
+	_, err := adapter.Infer(context.Background(), big)
+	var perr *provider.Error
+	if !errors.As(err, &perr) || perr.Code != provider.CodeInvalidRequest {
+		t.Fatalf("err = %v, want an invalid request", err)
+	}
+	if perr.Sent {
+		t.Fatalf("the refusal must be before the wire: %+v", perr)
+	}
+	if probes, chats := stub.counts(); chats != 0 {
+		t.Fatalf("the endpoint received %d chat requests (probes %d)", chats, probes)
+	}
+	// A request that a route without a confirmed bound would accept stays
+	// acceptible: the bound only exists when the configuration states it.
+	plain := newTestAdapter(t, endpoint, nil)
+	if caps := plain.Capabilities(); caps.MaxOutputTokens != 0 {
+		t.Fatalf("unbounded route reports %d, want 0", caps.MaxOutputTokens)
+	}
+}
+
+// TestEngineAnswerBeyondTheConfirmedLimitFails keeps the adapter from
+// silently completing an engine answer that reports more output than the
+// confirmed route limit allows. The reported tokens are booked with the
+// failure instead of being presented as a complete answer.
+func TestEngineAnswerBeyondTheConfirmedLimitFails(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"stop",` +
+		`"message":{"role":"assistant","content":"a very long answer"}}],` +
+		`"usage":{"prompt_tokens":31,"completion_tokens":12}}`
+	adapter := newTestAdapter(t, endpoint, func(c *Config) { c.MaxOutputTokens = 5 })
+	small := request()
+	small.MaxOutputTokens = 5
+	res, err := adapter.Infer(context.Background(), small)
+	if err == nil {
+		t.Fatalf("an engine answer beyond the confirmed limit completed: %+v", res)
+	}
+	var perr *provider.Error
+	if !errors.As(err, &perr) || perr.Code != provider.CodeInvalidResponse {
+		t.Fatalf("err = %v, want an invalid response contract failure", err)
+	}
+	if perr.Usage == nil || perr.Usage.OutputTokens == nil || *perr.Usage.OutputTokens != 12 {
+		t.Fatalf("the reported tokens must be booked with the failure: %+v", perr.Usage)
+	}
+	// The same engine answer is fine for a route without a confirmed bound.
+	plain := newTestAdapter(t, endpoint, nil)
+	if _, err := plain.Infer(context.Background(), request()); err != nil {
+		t.Fatalf("an unbounded route must accept the answer: %v", err)
 	}
 }

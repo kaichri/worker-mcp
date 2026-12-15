@@ -30,7 +30,7 @@ func routeEnv(baseURL string) map[string]string {
 		"WORKER_ROUTE_BASALT_BASE_URL":          baseURL,
 		"WORKER_ROUTE_BASALT_MODEL":             "basalt-1",
 		"WORKER_ROUTE_BASALT_CONTEXT_TOKENS":    "262144",
-		"WORKER_ROUTE_BASALT_MAX_OUTPUT_TOKENS": "4096",
+		"WORKER_ROUTE_BASALT_MAX_OUTPUT_TOKENS": "2048",
 		"WORKER_ROUTE_SLOT_KIND":                "local",
 		"WORKER_ROUTE_SLOT_BASE_URL":            baseURL,
 		"WORKER_ROUTE_SLOT_MODEL":               "slot-1",
@@ -215,7 +215,7 @@ func TestRetireGraceCoversMaxOrder(t *testing.T) {
 func TestSchemaFollowsDynamicLimitChange(t *testing.T) {
 	h := newHarness(t, map[string]string{})
 	synced := make(chan struct{}, 1)
-	h.service.SetSchemaSync(func() { synced <- struct{}{} })
+	h.service.SetSchemaSync(func(OrderBounds) { synced <- struct{}{} })
 	before := string(h.exec.InputSchema())
 	if !strings.Contains(before, `"maximum":2048`) {
 		t.Fatalf("schema before the change lacks the start maximum: %s", before)

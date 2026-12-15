@@ -535,7 +535,13 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 			stored = resp.JSON()
 		}
 		settle.Response = stored
-		s.settle(outcome.AttemptPK, settle)
+		// A settlement failure after dispatch leaves the attempt open in the
+		// ledger; the client answer must not present a silently unsettled
+		// booking as a clean failure.
+		if serr := s.settle(outcome.AttemptPK, settle); serr != nil {
+			resp.Uncertainties = append(resp.Uncertainties,
+				"billing not settled: the attempt stays open in the ledger")
+		}
 		return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 	}
 
@@ -569,7 +575,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if result.Usage.OutputTokens == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "output_tokens: unknown")
 	}
-	code := classifyResult(&resp, provider.CapabilitiesOf(prov).FinishReasons)
+	code := classifyResult(&resp, provider.CapabilitiesOf(prov).FinishReasons, result.ModelSwitched)
 	if quotaNote != "" {
 		resp.Uncertainties = append(resp.Uncertainties, quotaNote)
 	}
@@ -652,13 +658,23 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		}
 	}
 	settle.Response = resp.JSON()
-	s.settle(outcome.AttemptPK, settle)
+	// A settlement failure after dispatch leaves the attempt open in the
+	// ledger: the answer stays complete, but the billing gap is named, so no
+	// reader mistakes an unsettled attempt for a booked one.
+	if serr := s.settle(outcome.AttemptPK, settle); serr != nil {
+		resp.Uncertainties = append(resp.Uncertainties,
+			"billing not settled: the attempt stays open in the ledger")
+	}
 	return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 }
 
-func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) string {
+func classifyResult(resp *Response, finish map[string]provider.FinishSemantics, modelSwitched bool) string {
 	// Only a finish reason the route proves distinct may yield "complete". An
 	// undeclared or ambiguous mapping keeps the answer as an unconfirmed draft.
+	// The same holds when the endpoint answered with another allowed model than
+	// the probed one: the route's finish semantics were confirmed for the
+	// requested model only, so the switching answer's completion state is not
+	// proven and the answer stays a draft.
 	semantics := provider.Capabilities{FinishReasons: finish}.ReasonSemantics
 	var code, detail string
 	switch {
@@ -666,7 +682,7 @@ func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) 
 		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated, "output limit reached"
 	case resp.FinishReason != "stop":
 		resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed, "provider did not confirm a complete answer"
-	case semantics(resp.FinishReason) != provider.FinishDistinct:
+	case semantics(resp.FinishReason) != provider.FinishDistinct || modelSwitched:
 		if strings.TrimSpace(resp.Result) == "" {
 			// An empty answer on an ambiguous route is indistinguishable from
 			// budget exhaustion and is treated as truncated.
@@ -676,8 +692,13 @@ func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) 
 			resp.Draft = resp.Result
 			resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed,
 				"provider reported stop on a route where completion is not confirmed"
-			resp.Uncertainties = append(resp.Uncertainties,
-				`finish_reason "stop" is not confirmed on this route; the answer is only a draft`)
+			if modelSwitched {
+				resp.Uncertainties = append(resp.Uncertainties,
+					`finish_reason "stop" came from another model than requested; the completion state is not confirmed for this order`)
+			} else {
+				resp.Uncertainties = append(resp.Uncertainties,
+					`finish_reason "stop" is not confirmed on this route; the answer is only a draft`)
+			}
 		}
 	case strings.TrimSpace(resp.Result) == "":
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is empty"
@@ -848,7 +869,7 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 		if slices.Contains(resp.Uncertainties, "output truncated at max_output_tokens") {
 			resp.FinishReason = "length"
 		}
-		classifyResult(&resp, nil)
+		classifyResult(&resp, nil, false)
 	}
 	return resp
 }
@@ -879,13 +900,15 @@ func (s *Service) releaseUnsent(ctx context.Context, in policy.Input, attemptPK 
 	return resp, true
 }
 
-func (s *Service) settle(attemptPK int64, in ledger.SettleInput) {
+func (s *Service) settle(attemptPK int64, in ledger.SettleInput) error {
 	in.AttemptPK = attemptPK
 	ctx, cancel := s.settleCtx()
 	defer cancel()
-	if err := s.cfg.Ledger.Settle(ctx, in); err != nil && s.cfg.Logger != nil {
+	err := s.cfg.Ledger.Settle(ctx, in)
+	if err != nil && s.cfg.Logger != nil {
 		s.cfg.Logger.Error("settlement failed", "attempt", attemptPK, "state", in.State, "error", err)
 	}
+	return err
 }
 
 func (s *Service) elapsed(start time.Time) int64 {

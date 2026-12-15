@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -206,7 +207,7 @@ func TestFinishShutdownSettlesAnOrderThatWasAlreadySent(t *testing.T) {
 		t.Fatalf("the order was not sent: state %q", state)
 	}
 
-	finishShutdown(logger, svc, pl)
+	finishShutdown(logger, svc, func() *pool.Pool { return pl })
 	// main returns here, so the deferred close of the ledger follows at once.
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -348,5 +349,64 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 	defer mu.Unlock()
 	if chats["basalt"] != 1 || chats["maya"] != 2 {
 		t.Fatalf("chat counts = %v", chats)
+	}
+}
+
+// TestWriteDeadlineMarginFollowsTheCommittedTimeout keeps the listener wiring
+// honest: the callback that a committed timeout change installs stores the
+// committed maximum plus the settlement margin, exactly as the production
+// wiring does.
+func TestWriteDeadlineMarginFollowsTheCommittedTimeout(t *testing.T) {
+	w := &writeDeadliner{}
+	w.set(30 * time.Second)
+	if got := time.Duration(w.marginNS.Load()); got != 30*time.Second+time.Minute {
+		t.Fatalf("write margin = %v, want 1m30s", got)
+	}
+	w.set(180 * time.Second)
+	if got := time.Duration(w.marginNS.Load()); got != 4*time.Minute {
+		t.Fatalf("write margin after the change = %v, want 4m", got)
+	}
+}
+
+// TestWriteDeadlineAdoptionAfterACommittedChange proves the mechanism the
+// dynamic write deadline relies on: the middleware extends the write deadline
+// per request from the atomic margin, so a response that outlives the current
+// margin is cut and after a committed change a request on a new connection
+// completes. The server-level deadline stays untouched in this probe; the
+// stored margin is the only one, exactly as the per-request extension decides.
+func TestWriteDeadlineAdoptionAfterACommittedChange(t *testing.T) {
+	const slowResponse = 700 * time.Millisecond
+	target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(slowResponse)
+		w.WriteHeader(http.StatusOK)
+	})
+	w := &writeDeadliner{}
+	w.setMargin(100 * time.Millisecond)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: w.middleware(target)}
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// Under the short margin the slow response is cut.
+	cut := &http.Client{Timeout: 5 * time.Second}
+	if resp, err := cut.Get("http://" + listener.Addr().String() + "/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("the slow response was not cut by the short write margin")
+	}
+
+	// The committed change raises the margin; a request on a new connection
+	// completes.
+	w.setMargin(5 * time.Second)
+	fresh := &http.Client{Timeout: 5 * time.Second}
+	resp, err := fresh.Get("http://" + listener.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("the slow response failed under the raised margin: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 }

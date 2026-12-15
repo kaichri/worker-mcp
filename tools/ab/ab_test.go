@@ -244,3 +244,47 @@ func TestJSONOutputIsStable(t *testing.T) {
 		}
 	}
 }
+
+// TestRejectedBIsNotEconomicallyValid keeps the economic statement honest: a
+// delegation run whose B side was rejected or broke is not a proof of
+// savings, however good the token ratio looks (review F9).
+func TestRejectedBIsNotEconomicallyValid(t *testing.T) {
+	records := mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":1000,"master_output_tokens":500,"quality_score":5,"quality_min":3,"accepted":true}
+{"pair_id":"p1","variant":"B","delegation_eligible":true,"delegated":true,"master_input_tokens":300,"master_output_tokens":200,"quality_score":5,"quality_min":3,"accepted":false,"worker_orders":1,"worker_results_total":1,"worker_results_accepted":0}
+`)
+	s := evaluate(records)
+	if s.SavingsEconomicallyValid {
+		t.Fatalf("an accepted A with a rejected B was reported economically valid: %+v", s)
+	}
+	out := s.Text()
+	if !strings.Contains(out, "acceptance deficit") {
+		t.Errorf("the text output does not name the acceptance deficit: %s", out)
+	}
+}
+
+// TestUnpairedBChangesNoPairValues keeps single-sided B records a diagnosis:
+// they enter no acceptance count, no worker outcome, no duration average and
+// no measurable pair.
+func TestUnpairedBChangesNoPairValues(t *testing.T) {
+	complete := mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":1000,"master_output_tokens":500,"master_duration_s":300,"master_correction_min":20,"quality_score":4,"quality_min":3,"accepted":true}
+{"pair_id":"p1","variant":"B","delegation_eligible":true,"delegated":true,"master_input_tokens":300,"master_output_tokens":200,"master_duration_s":180,"master_correction_min":10,"worker_orders":1,"worker_results_total":1,"worker_results_accepted":1,"quality_score":4,"quality_min":3,"accepted":true}
+`)
+	base := evaluate(complete)
+	orphan := mustParse(t, `{"pair_id":"p9","variant":"B","delegation_eligible":true,"delegated":true,"master_input_tokens":10,"master_output_tokens":5,"master_duration_s":2000,"worker_orders":1,"worker_results_total":0,"quality_score":5,"quality_min":3,"accepted":true}
+`)
+	withOrphan := evaluate(append(append([]Record{}, complete...), orphan...))
+	if withOrphan.UnpairedB != 1 {
+		t.Errorf("unpaired B = %d, want 1", withOrphan.UnpairedB)
+	}
+	if withOrphan.AcceptedB != base.AcceptedB || withOrphan.WorkerResults != base.WorkerResults ||
+		withOrphan.DelegationRate != base.DelegationRate {
+		t.Errorf("pair statistics changed: %+v vs %+v", withOrphan, base)
+	}
+	if (base.DurationB == nil) != (withOrphan.DurationB == nil) ||
+		(base.DurationB != nil && *base.DurationB != *withOrphan.DurationB) {
+		t.Errorf("duration average changed: %v vs %v", base.DurationB, withOrphan.DurationB)
+	}
+	if withOrphan.NetSavingsPercent == nil || *withOrphan.NetSavingsPercent != *base.NetSavingsPercent {
+		t.Errorf("net savings changed: %v vs %v", withOrphan.NetSavingsPercent, base.NetSavingsPercent)
+	}
+}

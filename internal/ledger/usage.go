@@ -8,12 +8,15 @@ import (
 	"time"
 )
 
-// Event kinds of the event table.
+// Event kinds of the event table. EventConfigApplyFailed documents an apply
+// whose audit event was written but which then failed to commit, so the trail
+// never presents a failed configuration change as applied.
 const (
-	EventAudit         = "audit"
-	EventRejected      = "rejected"
-	EventDuplicate     = "duplicate"
-	EventConfigApplied = "config_applied"
+	EventAudit             = "audit"
+	EventRejected          = "rejected"
+	EventDuplicate         = "duplicate"
+	EventConfigApplied     = "config_applied"
+	EventConfigApplyFailed = "config_apply_failed"
 )
 
 // EventInput is one recorded event. Detail carries a JSON document, for audits

@@ -32,23 +32,24 @@ var version = "unknown"
 
 // Service owns the effective configuration and applies updates atomically.
 type Service struct {
-	mu          sync.Mutex
-	base        func(string) string
-	file        *fileStore
-	overrides   map[string]string
-	revision    int64
-	effective   config.Config
-	execute     *execute.Service
-	pool        *pool.Pool
-	ledger      *ledger.Ledger
-	logger      *slog.Logger
-	now         func() time.Time
-	blockSrc    func(ctx context.Context) (map[pool.BlockKey]string, error)
-	poolCtx     context.Context
-	cancelRun   context.CancelFunc
-	reuse       map[string]provider.Provider
-	retireAfter time.Duration
-	schemaSync  func()
+	mu              sync.Mutex
+	base            func(string) string
+	file            *fileStore
+	overrides       map[string]string
+	revision        int64
+	effective       config.Config
+	execute         *execute.Service
+	pool            *pool.Pool
+	ledger          *ledger.Ledger
+	logger          *slog.Logger
+	now             func() time.Time
+	blockSrc        func(ctx context.Context) (map[pool.BlockKey]string, error)
+	poolCtx         context.Context
+	cancelRun       context.CancelFunc
+	reuse           map[string]provider.Provider
+	retireAfter     time.Duration
+	schemaSync      func(OrderBounds)
+	httpTimeoutSync func(time.Duration)
 }
 
 // Config builds the service. The caller passes the running pool, the
@@ -117,11 +118,24 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 
 // SetSchemaSync registers the callback that re-registers the advertised order
 // schema after a committed configuration change. The transport server owns
-// the registration; the admin service only calls it.
-func (s *Service) SetSchemaSync(fn func()) {
+// the registration; the admin service only calls it. The callback receives
+// the sizing bounds of the committed configuration: it runs while the admin
+// mutex is still held, so it must not query the service itself.
+func (s *Service) SetSchemaSync(fn func(OrderBounds)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.schemaSync = fn
+}
+
+// SetHTTPTimeoutSync registers the callback that mirrors a committed maximum
+// timeout change into the listener's write deadline. The callback runs while
+// the admin mutex is still held; it must not block. Connections that are
+// already in flight keep their deadline; connections accepted afterwards
+// adopt the new bound.
+func (s *Service) SetHTTPTimeoutSync(fn func(maxTimeout time.Duration)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.httpTimeoutSync = fn
 }
 
 // StatusRequest selects the view of one status call.
@@ -212,8 +226,11 @@ type OrderSuitability struct {
 // as the execution path would: the profile default output bound, the standard
 // quality and the synthetic data class apply whenever the caller omitted the
 // field. The hypothetical task and context bytes become text of the same
-// length so that the sizing filter sees the same volume. Status and precheck
-// share this derivation; a divergence from the execution path is a defect.
+// length so that the sizing filter sees the same volume; the lengths are
+// clamped to the global limits, because a value beyond them is refused by
+// orderViolations before any route is evaluated and no text of that size is
+// ever synthesized. Status and precheck share this derivation; a divergence
+// from the execution path is a defect.
 func suitabilityInput(order *StatusOrder, cfg config.Config) policy.Input {
 	input := policy.Input{
 		Profile:           order.Profile,
@@ -236,13 +253,95 @@ func suitabilityInput(order *StatusOrder, cfg config.Config) policy.Input {
 	if input.DataClass == "" {
 		input.DataClass = policy.DataSynthetic
 	}
-	if order.TaskLength > 0 {
-		input.Task = strings.Repeat("x", order.TaskLength)
+	taskLen, ctxLen := order.TaskLength, order.ContextLength
+	if taskLen > cfg.Limits.MaxTaskBytes {
+		taskLen = cfg.Limits.MaxTaskBytes
 	}
-	if order.ContextLength > 0 {
-		input.Context = strings.Repeat("x", order.ContextLength)
+	if ctxLen > cfg.Limits.MaxContextBytes {
+		ctxLen = cfg.Limits.MaxContextBytes
+	}
+	if taskLen > 0 {
+		input.Task = strings.Repeat("x", taskLen)
+	}
+	if ctxLen > 0 {
+		input.Context = strings.Repeat("x", ctxLen)
 	}
 	return input
+}
+
+// orderViolations validates a hypothetical order against the global limits
+// exactly as the execution path refuses the real order before any selection:
+// an output bound beyond the global maximum and a task or context size beyond
+// the global body limits make the order unevaluatable. The reason names match
+// the route reasons of the suitability answer.
+func orderViolations(order *StatusOrder, cfg config.Config) []string {
+	var out []string
+	if order.MaxOutputTokens < 0 || order.MaxOutputTokens > cfg.Limits.MaxOutputTokens {
+		out = append(out, "max_output_tokens")
+	}
+	if order.TaskLength < 0 || order.TaskLength > cfg.Limits.MaxTaskBytes {
+		out = append(out, "task_length")
+	}
+	if order.ContextLength < 0 || order.ContextLength > cfg.Limits.MaxContextBytes {
+		out = append(out, "context_length")
+	}
+	return out
+}
+
+// applyOrderViolations marks every route ineligible when the hypothetical
+// order would be refused by the global limits before any selection, the same
+// refusal the execution path issues. The selection would never see the order,
+// so no route is selected.
+func applyOrderViolations(suitability []pool.Suitability, violations []string) {
+	if len(violations) == 0 {
+		return
+	}
+	for i := range suitability {
+		suitability[i].Reasons = append(suitability[i].Reasons, violations...)
+		suitability[i].Eligible = false
+		suitability[i].Selected = false
+	}
+}
+
+// evaluateOrder is the one derivation Status and Precheck share: validate the
+// hypothetical order against the global limits, then evaluate the pool with
+// the same input the execution path would build. The violations are appended
+// to every route so that a refused order is never reported as selectable.
+func evaluateOrder(order *StatusOrder, cfg config.Config, pl *pool.Pool) []pool.Suitability {
+	violations := orderViolations(order, cfg)
+	suitable := pl.Suitability(suitabilityInput(order, cfg))
+	applyOrderViolations(suitable, violations)
+	return suitable
+}
+
+// OrderBounds carries the sizing bounds of the public order contract: the
+// order cap and the task and context sizes that the server enforces.
+type OrderBounds struct {
+	TaskBytes       int
+	ContextBytes    int
+	MaxOutputTokens int
+}
+
+// OrderBounds reports the sizing bounds of the effective configuration, so
+// that the tool schemas can carry the enforced maximums and follow a
+// committed limit change.
+func (s *Service) OrderBounds() OrderBounds {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return OrderBounds{
+		TaskBytes:       s.effective.Limits.MaxTaskBytes,
+		ContextBytes:    s.effective.Limits.MaxContextBytes,
+		MaxOutputTokens: s.effective.Limits.MaxOutputTokens,
+	}
+}
+
+// CurrentPool returns the route pool the runtime currently serves orders
+// from: the start pool, or the pool a committed apply installed. The
+// shutdown closes exactly this pool, not a superseded one.
+func (s *Service) CurrentPool() *pool.Pool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pool
 }
 
 // Status builds the management status. It reads the pool snapshot, the
@@ -256,6 +355,12 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (*StatusRespons
 	s.mu.Unlock()
 
 	snapshot := pl.Snapshot()
+	blocks := map[pool.BlockKey]string{}
+	if s.blockSrc != nil {
+		if fetched, err := s.blockSrc(ctx); err == nil {
+			blocks = fetched
+		}
+	}
 	out := &StatusResponse{
 		Version:     version,
 		Accepting:   s.execute.Accepting(),
@@ -279,13 +384,21 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (*StatusRespons
 		rs := RouteStatus{
 			Name: st.Route, Provider: st.Provider, Model: st.Model,
 			Pool: st.Pool, Quality: st.Quality, Priority: st.Priority,
-			Available: st.Available, Known: st.Known, Detail: st.Detail,
+			CostRank:  routeCostRank(cfg, st.Route),
+			Available: st.Available, Known: st.Known, Blocked: st.Blocked, Detail: st.Detail,
 			CheckedAt: st.CheckedAt, Quota: st.Quota,
 		}
 		if st.Provider == "qoder" {
 			rs.Cloud = true
 		} else {
 			rs.Cloud = routeCloud(cfg, st.Route)
+		}
+		// A blocked route shows its block reason, not the probe detail: the
+		// reason is the operator-visible answer to "why is this route dark".
+		if rs.Blocked {
+			if reason, blocked := blocks[pool.BlockKey{Provider: st.Provider, Model: st.Model}]; blocked {
+				rs.Detail = reason
+			}
 		}
 		if loaded, runtime, probed := s.localState(st.Route, st.Provider); loaded != "" || runtime != "" {
 			rs.LoadedModel, rs.Runtime, rs.ProbedContext = loaded, runtime, probed
@@ -309,10 +422,10 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (*StatusRespons
 		s.logger.Warn("month aggregate failed", "error", err)
 	}
 	if req.Order != nil {
-		input := suitabilityInput(req.Order, cfg)
+		input := *req.Order
 		out.Order = &OrderSuitability{
-			Input:  *req.Order,
-			Routes: pl.Suitability(input),
+			Input:  input,
+			Routes: evaluateOrder(&input, cfg, pl),
 		}
 	}
 	return out, nil

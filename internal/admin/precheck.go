@@ -43,9 +43,13 @@ type PrecheckRoute struct {
 	Capabilities *CapabilityView `json:"capabilities,omitempty"`
 }
 
-// PrecheckLimits carries only the sizing limits of the public order contract.
+// PrecheckLimits carries the sizing bounds of the public order contract: the
+// order cap and the task and context sizes that the server enforces, so that
+// a caller can size its order without a rejected attempt.
 type PrecheckLimits struct {
 	MaxOutputTokens  int `json:"max_output_tokens"`
+	MaxTaskBytes     int `json:"max_task_bytes"`
+	MaxContextBytes  int `json:"max_context_bytes"`
 	MaxTimeoutMS     int `json:"max_timeout_ms"`
 	DefaultTimeoutMS int `json:"default_timeout_ms"`
 }
@@ -98,6 +102,8 @@ func (s *Service) Precheck(ctx context.Context, req PrecheckRequest) (*PrecheckR
 		Routes:      make([]PrecheckRoute, 0, len(snapshot)),
 		Limits: PrecheckLimits{
 			MaxOutputTokens:  cfg.Limits.MaxOutputTokens,
+			MaxTaskBytes:     cfg.Limits.MaxTaskBytes,
+			MaxContextBytes:  cfg.Limits.MaxContextBytes,
 			MaxTimeoutMS:     cfg.Limits.MaxTimeoutMS,
 			DefaultTimeoutMS: cfg.Limits.DefaultTimeoutMS,
 		},
@@ -119,8 +125,7 @@ func (s *Service) Precheck(ctx context.Context, req PrecheckRequest) (*PrecheckR
 	}
 	if req.Order != nil {
 		order := *req.Order
-		input := suitabilityInput(&order, cfg)
-		suitability := pl.Suitability(input)
+		suitability := evaluateOrder(&order, cfg, pl)
 		projected := make([]PrecheckSuitability, 0, len(suitability))
 		for _, item := range suitability {
 			projected = append(projected, PrecheckSuitability{

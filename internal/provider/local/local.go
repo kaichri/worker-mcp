@@ -65,8 +65,13 @@ type Config struct {
 	Model string
 	// Models is the allowlist for endpoints that change engines. The order is
 	// the deterministic preference when several allowed models are loaded.
-	Models                  []string
-	ContextTokens           int
+	Models        []string
+	ContextTokens int
+	// MaxOutputTokens is the largest output the route is confirmed to deliver,
+	// exactly as the operator configured it. Zero means the bound is not
+	// claimed: the selection treats the route as unconstrained and the adapter
+	// forwards the order cap unchanged.
+	MaxOutputTokens         int
 	ReasoningEffort         string
 	AllowedReasoningEfforts []string
 	CallTimeout             time.Duration
@@ -127,6 +132,9 @@ func New(cfg Config) (*Adapter, error) {
 	}
 	if cfg.ContextTokens < 1 {
 		return nil, errors.New("local: context tokens must be positive")
+	}
+	if cfg.MaxOutputTokens < 0 {
+		return nil, errors.New("local: output tokens must not be negative")
 	}
 	cfg.ReasoningEffort = strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
 	if cfg.ReasoningEffort != "" && !SupportsReasoningEffort(cfg.ReasoningEffort) {
@@ -237,6 +245,7 @@ func (a *Adapter) Capabilities() provider.Capabilities {
 			"length": provider.FinishDistinct,
 		},
 		ContextTokens:       a.effectiveContext(),
+		MaxOutputTokens:     a.cfg.MaxOutputTokens,
 		ReasoningEfforts:    slices.Clone(a.cfg.AllowedReasoningEfforts),
 		ReportsInputTokens:  true,
 		ReportsOutputTokens: true,
@@ -480,6 +489,14 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "reasoning_effort",
 			Detail: "effort is not enabled for this route"}
 	}
+	// A confirmed route bound is a real limit, not a soft hint: an order above
+	// it never reaches the endpoint, exactly as the sibling cloud adapters
+	// refuse an out-of-range output bound. The selection already excludes the
+	// route for dynamic orders; this guard covers the pinned path.
+	if a.cfg.MaxOutputTokens > 0 && req.MaxOutputTokens > a.cfg.MaxOutputTokens {
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "output",
+			Detail: "order exceeds the confirmed output limit of the route"}
+	}
 	requestedModel := a.currentModel()
 	encoded, err := json.Marshal(a.payload(req, requestedModel))
 	if err != nil {
@@ -563,6 +580,14 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(parsed.Choices) != 1 {
 		return failure(provider.CodeInvalidResponse, "engine", "expected exactly one choice")
 	}
+	// An engine that reports more output than the confirmed route limit allows
+	// has broken the declared contract. The answer stays a failure with its
+	// reported tokens booked; the result is never presented as complete.
+	if a.cfg.MaxOutputTokens > 0 && res.Usage.OutputTokens != nil &&
+		*res.Usage.OutputTokens > int64(a.cfg.MaxOutputTokens) {
+		return failure(provider.CodeInvalidResponse, "engine",
+			"engine reported more output tokens than the confirmed route limit allows")
+	}
 	choice := parsed.Choices[0]
 	if len(choice.Message.ToolCalls) > 0 && string(choice.Message.ToolCalls) != "null" {
 		return failure(provider.CodeUnexpectedAction, "engine", "tool call in response")
@@ -571,6 +596,7 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return failure(provider.CodeModelMismatch, "model", "endpoint answered with another model")
 	}
 	if parsed.Model != requestedModel {
+		res.ModelSwitched = true
 		res.Uncertainties = append(res.Uncertainties,
 			"endpoint answered with another allowed model than requested; its capability bounds were not confirmed for this order")
 	}

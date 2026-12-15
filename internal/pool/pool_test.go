@@ -182,6 +182,22 @@ func TestSelectSkipsBlockedRoutes(t *testing.T) {
 	if _, _, err := pl.SelectOrder(context.Background(), pinned); !errors.Is(err, pool.ErrNoRoute) {
 		t.Fatalf("pinned blocked selection must be refused: err = %v", err)
 	}
+	// The suitability view reports the same refusal with its reason. A pinned
+	// profile lists every route; only the pinned route is evaluated, the rest
+	// carry unknown_profile.
+	suit := pl.Suitability(pinned)
+	var basalt *pool.Suitability
+	for i := range suit {
+		if suit[i].Route == "basalt" {
+			basalt = &suit[i]
+		}
+	}
+	if basalt == nil || basalt.Eligible {
+		t.Fatalf("pinned blocked suitability for basalt = %+v", suit)
+	}
+	if !reasonHas(basalt.Reasons, "blocked") {
+		t.Fatalf("reasons = %v, want blocked", basalt.Reasons)
+	}
 }
 
 // TestSelectFiltersByContract covers the capability based filters: quality
@@ -521,10 +537,12 @@ func (s *downStub) Quota(context.Context) (provider.QuotaState, error) {
 	return provider.QuotaState{}, errors.New("host is off")
 }
 
-// TestPinnedSelectionIgnoresDynamicFilters keeps the boundary: a pinned route
-// skips health, quality and sizing filters, while cloud permission, explicit
-// data class and blocks are still enforced.
-func TestPinnedSelectionIgnoresDynamicFilters(t *testing.T) {
+// TestPinnedSelectionSkipsTierFiltersNotFreshHealth keeps the boundary of the
+// review fix: a pinned route skips the tier filters (quality, sizing, effort,
+// pool membership) and the stale-health guess, but a fresh report of
+// unavailability is not a filter the pinned path may promise past: the route
+// would fail its own pre-flight and the reservation would be broken anyway.
+func TestPinnedSelectionSkipsTierFiltersNotFreshHealth(t *testing.T) {
 	down := &stub{name: "basalt", fail: true}
 	pl, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityHigh, down)},
@@ -540,8 +558,12 @@ func TestPinnedSelectionIgnoresDynamicFilters(t *testing.T) {
 	pinned := order(policy.QualityLow, "high")
 	pinned.Profile = "basalt"
 	pinned.MaxOutputTokens = 4096
-	if _, info, err := pl.SelectOrder(context.Background(), pinned); err != nil || info.Route != "basalt" {
-		t.Fatalf("pinned selection must not apply dynamic filters: %v, %v", info, err)
+	if _, _, err := pl.SelectOrder(context.Background(), pinned); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("a pinned route with a fresh negative probe was selected: err = %v", err)
+	}
+	suit := pl.Suitability(pinned)
+	if len(suit) != 1 || suit[0].Eligible || suit[0].Selected || !reasonHas(suit[0].Reasons, "unavailable") {
+		t.Fatalf("suitability must mirror the selection: %+v", suit)
 	}
 }
 
@@ -916,4 +938,62 @@ func TestSuitabilitySelectionAgreement(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPinnedUnavailableRouteIsRefusedAndReported keeps the pinned resolution
+// from promising what the execute path cannot serve: a route whose last probe
+// freshly failed is reported ineligible with the unavailable reason, and the
+// pinned selection refuses it instead of reserving and failing at the
+// pre-flight. A stale negative state stays eligible: the per-order pre-flight
+// verifies it, exactly as the dynamic tier does.
+func TestPinnedUnavailableRouteIsRefusedAndReported(t *testing.T) {
+	down := &stub{name: "basalt", fail: true}
+	pl, err := pool.New(pool.Config{
+		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, down)},
+		DefaultProfile: "default",
+		Probe: func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+			return r.Provider.Quota(ctx)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+
+	in := order(policy.QualityStandard, "")
+	in.Profile = "basalt"
+	suit := pl.Suitability(in)
+	if len(suit) != 1 {
+		t.Fatalf("suitability covers %d routes, want 1", len(suit))
+	}
+	s := suit[0]
+	if s.Available || s.Stale {
+		t.Fatalf("a fresh failing probe must be unavailable and not stale: %+v", s)
+	}
+	if s.Eligible || s.Selected {
+		t.Fatalf("a freshly unavailable pinned route must be ineligible: %+v", s)
+	}
+	if !reasonHas(s.Reasons, "unavailable") {
+		t.Fatalf("reasons = %v, want unavailable", s.Reasons)
+	}
+	if _, _, err := pl.SelectOrder(context.Background(), in); err == nil {
+		t.Fatal("the pinned selection accepted a freshly unavailable route")
+	}
+
+	// A recovered route is eligible again.
+	down.fail = false
+	pl.ProbeAll(context.Background())
+	if _, _, err := pl.SelectOrder(context.Background(), in); err != nil {
+		t.Fatalf("a recovered pinned route must be selectable again: %v", err)
+	}
+}
+
+// reasonHas reports whether a suitability reason list carries the reason.
+func reasonHas(reasons []string, want string) bool {
+	for _, r := range reasons {
+		if r == want {
+			return true
+		}
+	}
+	return false
 }

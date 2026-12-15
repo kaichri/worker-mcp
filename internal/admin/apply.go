@@ -22,6 +22,11 @@ import (
 // qoderClient aliases the client type for the retune step.
 type qoderClient = qoderclient.Client
 
+// auditTimeout bounds the audit event write of one apply. It is independent
+// of the caller's deadline: a slow ledger must not turn a configuration
+// change into an unaudited one.
+const auditTimeout = 30 * time.Second
+
 // UpdateError is the structured failure of one update attempt.
 type UpdateError struct {
 	Code   string   `json:"code"`
@@ -57,6 +62,11 @@ const maxReleaseLength = 512
 // Apply runs one update. It is serialized against other updates; orders keep
 // running against the configuration they started with.
 func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (*UpdateResponse, error) {
+	// A cancelled request must never reach a state change: the audit event and
+	// the runtime swap would run against a context that is already dead.
+	if err := ctx.Err(); err != nil {
+		return nil, &UpdateError{Code: CodeCancelled, Detail: "request context is already cancelled"}
+	}
 	if req.Kind != "provider_update" && req.Kind != "config_update" {
 		return nil, &UpdateError{Code: CodeInvalidField, Detail: "kind must be provider_update or config_update"}
 	}
@@ -98,7 +108,11 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		}
 		switch {
 		case !ok:
-			return nil, &UpdateError{Code: CodeInvalidField, Detail: key + " is not a configuration field of this server"}
+			detail := key + " is not a configuration field of this server"
+			if canonical, found := effectiveRouteKey(key, cfg); found {
+				detail = key + " is not read by this server; the effective key is " + canonical
+			}
+			return nil, &UpdateError{Code: CodeInvalidField, Detail: detail}
 		case !dynamic:
 			if route != "" {
 				restartRequired = append(restartRequired, fmt.Sprintf("%s (route %s, kind %s)", key, route, kind))
@@ -112,9 +126,20 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 			Detail: "these fields need a server restart; the patch was not applied", Fields: restartRequired}
 	}
 
-	previous := make(map[string]string, len(s.overrides))
-	for k, v := range s.overrides {
-		previous[k] = v
+	// The persisted file is read before the merge, so an override that another
+	// process wrote since the last apply is carried forward instead of being
+	// silently overwritten. Its revision is the concurrency token of the save.
+	var file *overrideFile
+	if s.file != nil {
+		loaded, err := s.file.load()
+		if err != nil {
+			return nil, &UpdateError{Code: CodeUnavailable, Detail: err.Error()}
+		}
+		file = &loaded
+	}
+	previous := s.overrides
+	if file != nil {
+		previous = file.Overrides
 	}
 	merged := mergeOverrides(previous, req.Patch)
 	newCfg, err := config.Load(overlayGet(merged, s.base))
@@ -143,15 +168,38 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
 
-	// Persist before the swap: a failed persistence aborts the apply with the
-	// running state untouched.
-	if s.file != nil {
-		file, err := s.file.load()
-		if err != nil {
-			return nil, &UpdateError{Code: CodeUnavailable, Detail: err.Error()}
+	// The audit event is written with its own context before any state
+	// changes: a configuration change is never committed without its audit
+	// record, and a dead request context cannot swallow the record. A failed
+	// audit aborts the apply with the running state untouched; the residue is
+	// at most an audit event for an apply that was then refused by the
+	// persistence or the swap, which the error response and the server log
+	// report.
+	changes := map[string]string{}
+	for _, key := range sortedKeys(req.Patch) {
+		before, hadOverride := previous[key]
+		if !hadOverride {
+			before = s.base(key)
 		}
+		after := req.Patch[key]
+		if after == "" {
+			after = s.base(key)
+		}
+		changes[key] = formatChange(key, before, after)
+	}
+	if err := s.recordAudit(client, req, changes, gated, s.revision+1); err != nil {
+		return nil, &UpdateError{Code: CodeAuditFailed,
+			Detail: "audit event not written; the patch was not applied: " + err.Error()}
+	}
+
+	// Persist before the swap: a failed persistence aborts the apply with the
+	// running state untouched. The audit event of this apply is already on
+	// record, so the failure is documented with its own compensating event;
+	// without it the trail would present the refused change as applied.
+	if file != nil {
 		file.Overrides = merged
-		if err := s.file.save(file, client, s.now()); err != nil {
+		if err := s.file.save(*file, client, s.now()); err != nil {
+			s.recordApplyFailure(client, req, s.revision+1, "persistence", err)
 			return nil, &UpdateError{Code: CodeUnavailable, Detail: "config file not written: " + err.Error()}
 		}
 	}
@@ -166,6 +214,7 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		MonthLimitNano:        newCfg.MonthLimitNano,
 		MonthLimitNanoCredits: newCfg.MonthLimitNanoCredits,
 	}); err != nil {
+		s.recordApplyFailure(client, req, s.revision+1, "runtime_swap", err)
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
 	// Only after the commit do the reused qoder clients get their new dynamic
@@ -209,35 +258,46 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		retired = append(retired, old)
 	}
 	s.reuse = nextReuse
+	// The retire grace follows the committed timeout: a replaced provider
+	// must outlast every order that was allowed under the new limits.
+	s.retireAfter = retireGrace
+	if ms := newCfg.Limits.MaxTimeoutMS; ms > 0 {
+		if orderBased := time.Duration(ms)*time.Millisecond + 30*time.Second; orderBased > s.retireAfter {
+			s.retireAfter = orderBased
+		}
+	}
 	if len(retired) > 0 {
-		go func(providers []provider.Provider) {
-			time.Sleep(s.retireAfter)
+		// The grace is captured now, under the admin mutex: the goroutine
+		// reads it without the mutex, so a concurrent apply that moves
+		// s.retireAfter must not race with this read.
+		grace := s.retireAfter
+		go func(providers []provider.Provider, grace time.Duration) {
+			time.Sleep(grace)
 			for _, p := range providers {
 				if closer, ok := p.(interface{ Close() }); ok {
 					closer.Close()
 				}
 			}
-		}(retired)
+		}(retired, grace)
 	}
 
-	changes := map[string]string{}
-	for _, key := range sortedKeys(req.Patch) {
-		before, hadOverride := previous[key]
-		if !hadOverride {
-			before = s.base(key)
-		}
-		after := req.Patch[key]
-		if after == "" {
-			after = s.base(key)
-		}
-		changes[key] = formatChange(key, before, after)
-	}
-	s.recordAudit(ctx, client, req, changes, gated)
 	// The advertised order schema reports the configured limits; after a
 	// committed limit change the tool schema is re-registered so that the
-	// discovery of a connecting client never negotiates a stale bound.
+	// discovery of a connecting client never negotiates a stale bound. The
+	// bounds travel with the callback: it runs under the admin mutex and must
+	// not query the service itself.
 	if s.schemaSync != nil {
-		s.schemaSync()
+		s.schemaSync(OrderBounds{
+			TaskBytes:       newCfg.Limits.MaxTaskBytes,
+			ContextBytes:    newCfg.Limits.MaxContextBytes,
+			MaxOutputTokens: newCfg.Limits.MaxOutputTokens,
+		})
+	}
+	// The listener's write deadline follows the committed maximum timeout, so
+	// a longer order limit does not run into a listener that cuts the answer
+	// short. In-flight connections keep their deadline; new ones adopt it.
+	if s.httpTimeoutSync != nil {
+		s.httpTimeoutSync(time.Duration(newCfg.Limits.MaxTimeoutMS) * time.Millisecond)
 	}
 
 	resp := &UpdateResponse{Status: "ok", Revision: s.revision, Changes: changes}
@@ -265,10 +325,13 @@ func singleProvider(cfg config.Config, routes []pool.Route) provider.Provider {
 	return nil
 }
 
-// recordAudit writes the applied update to the ledger event table. A failed
-// audit write never rolls back the apply; the server log carries the record.
-func (s *Service) recordAudit(ctx context.Context, client string, req UpdateRequest, changes map[string]string, gated []string) {
-	doc := map[string]any{"changes": changes, "kind": req.Kind}
+// recordAudit writes the applied update to the ledger event table. It runs
+// before the state changes on a context of its own, so the record neither
+// blocks on the caller's deadline nor dies with a cancelled request context.
+// A failed write aborts the apply; the change is never committed without its
+// audit record.
+func (s *Service) recordAudit(client string, req UpdateRequest, changes map[string]string, gated []string, revision int64) error {
+	doc := map[string]any{"changes": changes, "kind": req.Kind, "revision": revision}
 	if len(gated) > 0 {
 		doc["operator_release"] = req.Release
 	}
@@ -281,7 +344,33 @@ func (s *Service) recordAudit(ctx context.Context, client string, req UpdateRequ
 		Action: req.Kind, Target: "configuration",
 		Detail: string(raw), Timestamp: s.now(),
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+	defer cancel()
+	return s.ledger.RecordEvent(ctx, event)
+}
+
+// recordApplyFailure documents an apply whose audit event was written but
+// which then failed to commit, at the stage that refused it. The trail must
+// never present a failed configuration change as applied: next to the
+// config_applied record of the attempt stands a config_apply_failed record
+// with the same revision. A compensating write that itself fails is logged
+// loudly; the ledger is then broken anyway and the error response and the
+// server log carry the refusal.
+func (s *Service) recordApplyFailure(client string, req UpdateRequest, revision int64, stage string, cause error) {
+	doc := map[string]any{"committed": false, "revision": revision, "stage": stage, "error": cause.Error()}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		raw = []byte("{}")
+	}
+	event := ledger.EventInput{
+		Kind: ledger.EventConfigApplyFailed, Client: client,
+		Action: req.Kind, Target: "configuration",
+		Detail: string(raw), Timestamp: s.now(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+	defer cancel()
 	if err := s.ledger.RecordEvent(ctx, event); err != nil && s.logger != nil {
-		s.logger.Warn("config audit event failed", "error", err, "changes", changes)
+		s.logger.Error("apply failure event not written; the trail cannot record the refused apply",
+			"stage", stage, "revision", revision, "error", err)
 	}
 }

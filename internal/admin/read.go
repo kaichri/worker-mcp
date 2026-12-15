@@ -205,10 +205,8 @@ func (s *Service) ConfigGet() *ConfigView {
 			if r.Kind == config.RouteKindLocal {
 				view.Models = r.Local.Models
 			}
-			for field, dynamic := range dynamicRouteFields[r.Kind] {
-				if dynamic {
-					view.Dynamic = append(view.Dynamic, field)
-				}
+			if fields, ok := dynamicRouteFields[r.Kind]; ok {
+				view.Dynamic = append(view.Dynamic, fields.canonicalFields()...)
 			}
 			sort.Strings(view.Dynamic)
 			out.Routes = append(out.Routes, view)

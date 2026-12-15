@@ -40,8 +40,16 @@ func LoadStartup(cfg config.Config, getenv func(string) string) (*Startup, error
 		return st, nil
 	}
 	for _, key := range sortedKeys(file.Overrides) {
-		if _, _, _, ok := classifyKey(key, cfg); !ok {
+		_, _, dynamic, ok := classifyKey(key, cfg)
+		if !ok {
 			return nil, fmt.Errorf("persisted configuration: %s is not a configuration field of this server", key)
+		}
+		// Apply stores only runtime-applyable keys; a restart-required key in
+		// the file means the file was written by something else — provider
+		// identity, network path or a credential key. The startup refuses it
+		// instead of silently carrying a secret or an identity change.
+		if !dynamic {
+			return nil, fmt.Errorf("persisted configuration: %s is not a runtime-applyable field; the file was not written by this server", key)
 		}
 	}
 	merged := overlayGet(file.Overrides, getenv)

@@ -388,7 +388,8 @@ func TestPrecheckIsBoundedAndSeparatelyScoped(t *testing.T) {
 		t.Fatalf("precheck limits missing: %s", text)
 	}
 	for key := range limits {
-		if key != "max_output_tokens" && key != "max_timeout_ms" && key != "default_timeout_ms" {
+		if key != "max_output_tokens" && key != "max_timeout_ms" && key != "default_timeout_ms" &&
+			key != "max_task_bytes" && key != "max_context_bytes" {
 			t.Fatalf("precheck limits leaked %q: %s", key, text)
 		}
 	}
@@ -467,5 +468,76 @@ func TestExecuteSchemaResyncAfterConfigUpdate(t *testing.T) {
 	}
 	if got := maximumOf(t); got != 100 {
 		t.Fatalf("schema maximum after the update = %v, want 100", got)
+	}
+}
+
+// TestPrecheckSchemaBoundsSizes keeps the order schemas of the status and
+// precheck tools self-describing: every size field carries the maximum that
+// the server enforces, and a committed limit change re-registers the tools
+// with the new bounds.
+func TestPrecheckSchemaBoundsSizes(t *testing.T) {
+	h := newAdminHarness(t)
+	session := connectAdmin(t, h, adminWriteToken)
+	defer session.Close()
+
+	boundsOf := func(t *testing.T) map[string]float64 {
+		t.Helper()
+		tools, err := session.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools.Tools {
+			if tool.Name != mcpx.ToolPrecheck {
+				continue
+			}
+			raw, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema struct {
+				Properties map[string]struct {
+					Properties map[string]struct {
+						Maximum float64 `json:"maximum"`
+					} `json:"properties"`
+				} `json:"properties"`
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			order, ok := schema.Properties["order"]
+			if !ok {
+				t.Fatalf("precheck schema lacks the order object: %s", raw)
+			}
+			out := map[string]float64{}
+			for _, field := range []string{"max_output_tokens", "task_length_bytes", "context_length_bytes"} {
+				prop, ok := order.Properties[field]
+				if !ok {
+					t.Fatalf("precheck schema lacks %s: %s", field, raw)
+				}
+				out[field] = prop.Maximum
+			}
+			return out
+		}
+		t.Fatal("worker_precheck missing from the tool list")
+		return nil
+	}
+
+	bounds := boundsOf(t)
+	if bounds["max_output_tokens"] != 2048 || bounds["task_length_bytes"] != 8000 ||
+		bounds["context_length_bytes"] != 16000 {
+		t.Fatalf("initial bounds = %v, want the configuration limits", bounds)
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      mcpx.ToolConfigUpdate,
+		Arguments: map[string]any{"kind": "config_update", "patch": map[string]any{"WORKER_MAX_OUTPUT_TOKENS": "100"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("config update failed: %v", res.Content)
+	}
+	if got := boundsOf(t); got["max_output_tokens"] != 100 {
+		t.Fatalf("bounds after the update = %v, want 100", got)
 	}
 }

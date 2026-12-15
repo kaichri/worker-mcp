@@ -219,6 +219,7 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		states[name] = *s
 	}
 	p.mu.RUnlock()
+	now := p.cfg.Now()
 
 	if pinned {
 		r := p.byName[routeName]
@@ -228,6 +229,15 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 			}
 		}
 		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
+			return nil, provider.RouteInfo{}, ErrNoRoute
+		}
+		// A pinned profile skips the tier filters but not a fresh report of
+		// unavailability: reserving for a route whose last probe just failed
+		// would fail at the pre-flight anyway, and the suitability answer would
+		// promise what the selection then refuses. A stale negative state
+		// counts as unknown and stays selectable, exactly as in the dynamic tier.
+		if state, ok := states[routeName]; ok && !state.available &&
+			now.Sub(state.checkedAt) < p.cfg.StaleAfter {
 			return nil, provider.RouteInfo{}, ErrNoRoute
 		}
 		return r.Provider, provider.RouteInfo{Route: r.Name, Model: r.Model}, nil
@@ -243,7 +253,6 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 	// matches applies the order filters to one pool route. A negative state
 	// excludes the route only while it is fresh; a stale negative state counts
 	// as unknown and is verified by a probe before a cloud fallback.
-	now := p.cfg.Now()
 	matches := func(r Route) bool {
 		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
 			return false
@@ -386,8 +395,10 @@ type Suitability struct {
 // The evaluation mirrors the dynamic selection, plus the pool membership, so
 // that a disabled or non-member route is visible with its reason instead of
 // disappearing. Selected marks the route the selection would pick; for a
-// pinned profile that is always its route, because the pinned resolution
-// applies no filters.
+// pinned profile that is its route, because the pinned resolution applies no
+// tier filters — the same agreement the selection keeps: cloud permission,
+// explicit data classification, an active route block and a fresh report of
+// unavailability apply there too.
 func (p *Pool) Suitability(in policy.Input) []Suitability {
 	p.mu.RLock()
 	states := make(map[string]routeState, len(p.states))
@@ -430,7 +441,9 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		if isPinned {
 			// A pinned profile resolves to its route without the dynamic tier
 			// filters, but never bypasses cloud permission, explicit data
-			// classification or an active route block.
+			// classification, an active route block or a fresh report of
+			// unavailability. A stale negative state stays eligible: the
+			// per-order pre-flight verifies it, exactly as the selection does.
 			if r.Provider.Cloud() && !in.CloudAllowed {
 				s.Reasons = append(s.Reasons, "cloud_not_allowed")
 			}
@@ -439,6 +452,9 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 			}
 			if s.Blocked {
 				s.Reasons = append(s.Reasons, "blocked")
+			}
+			if state, ok := states[r.Name]; ok && !state.available && !s.Stale {
+				s.Reasons = append(s.Reasons, "unavailable")
 			}
 			s.Eligible = len(s.Reasons) == 0
 			s.Selected = s.Eligible
@@ -565,6 +581,11 @@ func (p *Pool) Run(ctx context.Context) {
 
 // ProbeAll probes every route once and stores the outcomes.
 func (p *Pool) ProbeAll(ctx context.Context) { p.probeAll(ctx) }
+
+// RefreshBlocks re-reads the route blocks of the block source and stores
+// them, so that a caller outside the background loop sees a new block
+// immediately instead of waiting for the next tick.
+func (p *Pool) RefreshBlocks(ctx context.Context) { p.refreshBlocks(ctx) }
 
 func (p *Pool) probeAll(ctx context.Context) {
 	for _, r := range p.sortedRoutes() {

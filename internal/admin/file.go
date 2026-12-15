@@ -52,6 +52,10 @@ func (f *fileStore) read() (overrideFile, error) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return overrideFile{}, fmt.Errorf("config file %s is not valid JSON: %w", f.path, err)
 	}
+	if file.Version != fileVersion {
+		return overrideFile{}, fmt.Errorf("config file %s has version %d; this server reads version %d",
+			f.path, file.Version, fileVersion)
+	}
 	if file.Overrides == nil {
 		file.Overrides = map[string]string{}
 	}

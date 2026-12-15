@@ -606,6 +606,9 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 			if v, ok := integer(get, prefix+"CONTEXT_TOKENS", 0, errs); ok {
 				l.ContextTokens = int(v)
 			}
+			if v, ok := integer(get, prefix+"MAX_OUTPUT_TOKENS", 0, errs); ok {
+				l.MaxOutputTokens = int(v)
+			}
 			l.CallTimeout = duration(get, prefix+"CALL_TIMEOUT_MS", min(210000, int64(lim.MaxTimeoutMS)), errs)
 			l.DialTimeout = duration(get, prefix+"DIAL_TIMEOUT_MS", 2_000, errs)
 			switch strings.ToLower(val("STOP_SEMANTICS")) {
@@ -626,6 +629,12 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 			}
 			if l.ContextTokens < 1 {
 				bad("%sCONTEXT_TOKENS is required for route %s", prefix, name)
+			}
+			if l.MaxOutputTokens < 0 {
+				bad("%sMAX_OUTPUT_TOKENS must not be negative", prefix)
+			}
+			if l.MaxOutputTokens > lim.MaxOutputTokens {
+				bad("%sMAX_OUTPUT_TOKENS must not exceed WORKER_MAX_OUTPUT_TOKENS", prefix)
 			}
 			if l.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
 				bad("%sCALL_TIMEOUT_MS must not exceed WORKER_MAX_TIMEOUT_MS", prefix)

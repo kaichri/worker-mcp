@@ -7,6 +7,7 @@ package mcpx
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -32,17 +33,39 @@ func objectSchema(properties string) *json.RawMessage {
 	return &raw
 }
 
-// addAdminTools registers the management tools on the server.
-func addAdminTools(server *mcp.Server, cfg Config) {
-	if cfg.Admin == nil {
-		return
+// orderSchemaProperties builds the properties of the two order-evaluating
+// tools. The size fields carry the enforced maximums of the effective
+// configuration, so a caller can size an order without a rejected attempt.
+// The status tool stays without the data class: it is an admin view, the
+// precheck is the master-facing contract.
+func orderSchemaProperties(bounds admin.OrderBounds, withDataClass bool) string {
+	dataClass := ""
+	if withDataClass {
+		dataClass = `,"data_class":{"type":"string","enum":["synthetic","approved"]}`
 	}
-	a := cfg.Admin
+	return `"order":{"type":"object","description":"evaluate which route an order with these parameters would take",` +
+		`"properties":{"profile":{"type":"string"},` +
+		`"min_quality":{"type":"string","enum":["low","standard","high"]},` +
+		`"reasoning_effort":{"type":"string","enum":["","minimal","low","medium","high"]},` +
+		`"max_output_tokens":{"type":"integer","maximum":` + strconv.Itoa(bounds.MaxOutputTokens) + `},` +
+		`"cloud_allowed":{"type":"boolean"}` + dataClass + `,` +
+		`"task_length_bytes":{"type":"integer","maximum":` + strconv.Itoa(bounds.TaskBytes) + `},` +
+		`"context_length_bytes":{"type":"integer","maximum":` + strconv.Itoa(bounds.ContextBytes) + `}}}`
+}
 
+// registerOrderTools registers the two tools that evaluate a hypothetical
+// order: the master-facing precheck and the admin status, with the sizing
+// bounds of the current configuration. A committed limit change re-registers
+// them with the new bounds, exactly like the order tool.
+func registerOrderTools(server *mcp.Server, cfg Config) {
+	registerOrderToolsWith(server, cfg, cfg.Admin.OrderBounds())
+}
+
+func registerOrderToolsWith(server *mcp.Server, cfg Config, bounds admin.OrderBounds) {
 	server.AddTool(&mcp.Tool{
 		Name:        ToolPrecheck,
 		Description: "Bounded worker availability precheck for normal master clients: route availability, sizing limits and capability contracts, plus optional route suitability for one hypothetical order without sending anything. No quota amounts, month usage, configuration, history or internal details. Read-only. Scope: read.",
-		InputSchema: objectSchema(`"order":{"type":"object","description":"evaluate which route an order with these parameters would take","properties":{"profile":{"type":"string"},"min_quality":{"type":"string","enum":["low","standard","high"]},"reasoning_effort":{"type":"string","enum":["","minimal","low","medium","high"]},"max_output_tokens":{"type":"integer"},"cloud_allowed":{"type":"boolean"},"data_class":{"type":"string","enum":["synthetic","approved"]},"task_length_bytes":{"type":"integer"},"context_length_bytes":{"type":"integer"}}}`),
+		InputSchema: objectSchema(orderSchemaProperties(bounds, true)),
 	}, adminHandler(cfg, auth.ScopeRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.PrecheckRequest
 		if len(args) > 0 && string(args) != "{}" {
@@ -50,13 +73,13 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 				return nil, err
 			}
 		}
-		return a.Precheck(ctx, req)
+		return cfg.Admin.Precheck(ctx, req)
 	}))
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolStatus,
 		Description: "Worker management status: routes with availability, quota readings, limits and month usage. Check availability once before a large task; with order, precheck which route a task would take and size timeout_ms and max_output_tokens to its capabilities, without sending anything. Read-only. Scope: admin read.",
-		InputSchema: objectSchema(`"order":{"type":"object","description":"evaluate which route an order with these parameters would take","properties":{"profile":{"type":"string"},"min_quality":{"type":"string","enum":["low","standard","high"]},"reasoning_effort":{"type":"string","enum":["","minimal","low","medium","high"]},"max_output_tokens":{"type":"integer"},"cloud_allowed":{"type":"boolean"},"task_length_bytes":{"type":"integer"},"context_length_bytes":{"type":"integer"}}}`),
+		InputSchema: objectSchema(orderSchemaProperties(bounds, false)),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.StatusRequest
 		if len(args) > 0 {
@@ -64,8 +87,17 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 				return nil, err
 			}
 		}
-		return a.Status(ctx, req)
+		return cfg.Admin.Status(ctx, req)
 	}))
+}
+
+// addAdminTools registers the management tools on the server.
+func addAdminTools(server *mcp.Server, cfg Config) {
+	if cfg.Admin == nil {
+		return
+	}
+	a := cfg.Admin
+	registerOrderTools(server, cfg)
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolProvidersList,

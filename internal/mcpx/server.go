@@ -29,7 +29,7 @@ const instructions = "Delegation rule for this server: for a non-trivial task, f
 	"documentation, bounded review. If that part is cheaper to delegate and review than to solve yourself, " +
 	"delegate exactly that part with worker_execute: self-contained task, smallest necessary context excerpt, " +
 	"fresh request_id, tight timeout_ms and max_output_tokens within the route capabilities reported by " +
-	"worker_status. Check worker_status once before a large task, not before every order. Then verify the " +
+	"worker_precheck. Check worker_precheck once before a large task, not before every order. Then verify the " +
 	"result yourself, edit files and run tests yourself; architecture, integration, security decisions and " +
 	"final verification stay with you. Never delegate recursively, never delegate trivial or tool-dependent " +
 	"work, never repeat a refused order unchanged; if no worker is available or the result is unusable, " +
@@ -64,12 +64,13 @@ func Handler(cfg Config) http.Handler {
 		// A committed limit change re-registers the order schema: the SDK
 		// replaces the tool and notifies the connected sessions, so discovery
 		// never negotiates a stale maximum.
-		cfg.Admin.SetSchemaSync(func() {
+		cfg.Admin.SetSchemaSync(func(bounds admin.OrderBounds) {
 			server.AddTool(&mcp.Tool{
 				Name:        ToolName,
 				Description: policy.ToolDescription(),
 				InputSchema: cfg.Service.InputSchema(),
 			}, toolHandler(cfg))
+			registerOrderToolsWith(server, cfg, bounds)
 		})
 	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{

@@ -394,3 +394,38 @@ func TestInvalidBooleanIsRefused(t *testing.T) {
 		t.Fatalf("an invalid boolean was accepted: %v", err)
 	}
 }
+
+// TestRoutesModeParsesLocalRouteOutputLimit keeps the route output bound a
+// real configuration field: the loader reads it into the route, an unset
+// bound stays unclaimed and a value above the global output maximum is
+// refused like any other limit breach.
+func TestRoutesModeParsesLocalRouteOutputLimit(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "basalt"
+	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_BASALT_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_BASALT_CONTEXT_TOKENS"] = "262144"
+	e["WORKER_MAX_OUTPUT_TOKENS"] = "4096"
+	e["WORKER_ROUTE_BASALT_MAX_OUTPUT_TOKENS"] = "4096"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Routes[0].Local.MaxOutputTokens; got != 4096 {
+		t.Fatalf("route output limit = %d, want 4096", got)
+	}
+	for _, bad := range []string{"4097", "-1"} {
+		e["WORKER_ROUTE_BASALT_MAX_OUTPUT_TOKENS"] = bad
+		if _, err := Load(env(e)); err == nil {
+			t.Fatalf("a route output limit of %q was accepted", bad)
+		}
+	}
+	e["WORKER_ROUTE_BASALT_MAX_OUTPUT_TOKENS"] = ""
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Routes[0].Local.MaxOutputTokens; got != 0 {
+		t.Fatalf("unset route output limit = %d, want 0", got)
+	}
+}

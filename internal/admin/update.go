@@ -20,6 +20,8 @@ const (
 	CodeInvalidConfig   = "INVALID_CONFIG"
 	CodeUnknownRoute    = "UNKNOWN_ROUTE"
 	CodeUnavailable     = "ADMIN_UNAVAILABLE"
+	CodeCancelled       = "CANCELLED"
+	CodeAuditFailed     = "AUDIT_FAILED"
 )
 
 // gated kinds of a change that needs the explicit operator release.
@@ -46,32 +48,89 @@ var dynamicGlobalFields = map[string]bool{
 	"WORKER_MONTH_LIMIT_CREDITS":   true,
 }
 
-// dynamicRouteFields maps a route field to its dynamic status. A qoder route
-// pins its effort, output bound and credit bound in the verified adapter
-// handshake, so only its timeouts stay dynamic. A local route refines its
-// model allowlist at runtime; an openrouter route adjusts its prices and
-// reasoning bounds. Everything else is identity or network configuration and
-// stays restart-required.
-var dynamicRouteFields = map[string]map[string]bool{
+// routeFieldSet is the exact field inventory of one route kind, taken from
+// the configuration loader. `plain` holds the dynamic fields the loader reads
+// directly under the route prefix; `sub` holds the base names of the dynamic
+// fields it reads under the kind sub-prefix, so the exact read form of a sub
+// field is subPrefix + base. `identity` holds the further spellings the
+// loader reads at startup — provider identity, network path, credentials and
+// the verified qoder handshake — which are restart-required. A spelling that
+// is in none of the three sets is never read, not at runtime and not after a
+// restart; it is refused as INVALID_FIELD.
+type routeFieldSet struct {
+	subPrefix string
+	plain     map[string]bool
+	sub       map[string]bool
+	identity  map[string]bool
+}
+
+// dynamicRouteFields carries the field inventory per kind. It must stay in
+// step with the configuration loader: every key the loader reads under a
+// route prefix belongs to exactly one of the three sets.
+var dynamicRouteFields = map[string]routeFieldSet{
 	"local": {
-		"MODELS": true, "REASONING_EFFORT": true, "ALLOWED_REASONING_EFFORTS": true,
-		"CONTEXT_TOKENS": true, "MAX_OUTPUT_TOKENS": true, "CALL_TIMEOUT_MS": true,
-		"DIAL_TIMEOUT_MS": true, "STOP_SEMANTICS": true, "QUALITY": true,
-		"PRIORITY": true, "COST_RANK": true, "POOL": true, "ENABLED": true,
+		plain: boolSet("MODELS", "REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
+			"CONTEXT_TOKENS", "MAX_OUTPUT_TOKENS", "CALL_TIMEOUT_MS", "DIAL_TIMEOUT_MS",
+			"STOP_SEMANTICS", "QUALITY", "PRIORITY", "COST_RANK", "POOL", "ENABLED"),
+		identity: boolSet("KIND", "BASE_URL", "MODEL", "ALLOWED_NETS"),
 	},
 	"openrouter": {
-		"REASONING_EFFORT": true, "ALLOWED_REASONING_EFFORTS": true,
-		"PRICE_INPUT_NANO_PER_MTOK": true, "PRICE_OUTPUT_NANO_PER_MTOK": true,
-		"PRICE_REQUEST_NANO": true, "INPUT_OVERHEAD_TOKENS": true,
-		"REASONING_OUTPUT_BOUND": true, "CONTEXT_TOKENS": true, "MAX_OUTPUT_TOKENS": true,
-		"CALL_TIMEOUT_MS": true, "QUALITY": true, "PRIORITY": true, "COST_RANK": true,
-		"POOL": true, "ENABLED": true,
+		subPrefix: "OR_",
+		plain:     boolSet("QUALITY", "PRIORITY", "COST_RANK", "POOL", "ENABLED"),
+		sub: boolSet("REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
+			"PRICE_INPUT_NANO_PER_MTOK", "PRICE_OUTPUT_NANO_PER_MTOK", "PRICE_REQUEST_NANO",
+			"INPUT_OVERHEAD_TOKENS", "REASONING_OUTPUT_BOUND", "CONTEXT_TOKENS",
+			"MAX_OUTPUT_TOKENS", "CALL_TIMEOUT_MS"),
+		identity: boolSet("KIND", "OR_API_KEY", "OR_API_KEY_FILE", "OR_BASE_URL",
+			"OR_MODEL", "OR_SUBPROVIDER", "OR_ALLOW_INSECURE", "OR_VERIFY_SUBPROVIDER"),
 	},
 	"qoder": {
-		"DIAL_TIMEOUT_MS": true, "REQUEST_TIMEOUT_MS": true,
-		"QUALITY": true, "PRIORITY": true, "COST_RANK": true,
-		"POOL": true, "ENABLED": true,
+		subPrefix: "QODER_",
+		plain:     boolSet("QUALITY", "PRIORITY", "COST_RANK", "POOL", "ENABLED"),
+		sub:       boolSet("DIAL_TIMEOUT_MS", "REQUEST_TIMEOUT_MS"),
+		identity: boolSet("KIND", "QODER_SOCKET", "QODER_SECRET_FILE", "QODER_MODEL",
+			"QODER_MODEL_ID", "QODER_EFFORT", "QODER_CLI_SHA256", "QODER_SETTINGS_SHA256",
+			"QODER_MAX_OUTPUT_TOKENS", "QODER_CREDIT_BOUND", "QODER_TOKEN_FILE",
+			"QODER_CLI", "QODER_SETTINGS"),
 	},
+}
+
+// allRouteSubPrefixes are the kind-specific key sub-prefixes across kinds, so
+// that a misspelled form ("OR_MODELS" on a local route) can name its
+// effective spelling in the refusal.
+var allRouteSubPrefixes = []string{"OR_", "QODER_"}
+
+func boolSet(names ...string) map[string]bool {
+	out := make(map[string]bool, len(names))
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+// canonicalRouteForm reports whether the field form is exactly the spelling
+// the loader reads for a dynamic field of this kind.
+func canonicalRouteForm(field string, fields routeFieldSet) bool {
+	if fields.plain[field] {
+		return true
+	}
+	return fields.subPrefix != "" && strings.HasPrefix(field, fields.subPrefix) &&
+		fields.sub[strings.TrimPrefix(field, fields.subPrefix)]
+}
+
+// canonicalFields lists the exact spellings a kind reads dynamically: the
+// plain forms and the sub-prefix forms, sorted. The configuration view
+// advertises exactly these forms, never a base name without its sub-prefix.
+func (f routeFieldSet) canonicalFields() []string {
+	out := make([]string, 0, len(f.plain)+len(f.sub))
+	for name := range f.plain {
+		out = append(out, name)
+	}
+	for base := range f.sub {
+		out = append(out, f.subPrefix+base)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // routePrefix builds the environment prefix of one route name exactly as the
@@ -131,24 +190,67 @@ func classifyKey(key string, cfg config.Config) (route string, kind string, dyna
 		if !known {
 			return r.Name, r.Kind, false, true
 		}
-		// The configuration of the qoder and openrouter kinds lives under a
-		// kind-specific sub-prefix ("WORKER_ROUTE_X_QODER_*", "…_OR_*"); the
-		// dynamic field names are relative to that sub-prefix.
-		candidates := []string{field}
-		switch r.Kind {
-		case config.RouteKindQoder:
-			candidates = append(candidates, strings.TrimPrefix(field, "QODER_"))
-		case config.RouteKindOpenRouter:
-			candidates = append(candidates, strings.TrimPrefix(field, "OR_"))
+		// The form decides. An exact dynamic spelling is runtime-applyable.
+		// An exact identity spelling is restart-required. Any other spelling
+		// — a missing kind sub-prefix ("PRICE_INPUT_NANO_PER_MTOK" on an
+		// openrouter route), an extra one ("OR_QUALITY"), a foreign one — is
+		// never read, not at runtime and not after a restart; the honest
+		// answer is INVALID_FIELD with the effective form named, not a
+		// restart promise.
+		switch {
+		case canonicalRouteForm(field, fields):
+			return r.Name, r.Kind, true, true
+		case fields.identity[field]:
+			return r.Name, r.Kind, false, true
+		default:
+			return r.Name, r.Kind, false, false
 		}
-		for _, candidate := range candidates {
-			if dynamic, claimed := fields[candidate]; claimed {
-				return r.Name, r.Kind, dynamic, true
-			}
-		}
-		return r.Name, r.Kind, false, true
 	}
 	return "", "", false, false
+}
+
+// effectiveRouteKey reports the form of a route field that the configuration
+// loader actually reads, so that a refusal can name the effective key. It
+// rebuilds the canonical form of a misspelled dynamic field: a missing kind
+// sub-prefix, an extra or a foreign one, when the trimmed form is a dynamic
+// field of this kind. A key that is simply unknown reports nothing.
+func effectiveRouteKey(key string, cfg config.Config) (string, bool) {
+	if !strings.HasPrefix(key, "WORKER_ROUTE_") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(key, "WORKER_ROUTE_")
+	for _, r := range cfg.Routes {
+		prefix := routePrefix(r.Name)
+		if !strings.HasPrefix(rest, prefix[len("WORKER_ROUTE_"):]) {
+			continue
+		}
+		field := rest[len(prefix)-len("WORKER_ROUTE_"):]
+		fields, known := dynamicRouteFields[r.Kind]
+		if !known {
+			return "", false
+		}
+		// A missing kind sub-prefix: the base form names a sub field.
+		if fields.subPrefix != "" && !strings.HasPrefix(field, fields.subPrefix) && fields.sub[field] {
+			return prefix + fields.subPrefix + field, true
+		}
+		// An extra or foreign sub-prefix: the trimmed form is a dynamic field
+		// of this kind; rebuild it in this kind's spelling.
+		for _, sub := range allRouteSubPrefixes {
+			trimmed := strings.TrimPrefix(field, sub)
+			if trimmed == field {
+				continue
+			}
+			if fields.plain[trimmed] {
+				return prefix + trimmed, true
+			}
+			if fields.subPrefix != "" && strings.HasPrefix(trimmed, fields.subPrefix) &&
+				fields.sub[strings.TrimPrefix(trimmed, fields.subPrefix)] {
+				return prefix + trimmed, true
+			}
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // diffGated compares the old and the new configuration and reports every

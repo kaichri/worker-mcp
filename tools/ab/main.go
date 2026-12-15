@@ -154,13 +154,17 @@ type Summary struct {
 	QualityBelowMinB         int      `json:"quality_below_min_b"`
 	QualityGatePassed        bool     `json:"quality_gate_passed"`
 	SavingsEconomicallyValid bool     `json:"savings_economically_valid"`
-	AcceptedA                int      `json:"accepted_a"`
-	AcceptedB                int      `json:"accepted_b"`
-	DurationA                *float64 `json:"master_duration_avg_s_a"`
-	DurationB                *float64 `json:"master_duration_avg_s_b"`
-	CorrectionA              *float64 `json:"master_correction_avg_min_a"`
-	CorrectionB              *float64 `json:"master_correction_avg_min_b"`
-	Profiles                 []string `json:"task_profiles,omitempty"`
+	// UnpairedB counts B-side records without their A counterpart. They are a
+	// diagnosis only: they enter no pair statistic, no acceptance count and no
+	// duration average.
+	UnpairedB   int      `json:"unpaired_b_records"`
+	AcceptedA   int      `json:"accepted_a"`
+	AcceptedB   int      `json:"accepted_b"`
+	DurationA   *float64 `json:"master_duration_avg_s_a"`
+	DurationB   *float64 `json:"master_duration_avg_s_b"`
+	CorrectionA *float64 `json:"master_correction_avg_min_a"`
+	CorrectionB *float64 `json:"master_correction_avg_min_b"`
+	Profiles    []string `json:"task_profiles,omitempty"`
 }
 
 func evaluate(records []Record) Summary {
@@ -192,37 +196,45 @@ func evaluate(records []Record) Summary {
 	s.Pairs = len(order)
 	sort.Strings(s.Profiles)
 
+	// Every A/B statistic — acceptance, worker outcomes, delegation share,
+	// durations, corrections, quality counts — is computed exclusively from
+	// complete, unique pairs. A single-sided record is a diagnosis (UnpairedB)
+	// and enters none of the compared numbers: an orphaned B record must not
+	// turn into an acceptance, a duration or a worker outcome.
 	var bEligible, bDelegated int
 	for _, pair := range order {
-		for _, rec := range byPair[pair] {
-			switch rec.Variant {
-			case "A":
-				s.AcceptedA += b2i(rec.Accepted)
-				if belowMin(*rec) {
-					s.QualityBelowMinA++
-				}
-				durA.add(rec.DurationS)
-				corA.add(rec.CorrectionMin)
-			case "B":
-				if rec.DelegEligible {
-					bEligible++
-					if rec.Delegated {
-						bDelegated++
-					}
-				}
-				s.WorkerResults += rec.WorkerTotal
-				s.WorkerAccepted += rec.WorkerAccept
-				s.WorkerFailed += rec.WorkerFailed
-				s.WorkerTimeout += rec.WorkerTimeout
-				s.DelegationsAbort += rec.Aborted
-				s.AcceptedB += b2i(rec.Accepted)
-				if belowMin(*rec) {
-					s.QualityBelowMinB++
-				}
-				durB.add(rec.DurationS)
-				corB.add(rec.CorrectionMin)
+		a, hasA := byPair[pair]["A"]
+		b, hasB := byPair[pair]["B"]
+		if !hasA || !hasB {
+			s.IncompletePairs++
+			if hasB {
+				s.UnpairedB++
+			}
+			continue
+		}
+		s.AcceptedA += b2i(a.Accepted)
+		if belowMin(*a) {
+			s.QualityBelowMinA++
+		}
+		durA.add(a.DurationS)
+		corA.add(a.CorrectionMin)
+		if b.DelegEligible {
+			bEligible++
+			if b.Delegated {
+				bDelegated++
 			}
 		}
+		s.WorkerResults += b.WorkerTotal
+		s.WorkerAccepted += b.WorkerAccept
+		s.WorkerFailed += b.WorkerFailed
+		s.WorkerTimeout += b.WorkerTimeout
+		s.DelegationsAbort += b.Aborted
+		s.AcceptedB += b2i(b.Accepted)
+		if belowMin(*b) {
+			s.QualityBelowMinB++
+		}
+		durB.add(b.DurationS)
+		corB.add(b.CorrectionMin)
 	}
 	s.Eligible, s.Delegated = bEligible, bDelegated
 	if bEligible > 0 {
@@ -240,7 +252,6 @@ func evaluate(records []Record) Summary {
 		a, hasA := byPair[pair]["A"]
 		b, hasB := byPair[pair]["B"]
 		if !hasA || !hasB {
-			s.IncompletePairs++
 			continue
 		}
 		if tokensKnown(*a) && tokensKnown(*b) {
@@ -270,10 +281,15 @@ func evaluate(records []Record) Summary {
 		s.NetCreditSavingsPercent = &net
 	}
 	s.QualityGatePassed = s.QualityBelowMinA == 0 && s.QualityBelowMinB == 0
-	// An economic statement needs a passed quality gate and scored quality on
-	// every measurable pair; unscored pairs do not prove equal quality.
+	// An economic statement needs a passed quality gate, scored quality on
+	// every measurable pair, a delegation outcome that is not worse than the
+	// undelegated side and no failed, timed out or aborted worker orders. An
+	// acceptance deficit or a broken delegation run proves nothing about the
+	// economics, however good the token ratio looks.
 	s.SavingsEconomicallyValid = s.QualityGatePassed && s.MeasurablePairs > 0 &&
-		qualityScoredPairs == s.MeasurablePairs
+		qualityScoredPairs == s.MeasurablePairs &&
+		s.AcceptedB >= s.AcceptedA &&
+		s.WorkerFailed == 0 && s.WorkerTimeout == 0 && s.DelegationsAbort == 0
 	s.DurationA, s.DurationB = durA.avg(), durB.avg()
 	s.CorrectionA, s.CorrectionB = corA.avg(), corB.avg()
 	return s
@@ -330,11 +346,14 @@ func (s Summary) Text() string {
 	fmt.Fprintf(&b, "delegation rate (eligible parts, B): %d/%d = %.1f%%\n", s.Delegated, s.Eligible, 100*s.DelegationRate)
 	fmt.Fprintf(&b, "worker result acceptance (B): %d/%d = %.1f%%\n", s.WorkerAccepted, s.WorkerResults, 100*s.AcceptanceRate)
 	fmt.Fprintf(&b, "worker failures/timeouts/aborted delegations: %d/%d/%d\n", s.WorkerFailed, s.WorkerTimeout, s.DelegationsAbort)
+	if s.UnpairedB > 0 {
+		fmt.Fprintf(&b, "unpaired B records (diagnosis only, no pair statistic): %d\n", s.UnpairedB)
+	}
 	if s.NetSavingsPercent != nil {
 		fmt.Fprintf(&b, "net master token savings: %.1f%% (A %d, B %d tokens, %d measurable pairs)",
 			*s.NetSavingsPercent, s.MasterTokensA, s.MasterTokensB, s.MeasurablePairs)
 		if !s.SavingsEconomicallyValid {
-			b.WriteString(" [not economically valid: quality gate not proven]")
+			b.WriteString(" [not economically valid: " + s.economicBlocker() + "]")
 		}
 		b.WriteString("\n")
 	} else {
@@ -357,6 +376,23 @@ func (s Summary) Text() string {
 		fmt.Fprintf(&b, "task profiles: %s\n", strings.Join(s.Profiles, ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// economicBlocker names the first reason why the savings statement is not
+// economically valid, so the text output says what is missing.
+func (s Summary) economicBlocker() string {
+	switch {
+	case !s.QualityGatePassed:
+		return "quality gate not proven"
+	case s.MeasurablePairs == 0:
+		return "no measurable pairs"
+	case s.WorkerFailed > 0 || s.WorkerTimeout > 0 || s.DelegationsAbort > 0:
+		return "broken delegation run"
+	case s.AcceptedB < s.AcceptedA:
+		return "acceptance deficit"
+	default:
+		return "quality not scored on every measurable pair"
+	}
 }
 
 func optSeconds(v *float64) string {

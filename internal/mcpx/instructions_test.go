@@ -16,7 +16,7 @@ func TestInstructionsCarryDelegationStrategy(t *testing.T) {
 		"cheaper to delegate and review than to solve yourself",
 		"delegate exactly that part with worker_execute",
 		"fresh request_id",
-		"within the route capabilities reported by worker_status",
+		"within the route capabilities reported by worker_precheck",
 		"once before a large task, not before every order",
 		"architecture, integration, security decisions and final verification stay with you",
 		"Never delegate recursively",

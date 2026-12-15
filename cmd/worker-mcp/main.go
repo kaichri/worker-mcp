@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -212,15 +213,23 @@ func serve(stderr io.Writer) error {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
+	timeouts := &writeDeadliner{}
+	timeouts.set(time.Duration(cfg.Limits.MaxTimeoutMS) * time.Millisecond)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           timeouts.middleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      time.Duration(cfg.Limits.MaxTimeoutMS)*time.Millisecond + time.Minute,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
+	// A committed maximum timeout change extends the listener's write deadline,
+	// so an order under the new limit is not cut short by the old deadline.
+	// Connections already in flight keep their deadline; new ones adopt it.
+	// The margin travels in an atomic and is read per request; the server
+	// field stays at its start value as a fallback and is never mutated.
+	adminService.SetHTTPTimeoutSync(timeouts.set)
 
 	errCh := make(chan error, 2)
 	go func() {
@@ -270,17 +279,58 @@ func serve(stderr io.Writer) error {
 			logger.Warn("order still in flight after the settlement window; recovery closes it on the next start")
 		}
 	}
-	// Safety net: a provider owned process must not outlive the server.
-	finishShutdown(logger, service, routePool)
+	// Safety net: a provider owned process must not outlive the server. The
+	// pool that a committed apply installed is the live one, so the shutdown
+	// closes the current routes, not the start pool.
+	finishShutdown(logger, service, func() *pool.Pool {
+		if p := adminService.CurrentPool(); p != nil {
+			return p
+		}
+		return routePool
+	})
 	logger.Info("shutdown complete")
 	return nil
 }
 
-// finishShutdown closes the routes and then waits until every order that was
-// already sent is written to the ledger. The ledger stays open until that
+// writeDeadliner carries the response write margin of the MCP listener. The
+// apply path stores the committed value, the middleware reads it per request
+// and extends the connection's write deadline. The value travels in an atomic
+// because http.Server fields are read by connection goroutines without a
+// lock and must never be mutated while the server runs.
+type writeDeadliner struct{ marginNS atomic.Int64 }
+
+// set stores the write margin for a committed maximum timeout: the timeout
+// itself plus one minute of settlement margin.
+func (w *writeDeadliner) set(maxTimeout time.Duration) {
+	w.setMargin(maxTimeout + time.Minute)
+}
+
+// setMargin stores a raw write margin; the tests use it to exercise the
+// adoption with short margins.
+func (w *writeDeadliner) setMargin(margin time.Duration) {
+	w.marginNS.Store(margin.Nanoseconds())
+}
+
+// middleware extends every response's write deadline to the live margin. A
+// connection that is already in flight keeps its deadline; requests accepted
+// after a committed change adopt the new margin. A failed deadline extension
+// is harmless: the server-level write deadline stays as the fallback.
+func (w *writeDeadliner) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if margin := w.marginNS.Load(); margin > 0 {
+			_ = http.NewResponseController(rw).SetWriteDeadline(time.Now().Add(time.Duration(margin)))
+		}
+		next.ServeHTTP(rw, r)
+	})
+}
+
+// finishShutdown closes the live routes and then waits until every order that
+// was already sent is written to the ledger. The ledger stays open until that
 // write is finished, so a late settlement is not cut off by the deferred close.
-func finishShutdown(logger *slog.Logger, service *execute.Service, routes *pool.Pool) {
-	routes.Close()
+func finishShutdown(logger *slog.Logger, service *execute.Service, routes func() *pool.Pool) {
+	if p := routes(); p != nil {
+		p.Close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), service.SettleTimeout())
 	defer cancel()
 	if !service.WaitIdle(ctx) {

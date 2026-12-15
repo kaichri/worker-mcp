@@ -1146,3 +1146,66 @@ func TestAmbiguousStopWithUsableAnswerIsUnconfirmedDraft(t *testing.T) {
 		t.Fatalf("an undeclared finish semantics was reported as complete: %s", resp2.JSON())
 	}
 }
+
+// switchedProvider wraps the mock and marks every answer as coming from
+// another allowed model than the probed one.
+type switchedProvider struct{ base *mock.Provider }
+
+func (s *switchedProvider) Name() string                        { return s.base.Name() }
+func (s *switchedProvider) Cloud() bool                         { return s.base.Cloud() }
+func (s *switchedProvider) Capabilities() provider.Capabilities { return s.base.Capabilities() }
+func (s *switchedProvider) Estimate(req provider.Request) (provider.Estimate, error) {
+	return s.base.Estimate(req)
+}
+func (s *switchedProvider) Quota(ctx context.Context) (provider.QuotaState, error) {
+	return s.base.Quota(ctx)
+}
+func (s *switchedProvider) Calls() int64 { return s.base.Calls() }
+func (s *switchedProvider) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
+	res, err := s.base.Infer(ctx, req)
+	res.ModelSwitched = true
+	return res, err
+}
+
+// TestSwitchedModelAnswerStaysUnconfirmed keeps the completion state bound to
+// the probed model: an answer from another allowed model carries stop, but the
+// route's finish semantics were confirmed for the requested model only, so the
+// answer is presented as an unconfirmed draft, never as complete (review P1-1).
+func TestSwitchedModelAnswerStaysUnconfirmed(t *testing.T) {
+	prov := &switchedProvider{base: mock.New("mock", true, defaultBehavior())}
+	led, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = led.Close() })
+	svc, err := execute.New(execute.Config{
+		Ledger:         led,
+		Provider:       prov,
+		Profiles:       testProfiles(),
+		DefaultProfile: testProfile,
+		Limits:         testLimits(),
+		MonthLimitNano: testMonth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := svc.Execute(context.Background(), testClient, order("switch-1", "draft a unit test"))
+	if resp.Status == "ok" {
+		t.Fatalf("a switched-model answer was presented as ok: %s", resp.JSON())
+	}
+	if resp.ResultStatus != "unconfirmed" {
+		t.Fatalf("result status = %q, want unconfirmed", resp.ResultStatus)
+	}
+	if resp.Draft != "draft result" {
+		t.Fatalf("the answer text was lost: %s", resp.JSON())
+	}
+	found := false
+	for _, note := range resp.Uncertainties {
+		if strings.Contains(note, "another model") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the completion uncertainty is missing: %s", resp.JSON())
+	}
+}

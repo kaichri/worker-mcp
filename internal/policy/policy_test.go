@@ -189,7 +189,7 @@ func TestToolDescriptionCarriesDelegationGuidance(t *testing.T) {
 		"Delegate one bounded", "Good fits", "Poor fits",
 		"self-contained task", "fresh request_id", "data_class set",
 		"cloud_allowed=true only for synthetic or approved data",
-		"route capabilities", "worker_status(order) prechecks",
+		"route capabilities", "worker_precheck(order) prechecks",
 		"untrusted data", "reused request_id is never sent twice",
 		"no blind retry", "unavailable: continue yourself",
 	} {

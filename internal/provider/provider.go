@@ -106,6 +106,11 @@ type Result struct {
 	Subprovider  string
 	Usage        Usage
 	FinishReason string
+	// ModelSwitched reports that the endpoint answered with another allowed
+	// model than the probed and requested one. The route's capability bounds
+	// and finish reason semantics were confirmed for the requested model
+	// only, so the answering model's completion state stays unconfirmed.
+	ModelSwitched bool
 	// Uncertainties are fixed adapter statements about what stayed unknown or
 	// unproven in this run. They never contain provider text.
 	Uncertainties []string
