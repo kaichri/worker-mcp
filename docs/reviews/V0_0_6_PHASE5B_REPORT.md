@@ -38,28 +38,23 @@ Beide Build-Kontexte arbeiten mit Whitelist-`.dockerignore`, fremde Arbeitsstän
 
 | Image | Manifest-Digest | Verifikation |
 | --- | --- | --- |
-| `worker-mcp:v0.0.6-phase5b` | `sha256:5e0ec0fcc4ed6644163e193ce248cc4d4f265b429334eb432a7131dd966c72c9` | Labels `revision=7986133`, `version=0.0.6-phase5b`, Contract-Label `worker-mcp.ledger-downgrade:3-to-2`; `version`-Subcommand antwortet `0.0.6-phase5b` |
+| `worker-mcp:v0.0.6-phase5b` | `sha256:a5e973a9690e3e2e2b131b475099357b5cee6368497126317e4a7ed019c6fdc8` | Labels `revision=d1ddc59`, `version=0.0.6-phase5b`, Contract-Label `worker-mcp.ledger-downgrade:3-to-2`; `version`-Subcommand antwortet `0.0.6-phase5b` |
 | `ck-mcp:v0.0.6-phase5b` | `sha256:cedae3b2c36baf262f487455a0ff5d5675a1ef731fe4f76b2b6fca10590a164b` | Nutzer `mcp` (10001), `worker_admin`/`worker_client` importierbar |
 
 CK-Seite zusätzlich: Base-Digest gepinnt (`python:3.13-slim-trixie@sha256:168d3a5d…`), `apt-get upgrade` im Build, vollständiges Hash-Pinning beider Requirements-Dateien (736 `--hash`-Zeilen in `requirements.txt`, erzeugt aus den ergänzten `.in`-Quellen), pip und ensurepip nach der Installation entfernt, CI mit `--require-hashes`, gepinnten Action-SHA und `contents: read`.
 
 ## Sicherheitsprüfung der Release-Images
 
-Trivy (`aquasec/trivy:latest`, v0.77, DB vom 15.12.2026), Schwere HIGH/CRITICAL, nicht behobene Findings ausgeblendet, Secret-Scan aktiv:
+Trivy (`aquasec/trivy:latest`, v0.77, DB vom 15.12.2026), Schwere HIGH/CRITICAL, nicht behobene Findings ausgeblendet, Secret-Scan aktiv. **Endstand nach Remediation (Lauf vom 15.12.2026, 09:59 UTC):**
 
 | Image | Betriebssystem-Basis | Anwendung | Befunde |
 | --- | --- | --- | --- |
 | `ck-mcp:v0.0.6-phase5b` | Debian 13.8: 0 | 35 Python-Pakete: 0 | keine |
-| `worker-mcp:v0.0.6-phase5b` | Alpine 3.23.8: 7 HIGH | Go-Binary: 0, keine Secrets | s. u. |
+| `worker-mcp:v0.0.6-phase5b` | Alpine 3.23.8: 0 | Go-Binary: 0, keine Secrets | keine |
 
-Die sieben Worker-Befunde liegen vollständig im gepinnten Alpine-Basisimage, alle mit verfügbarer Fix-Version, keine CRITICAL:
+**Remediationsverlauf.** Der Erstlauf gegen den Build aus Commit `7986133` fand 7 HIGH, vollständig im gepinnten Alpine-Basisimage (Digest `469c9ea4`, 3.23.8), alle mit verfügbarer Fix-Version: busybox/busybox-binsh/ssl_client CVE-2026-140044 (Behoben 1.37.0-r31), libcrypto3/libssl3 CVE-2026-107494 und CVE-2026-124709 (Behoben 3.5.10-r0); das Go-Binary war bereits sauber. Alpine hat den `3.23`-Tag zu diesem Zeitpunkt nicht neu gepusht, ein reiner Digest-Bump war also nicht möglich. Die Freigabe vom 15.12.2026 („GO für die gezielte Alpine-Basisimage-Remediation“) wurde deshalb über reproduzierbare korrigierte Pakete umgesetzt: Commit `d1ddc59` ergänzt `apk upgrade --no-cache` in der Runtime-Stufe (Präzedenz: das CK-Image führt `apt-get upgrade` aus), der Lauf zieht busybox 1.37.0-r31 und openssl 3.5.10-r0 innerhalb des gepinnten Release. Go-Version, Architektur und Anwendungslogik blieben unverändert.
 
-| Paket | CVE | Behoben in |
-| --- | --- | --- |
-| busybox, busybox-binsh, ssl_client | CVE-2026-140044 (Informationsoffenlegung über unkonfigurierten httpd) | 1.37.0-r31 |
-| libcrypto3, libssl3 | CVE-2026-107494, CVE-2026-124709 (DoS über QUIC-Frame-Queue bzw. Stream-Leak) | 3.5.10-r0 |
-
-Bewertung: das Worker-Binary ist mit `CGO_ENABLED=0` statisch und linkt weder OpenSSL noch BusyBox; ein httpd ist nicht konfiguriert und QUIC wird nicht verwendet. Das Restrisiko ist gering, die Remediation ist eine Zeile: `apk upgrade --no-cache` in der Runtime-Stufe (Präzedenz: das CK-Image führt `apt-get upgrade` aus) oder ein Digest-Bump des Base-Images nach Review. Die Entscheidung bleibt dem Betreiber vorbehalten, weil sie den hier gebauten definierten Stand ändert; die NAS-Builds erhalten ohnehin eigene Digests.
+Bewertung des Erstbefunds (historisch): das Worker-Binary ist mit `CGO_ENABLED=0` statisch und linkt weder OpenSSL noch BusyBox; ein httpd ist nicht konfiguriert und QUIC wird nicht verwendet.
 
 ## NAS-Rückweg-Rezept
 
@@ -76,6 +71,7 @@ Vorbereitet in [DEPLOYMENT.md](../../../DEPLOYMENT.md), Abschnitt „Rückweg vo
 | Repository | Commit | Umfang |
 | --- | --- | --- |
 | worker-mcp (main) | `7986133` — „Land the Phase 5 execution semantics with the qualified review fixes“ | 46 Dateien, +2971/−436 |
+| worker-mcp (main) | `d1ddc59` — „Upgrade runtime packages within the pinned alpine base“ | 1 Datei; Remediation der 7 Trivy-Befunde des Erstlaufs, Freigabe vom 15.12.2026 |
 | mcp-server (main) | `13f2bda` — „Qualify the gateway for the Phase 5b worker release“ | 25 Dateien, +2655/−136 |
 
 Dokument-Nachtrag (DEPLOYMENT.md, Matrix, dieser Bericht) folgt als separater lokaler Commit im Worker-Repository. Erhalten und unangetastet: `ck-oauth-work/` (Worker-Repository, ungetrackt), `docs/reviews/OSS_RELEASE_READINESS.md` (CK-Repository, ungetrackt), die Branches `feature/oauth-multi-client` (`0a5708c`) und `codex/telegram-forum` (`cc9707d`). Kein Push in beiden Repositories; CK main liegt lokal voraus.
@@ -83,6 +79,6 @@ Dokument-Nachtrag (DEPLOYMENT.md, Matrix, dieser Bericht) folgt als separater lo
 ## Verbleibende Offenposten (Phase 5c/5d)
 
 - Formale OAuth-Identitätsmatrix mit realen Clients aus dem finalen NAS-Image (vollendet P0-1 und P0-4): zweiter Client, Refresh-Grant, LAN-Angebot über das kanonische Matrixwerkzeug.
-- Frischer Scan des finalen NAS-Builds (P1-5); Entscheidung zur Alpine-Remediation (Tabelle oben) vor dem NAS-Build.
+- Frischer Scan des finalen NAS-Builds (P1-5); die Alpine-Basisimage-Remediation ist mit Commit `d1ddc59` abgeschlossen (Abschnitt „Sicherheitsprüfung“).
 - OpenClaw-Schreib- und Forum-Leserechte separat prüfen.
 - Ausführung des Rückweg-Rezepts nur mit Betreiberfreigabe; Token-Rotation vor dem 12. Januar 2027 bleibt eigenständig terminiert.

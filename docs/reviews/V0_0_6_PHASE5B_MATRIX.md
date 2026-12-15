@@ -39,7 +39,7 @@ Quelle: Astra-Review Phase 5a (NO-GO, 15.12.2026). Status je Befund:
 
 ## Abschluss Phase 5b (15.12.2026)
 
-Die lokalen Nachweise sind abgeschlossen; Commits: Worker `7986133`, CK `13f2bda`. Linux-Race-Suite grün (23 Pakete, `go test -race`, golang:1.27.5-alpine, CGO). Release-Images aus den Commits gebaut: `worker-mcp:v0.0.6-phase5b` = `sha256:5e0ec0fc…` (Revision 7986133, Label `worker-mcp.ledger-downgrade:3-to-2`), `ck-mcp:v0.0.6-phase5b` = `sha256:cedae3b2…` (Nutzer 10001, Whitelist-Kontext). Details und Scanergebnis im [Phase-5b-Bericht](V0_0_6_PHASE5B_REPORT.md).
+Die lokalen Nachweise sind abgeschlossen; Commits: Worker `7986133` + `d1ddc59` (Alpine-Remediation), CK `13f2bda`. Linux-Race-Suite grün (23 Pakete, `go test -race`, golang:1.27.5-alpine, CGO). Release-Images aus den Commits gebaut: `worker-mcp:v0.0.6-phase5b` = `sha256:a5e973a9…` (Revision d1ddc59, Label `worker-mcp.ledger-downgrade:3-to-2`, Runtime-Pakete korrigiert), `ck-mcp:v0.0.6-phase5b` = `sha256:cedae3b2…` (Nutzer 10001, Whitelist-Kontext). Trivy: 0 HIGH / 0 CRITICAL in beiden Images; Funktionskette Serve → Healthcheck → Downgrade 3→2 mit Backup → lesbarer Vorgänger nachgewiesen. Details im [Phase-5b-Bericht](V0_0_6_PHASE5B_REPORT.md).
 
 ## Lokale Nachweise vom 15.12.2026 (P0-1, P0-5, P1-6)
 
