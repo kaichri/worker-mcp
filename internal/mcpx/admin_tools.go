@@ -40,7 +40,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolStatus,
-		Description: "Worker management status: routes with availability, quota readings, limits and month usage. Read-only, transmits nothing billable. Scope: admin read.",
+		Description: "Worker management status: routes with availability, quota readings, limits and month usage. Check availability once before a large task; with order, precheck which route a task would take and size timeout_ms and max_output_tokens to its capabilities, without sending anything. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(`"order":{"type":"object","description":"evaluate which route an order with these parameters would take","properties":{"profile":{"type":"string"},"min_quality":{"type":"string","enum":["low","standard","high"]},"reasoning_effort":{"type":"string","enum":["","minimal","low","medium","high"]},"max_output_tokens":{"type":"integer"},"cloud_allowed":{"type":"boolean"},"task_length_bytes":{"type":"integer"},"context_length_bytes":{"type":"integer"}}}`),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.StatusRequest
@@ -54,7 +54,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolProvidersList,
-		Description: "Worker provider inventory: every route with its capability contract, unknown capabilities and loaded model. Read-only. Scope: admin read.",
+		Description: "Worker provider inventory: every route with its capability contract, unknown capabilities and loaded model. Use it before sizing an order against a route's context and output limits. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(""),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, _ json.RawMessage) (any, error) {
 		return a.Providers(), nil
@@ -70,7 +70,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolUsageGet,
-		Description: "Worker usage aggregate for a time window: orders, completion states, reported cost sums. Read-only. Scope: admin read.",
+		Description: "Worker usage aggregate for a time window: orders, completion states, reported cost sums. Source for the delegation savings measurement. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(`"from":{"type":"string","description":"RFC3339 lower bound"},"to":{"type":"string","description":"RFC3339 upper bound"}`),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.UsageRequest
@@ -84,7 +84,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolHistory,
-		Description: "Worker order history from the ledger. A list query never carries result text; a single request_id lookup carries it only with include_result. Read-only. Scope: admin read.",
+		Description: "Worker order history from the ledger. Diagnose failed, timed out or unresolved orders here. A list query never carries result text; a single request_id lookup carries it only with include_result. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(`"limit":{"type":"integer","minimum":1,"maximum":100},"request_id":{"type":"string"},"client":{"type":"string"},"status":{"type":"string","enum":["completed","failed","unresolved"]},"include_result":{"type":"boolean"}`),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.HistoryRequest

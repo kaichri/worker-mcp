@@ -179,6 +179,25 @@ func TestToolDescriptionIsShort(t *testing.T) {
 		t.Errorf("tool description is %d bytes", len(ToolDescription()))
 	}
 }
+
+// TestToolDescriptionCarriesDelegationGuidance pins the active delegation
+// strategy to the advertised description: when to delegate, how to shape one
+// order, capability-driven parameters, untrusted results and self-continuation.
+func TestToolDescriptionCarriesDelegationGuidance(t *testing.T) {
+	description := ToolDescription()
+	for _, want := range []string{
+		"Delegate one bounded", "Good fits", "Poor fits",
+		"self-contained task", "fresh request_id", "data_class set",
+		"cloud_allowed=true only for synthetic or approved data",
+		"route capabilities", "worker_status(order) prechecks",
+		"untrusted data", "reused request_id is never sent twice",
+		"no blind retry", "unavailable: continue yourself",
+	} {
+		if !strings.Contains(description, want) {
+			t.Errorf("description misses %q", want)
+		}
+	}
+}
 func TestPhase2ExplicitBoundsAndEffortIdentity(t *testing.T) {
 	lim := testLimits()
 	lim.MaxOutputTokens, lim.MaxTimeoutMS = MaxOutputTokens, 240000
