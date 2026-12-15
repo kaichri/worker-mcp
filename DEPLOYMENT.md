@@ -450,6 +450,29 @@ Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt 
 
 **Verboten** sind `docker compose down -v`, unkontrolliertes Löschen, Force-Pull, destruktiver Reset, Überschreiben der Konfiguration und Änderungen an CK, OpenClaw, Plex oder JDownloader.
 
+## Rückweg von v0.0.6 auf v0.0.5 (Rezept, vorbereitet am 15.12.2026, nicht freigegeben)
+
+Jeder NAS-Eingriff folgt der zentralen Verwaltung: Ziel, Revision, Ausfallzeit, betroffene Dienste, Sicherungsumfang und Rückweg vorab nennen und erst nach Freigabe einmalig mit unverändertem Hash ausführen. Die Rückbau-Reihenfolge ist die umgekehrte des gemeinsamen Release: zuerst CK MCP auf den Vorgänger, dann Worker MCP.
+
+**Ledger-Downgrade vor dem Altbetrieb.** Der v0.0.5-Binärstand liest kein Ledger-Schema 3. Die zentrale NAS-CLI (`nas-admin/local_cli.py`, `operations.rollback`) prüft deshalb am laufenden Worker-Container das Contract-Label `worker-mcp.ledger-downgrade:3-to-2` und führt nach dem Stoppen, aber vor dem Umbenennen und dem Start des Vorgängers aus:
+
+```bash
+docker run --rm --network none --read-only --security-opt no-new-privileges \
+  --user 10001:10001 --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+  --volume <worker-data-volume>:/data worker-mcp:v0.0.6-phase5b downgrade /data/worker.sqlite3
+```
+
+Der Befehl erstellt ein verifiziertes Backup, wandelt Schema 3 zurück auf Schema 2 und bricht bei jedem Fehler ab, bevor der Vorgänger startet. Images ohne das Label überspringen die Wandlung ausdrücklich. Nachweis: `scripts/schema_rollback_proof.py` mit den echten Binärständen 07063f3 (v0.0.5) und 7986133 (v0.0.6-Phase 5b).
+
+**Hash-Aktualisierungen** (Werte aus dem lokalen Qualifikationslauf vom 15.12.2026 bzw. dem Betreiberarchiv):
+
+- Neue lokale Release-Images: Worker `worker-mcp:v0.0.6-phase5b` = `sha256:5e0ec0fcc4ed6644163e193ce248cc4d4f265b429334eb432a7131dd966c72c9` (Revision 7986133, Label `3-to-2`), CK `ck-mcp:v0.0.6-phase5b` = `sha256:cedae3b2c36baf262f487455a0ff5d5675a1ef731fe4f76b2b6fca10590a164b`. NAS-Builds erhalten eigene Digests; der Abgleich erfolgt gegen diese Zusammensetzung und die Commit-IDs.
+- Rückweg-Ziele aus Lauf `v005-20261213-184006-c3`: Worker `07063f3` mit Image-Digest `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5`, CK `55fccc7` mit `sha256:f03c96e5d00b3e56f35c1e40141e9793ebf96c1e6e6e919fadc77b126932ba56`. Start über die Vorgänger-Compose-Definition mit explizitem Image-Tag, `--no-build --pull never`.
+- Keine Rotation der Token- und Entry-Paare: die Endpunktidentität des Workers bleibt unverändert. Die sieben Verwaltungswerkzeuge der CK-Seite existieren nur unter v0.0.6; auf v0.0.5 antworten sie strukturiert mit `NOT_CONFIGURED`, ohne Freigabeänderung.
+- Die Override-Datei aus `WORKER_CONFIG_FILE` bleibt unverändert liegen: der v0.0.5-Stand liest sie nicht; beim Wiederaufstieg prüft `LoadStartup` jeden gespeicherten Schlüssel gegen die Konfiguration und bricht bei einem unbekannten Schlüssel laut ab.
+
+Danach die Schritte 9–11 des Update-Runbooks wiederholen, Ergebnis, Downgrade-Backup und Digests dokumentieren.
+
 ## Betriebsabnahme
 
 | Prüfung | Soll |

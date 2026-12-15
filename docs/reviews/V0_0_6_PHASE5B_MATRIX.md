@@ -11,7 +11,7 @@ Quelle: Astra-Review Phase 5a (NO-GO, 15.12.2026). Status je Befund:
 | P0-2 | Cloud-Zustimmung hing am Profilnamen | behoben: Kollisionen/Prefix-Duplikate abgelehnt [config.go, wiring.go], Grenzprüfung am ausgewählten Provider [service.go routePermissionViolation], explizite Datenklasse [policy.go, pool.go] | Gegenproben [cloud_boundary_test.go]; zu qualifizieren: statisch/dynamisch/kollidierend ohne externe Anfragen |
 | P0-3 | Unklarer Dispatch (408) erneut sendbar | behoben: HTTP-Antwort ⇒ `Sent` [openrouter.go, local.go, qoderclient.go], ID terminal gebunden | Gegenproben [dispatch_test.go: Live-Replay, Neustart, Routenwechsel]; zu qualifizieren: Stubs 408/Abbruch/4xx/5xx |
 | P0-4 | Admin-Rechte an normale OAuth-Rechte gekoppelt | behoben: Operator-Allowlist (sha256-Owner-Digests) [worker_admin.py], FORBIDDEN/NOT_CONFIGURED, reduzierter `worker_precheck` mit eigenem Scope | zu qualifizieren: Negative-Tests zweiter Client, Refresh-Grant, Legacy, LAN |
-| P0-5 | Rollback nach Migration scheitert an Schema 3 | behoben: `downgrade`-Befehl mit Backup [main.go, ledger.go], idempotentes applyV3, Nachweisskript [scripts/schema_rollback_proof.py] | zu qualifizieren: Lauf mit echten Binaries; NAS-Rezept vorbereiten (zurückgestellt) |
+| P0-5 | Rollback nach Migration scheitert an Schema 3 | behoben: `downgrade`-Befehl mit Backup [main.go, ledger.go], idempotentes applyV3, Nachweisskript [scripts/schema_rollback_proof.py] | bestanden: Lauf mit echten Binaries 07063f3 ↔ 7986133; NAS-Rückweg-Rezept vorbereitet [DEPLOYMENT.md], ausführungsfreigabe offen |
 | P1-1 | Lokaler Modellzustand mehrdeutig, Abschlussgründe unbelegt | behoben: konsistenter probeState, Invalidierung, Draft/OUTPUT_UNCONFIRMED nur bei bewiesenem `stop` | Gegenproben in local_test.go; zu qualifizieren |
 | P1-2 | Stale-Handling, dynamische Konfiguration, Statusableitung | teils behoben: stale-Markierung, Precheck-Grenzen, QODER_/OR_-Subprefixe | OFFEN: Status-Ableitung inkonsistent (admin.go), deaktivierte Routen nicht reaktivierbar, unbekannte Booleans still |
 | P1-3 | Nebenläufigkeit, Zeitgrenzen, Auditierung, Persistenz | teils behoben: Release-Trim, Retune nach Commit, Audit-Ereignis | OFFEN: file.go-Versionsprüfung, read.go-Override-Ausgabe, Startreihenfolge Basispool vor Overrides, retireGrace 120 s < Auftragsdauer, Discovery-Schema statisch |
@@ -31,11 +31,15 @@ Quelle: Astra-Review Phase 5a (NO-GO, 15.12.2026). Status je Befund:
 8. **behoben** execute/service.go liest das Schema live; admin apply ruft nach dem Commit den Schema-Sync, mcpx registriert `worker_execute` neu (SDK ersetzt das Tool und benachrichtigt die Sitzungen); Gegenproben `TestSchemaFollowsDynamicLimitChange`, `TestExecuteSchemaResyncAfterConfigUpdate`.
 9. **behoben** CK server.py: worker_execute-Text nennt das Einmalversprechen und die Neubeauftragung (`fresh=true` nur für einen echten neuen Auftrag); statisches W-Schema ([policy.go](../../internal/policy/policy.go)) ebenso angepasst; CK-Suite 636 Tests grün.
 
-## Verbleibende Qualifikationsschritte (keine Implementierungslücken)
+## Verbleibende Qualifikationsschritte (Phase 5c/5d, keine Implementierungslücken)
 
-- Negativqualifikation der Operator-Zugänge vollständig: zweiter Client, Refresh-Grant, LAN-Angebot über das kanonische Matrixwerkzeug.
-- NAS-Rückweg-Rezept vorbereiten (NAS-seitige Schritte, nur mit Freigabe).
-- Frischer Image-Scan (P1-5); OpenClaw-Schreib-/Forum-Leserechte separat prüfen.
+- Formale OAuth-Identitätsmatrix mit realen Clients und dem finalen NAS-Image (vollendet P0-1 und P0-4): zweiter Client, Refresh-Grant, LAN-Angebot über das kanonische Matrixwerkzeug.
+- Frischer Scan des finalen NAS-Builds (P1-5); OpenClaw-Schreib-/Forum-Leserechte separat prüfen.
+- NAS-Rückweg-Rezept ist vorbereitet ([DEPLOYMENT.md](../../../DEPLOYMENT.md), „Rückweg von v0.0.6 auf v0.0.5“); Ausführung nur mit Betreiberfreigabe.
+
+## Abschluss Phase 5b (15.12.2026)
+
+Die lokalen Nachweise sind abgeschlossen; Commits: Worker `7986133`, CK `13f2bda`. Linux-Race-Suite grün (23 Pakete, `go test -race`, golang:1.27.5-alpine, CGO). Release-Images aus den Commits gebaut: `worker-mcp:v0.0.6-phase5b` = `sha256:5e0ec0fc…` (Revision 7986133, Label `worker-mcp.ledger-downgrade:3-to-2`), `ck-mcp:v0.0.6-phase5b` = `sha256:cedae3b2…` (Nutzer 10001, Whitelist-Kontext). Details und Scanergebnis im [Phase-5b-Bericht](V0_0_6_PHASE5B_REPORT.md).
 
 ## Lokale Nachweise vom 15.12.2026 (P0-1, P0-5, P1-6)
 
