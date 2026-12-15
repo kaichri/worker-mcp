@@ -23,7 +23,7 @@ func newGuard(t *testing.T, limit int) *Guard {
 		AllowedHosts:   map[string]bool{"worker.example": true, "127.0.0.1": true},
 		AllowedOrigins: map[string]bool{"https://app.example": true},
 		Store:          store,
-		Scope:          auth.ScopeExecute,
+		Scopes:         []string{auth.ScopeExecute},
 		Limiter:        NewLimiter(limit, time.Minute),
 		Now:            func() time.Time { return time.Unix(1_700_000_000, 0) },
 	}

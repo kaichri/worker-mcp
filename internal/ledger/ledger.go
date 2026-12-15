@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the current schema revision.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const (
 	StateReserved = "reserved"
@@ -105,7 +105,7 @@ func (l *Ledger) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		version int
 		stmt    string
-	}{{1, schemaV1}, {2, schemaV2}} {
+	}{{1, schemaV1}, {2, schemaV2}, {3, schemaV3}} {
 		if current >= step.version {
 			continue
 		}
@@ -203,6 +203,27 @@ INSERT INTO reservations_v2(id, attempt_pk, window, unit, amount, state, created
 DROP TABLE reservations;
 ALTER TABLE reservations_v2 RENAME TO reservations;
 CREATE INDEX reservations_window_state ON reservations(window, state);
+`
+
+// schemaV3 adds the reasoning token count and the finish reason to every
+// attempt, so that the usage statistics can report them without parsing
+// stored results, and the event table for audits, rejections and duplicates.
+// All changes are additive: existing rows keep their values, the new attempt
+// columns stay NULL for them.
+const schemaV3 = `
+ALTER TABLE attempts ADD COLUMN reasoning_tokens INTEGER;
+ALTER TABLE attempts ADD COLUMN finish_reason TEXT;
+CREATE TABLE events (
+	id INTEGER PRIMARY KEY,
+	kind TEXT NOT NULL,
+	client TEXT NOT NULL,
+	action TEXT NOT NULL,
+	target TEXT NOT NULL,
+	detail TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX events_kind_created ON events(kind, created_at);
+CREATE INDEX events_created ON events(created_at);
 `
 
 // Ping verifies that the database is readable.
@@ -468,15 +489,21 @@ type SettleInput struct {
 	CreditsSource       string
 	InputTokens         *int64
 	OutputTokens        *int64
-	ActualModel         string
-	Subprovider         string
-	ErrorCode           string
-	ErrorScope          string
-	DurationMS          int64
-	Overrun             bool
-	Response            string
-	RequestStatus       string
-	Now                 time.Time
+	// ReasoningTokens is the reasoning share of the output, when the route
+	// reported a reliable breakdown. Nil means unknown.
+	ReasoningTokens *int64
+	// FinishReason is the raw finish reason the route reported, stored for
+	// the usage statistics. Empty means unknown.
+	FinishReason  string
+	ActualModel   string
+	Subprovider   string
+	ErrorCode     string
+	ErrorScope    string
+	DurationMS    int64
+	Overrun       bool
+	Response      string
+	RequestStatus string
+	Now           time.Time
 }
 
 // Settle books the attempt exactly once and updates its reservations.
@@ -522,11 +549,13 @@ func (l *Ledger) Settle(ctx context.Context, in SettleInput) error {
 	now := in.Now.UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE attempts SET state = ?, reported_nano = ?, cost_source = ?, reported_credits = ?,
-		 credits_source = ?, input_tokens = ?, output_tokens = ?, actual_model = ?, subprovider = ?,
+		 credits_source = ?, input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, finish_reason = ?,
+		 actual_model = ?, subprovider = ?,
 		 error_code = ?, error_scope = ?, overrun = ?, finished_at = ?, duration_ms = ?, result_json = ?
 		 WHERE id = ?`,
 		in.State, in.ReportedNano, nullString(in.CostSource), in.ReportedNanoCredits,
-		nullString(in.CreditsSource), in.InputTokens, in.OutputTokens,
+		nullString(in.CreditsSource), in.InputTokens, in.OutputTokens, in.ReasoningTokens,
+		nullString(in.FinishReason),
 		nullString(in.ActualModel), nullString(in.Subprovider), nullString(in.ErrorCode),
 		nullString(in.ErrorScope), boolToInt(in.Overrun), now, in.DurationMS, nullString(in.Response),
 		in.AttemptPK); err != nil {

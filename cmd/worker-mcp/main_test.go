@@ -27,6 +27,7 @@ import (
 	"worker-mcp/internal/pool"
 	"worker-mcp/internal/provider"
 	"worker-mcp/internal/provider/local"
+	"worker-mcp/internal/wiring"
 )
 
 func TestRunTokenProducesMatchingEntry(t *testing.T) {
@@ -278,7 +279,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 		},
 		MonthLimitNano: 10_000_000,
 	}
-	routes, profiles, err := buildRoutes(cfg)
+	routes, profiles, err := wiring.Build(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,9 +293,8 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 	defer db.Close()
 	routePool, err := pool.New(pool.Config{
 		Routes: routes, DefaultProfile: cfg.Profile.Name,
-		Probe: func(ctx context.Context, r pool.Route) error {
-			_, err := r.Provider.Quota(ctx)
-			return err
+		Probe: func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+			return r.Provider.Quota(ctx)
 		},
 	})
 	if err != nil {

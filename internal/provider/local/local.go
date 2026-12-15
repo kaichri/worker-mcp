@@ -181,6 +181,31 @@ func (a *Adapter) currentModel() string {
 	return a.cfg.Models[0]
 }
 
+// ChosenModel is the model the last successful probe reported loaded, or the
+// empty string when no probe has run yet. The management status uses it to
+// report which model the endpoint really serves without sending an order.
+func (a *Adapter) ChosenModel() string {
+	if model, ok := a.chosen.Load().(string); ok {
+		return model
+	}
+	return ""
+}
+
+// Runtime is the runtime family the endpoint last reported, or the empty
+// string when no probe has run yet.
+func (a *Adapter) Runtime() string {
+	return a.runtimeName()
+}
+
+// ProbedContext is the context window the catalog reported for the chosen
+// model, or 0 when no probe has run yet.
+func (a *Adapter) ProbedContext() int {
+	if probed, ok := a.probedContext.Load().(int); ok {
+		return probed
+	}
+	return 0
+}
+
 // Capabilities is the route's statement of the generic provider contract. The
 // claims are the adapter's: the endpoint reports no capability interface, so
 // the limits come from the operator configuration and the semantics from the

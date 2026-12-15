@@ -1,0 +1,341 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"worker-mcp/internal/auth"
+	"worker-mcp/internal/config"
+	"worker-mcp/internal/execute"
+	"worker-mcp/internal/ledger"
+	"worker-mcp/internal/pool"
+	"worker-mcp/internal/wiring"
+)
+
+// testEnv is a fixed environment with one local mock route.
+func testEnv(extra map[string]string) func(string) string {
+	base := map[string]string{
+		"WORKER_PROVIDER":          "mock",
+		"WORKER_MOCK_CONTENT":      "ok",
+		"WORKER_PROFILE_NAME":      "default",
+		"WORKER_PROFILE_QUALITY":   "standard",
+		"WORKER_MAX_OUTPUT_TOKENS": "2048",
+		"WORKER_REQUEST_LIMIT_USD": "0.05",
+		"WORKER_MONTH_LIMIT_USD":   "5",
+		"WORKER_LISTEN_ADDR":       "127.0.0.1:0",
+		"WORKER_HEALTH_ADDR":       "127.0.0.1:0",
+	}
+	for k, v := range extra {
+		base[k] = v
+	}
+	return func(key string) string { return base[key] }
+}
+
+// testTokens is the inline token entry of the harness; the token is "t".
+var testTokens = "codex|" + testHash + "|worker:execute|2099-01-01T00:00:00Z"
+
+// testHash is the hash of the fixed test token "t".
+var testHash = auth.HashToken("t")
+
+// harness is one running admin service over a mock configuration.
+type harness struct {
+	t       *testing.T
+	service *Service
+	file    string
+	env     map[string]string
+	db      *ledger.Ledger
+	exec    *execute.Service
+	pl      *pool.Pool
+}
+
+func newHarness(t *testing.T, env map[string]string) *harness {
+	t.Helper()
+	env["WORKER_TOKENS"] = testTokens
+	get := testEnv(env)
+	cfg, err := config.Load(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConfigFile = filepath.Join(t.TempDir(), "overrides.json")
+	routes, profiles, err := wiring.Build(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := pool.New(pool.Config{Routes: routes, DefaultProfile: cfg.Profile.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	svc, err := execute.New(execute.Config{
+		Ledger: db, Selector: pl, Profiles: profiles, DefaultProfile: cfg.Profile.Name,
+		Limits: cfg.Limits, MonthLimitNano: cfg.MonthLimitNano,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCtx, poolCancel := context.WithCancel(context.Background())
+	t.Cleanup(poolCancel)
+	go pl.Run(poolCtx)
+	adminSvc, err := New(Config{
+		BaseEnv: get, Effective: cfg, Execute: svc, Ledger: db,
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return map[pool.BlockKey]string{}, nil
+		},
+		RootCtx: context.Background(), Version: "test",
+	}, pl, poolCancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &harness{t: t, service: adminSvc, file: cfg.ConfigFile, env: env, db: db, exec: svc, pl: pl}
+}
+
+func (h *harness) apply(patch map[string]string, release string) (*UpdateResponse, error) {
+	h.t.Helper()
+	kind := "provider_update"
+	for key := range patch {
+		if !strings.HasPrefix(key, "WORKER_ROUTE_") {
+			kind = "config_update"
+			break
+		}
+	}
+	return h.service.Apply(context.Background(), "tester", UpdateRequest{
+		Kind: kind, Patch: patch, Release: release,
+	})
+}
+
+func TestApplyDynamicGlobalField(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	resp, err := h.apply(map[string]string{"WORKER_PROFILE_QUALITY": "high"}, "")
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+	if resp.Revision != 1 || len(resp.Applied) != 1 {
+		t.Fatalf("revision %d applied %v", resp.Revision, resp.Applied)
+	}
+	if got := h.service.effective.Profile.Quality; got != "high" {
+		t.Fatalf("profile quality = %q, want high", got)
+	}
+	// The override survived in the file.
+	raw, err := os.ReadFile(h.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file overrideFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Overrides["WORKER_PROFILE_QUALITY"] != "high" || file.Revision != 1 || file.UpdatedBy != "tester" {
+		t.Fatalf("file state %+v", file)
+	}
+	// The audit event is in the ledger.
+	ctx := context.Background()
+	events, err := h.db.Events(ctx, "", nil, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != ledger.EventConfigApplied {
+		t.Fatalf("events %+v", events)
+	}
+	if !strings.Contains(events[0].Detail, "WORKER_PROFILE_QUALITY") {
+		t.Fatalf("audit detail %q", events[0].Detail)
+	}
+}
+
+func TestApplyRefusesRestartRequiredAndUnknownKeys(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	for _, key := range []string{"WORKER_QODER_BASE_URL", "WORKER_NOT_A_FIELD", "WORKER_ROUTE_GHOST_MODELS"} {
+		_, err := h.apply(map[string]string{key: "x"}, "")
+		if err == nil {
+			t.Fatalf("%s accepted", key)
+		}
+		uerr, ok := err.(*UpdateError)
+		if !ok {
+			t.Fatalf("%s: wrong error type %T", key, err)
+		}
+		want := CodeRestartRequired
+		if strings.Contains(key, "NOT_A_FIELD") || strings.Contains(key, "GHOST") {
+			want = CodeInvalidField
+		}
+		if uerr.Code != want {
+			t.Fatalf("%s: code %s, want %s", key, uerr.Code, want)
+		}
+	}
+	if h.service.revision != 0 {
+		t.Fatalf("revision moved to %d on refusals", h.service.revision)
+	}
+}
+
+func TestApplyCostRaiseNeedsRelease(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	_, err := h.apply(map[string]string{"WORKER_MONTH_LIMIT_USD": "10"}, "")
+	uerr, ok := err.(*UpdateError)
+	if !ok || uerr.Code != CodeReleaseRequired {
+		t.Fatalf("err = %v, want %s", err, CodeReleaseRequired)
+	}
+	if len(uerr.Gated) == 0 || !strings.Contains(uerr.Gated[0], "5") {
+		t.Fatalf("gated = %v", uerr.Gated)
+	}
+	// With the release the raise applies.
+	resp, err := h.apply(map[string]string{"WORKER_MONTH_LIMIT_USD": "10"}, "Betreiber-Freigabe 2026-12-14")
+	if err != nil {
+		t.Fatalf("apply with release failed: %v", err)
+	}
+	if got := h.service.effective.MonthLimitNano; got != 10_000_000_000 {
+		t.Fatalf("month limit nano = %d", got)
+	}
+	if resp.Changes["WORKER_MONTH_LIMIT_USD"] == "" {
+		t.Fatal("missing change record")
+	}
+}
+
+func TestApplyInvalidValueLeavesStateUntouched(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	_, err := h.apply(map[string]string{"WORKER_MAX_OUTPUT_TOKENS": "notanumber"}, "")
+	uerr, ok := err.(*UpdateError)
+	if !ok || uerr.Code != CodeInvalidConfig {
+		t.Fatalf("err = %v", err)
+	}
+	if h.service.revision != 0 || h.service.effective.Limits.MaxOutputTokens != 2048 {
+		t.Fatal("state changed despite the refused patch")
+	}
+}
+
+func TestApplyEmptyValueRemovesOverride(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	if _, err := h.apply(map[string]string{"WORKER_PROFILE_QUALITY": "high"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// An empty value deletes the override, the environment value wins again.
+	if _, err := h.apply(map[string]string{"WORKER_PROFILE_QUALITY": ""}, ""); err != nil {
+		t.Fatalf("removal failed: %v", err)
+	}
+	if got := h.service.effective.Profile.Quality; got != "standard" {
+		t.Fatalf("quality = %q, want the environment value standard", got)
+	}
+	raw, _ := os.ReadFile(h.file)
+	var file overrideFile
+	_ = json.Unmarshal(raw, &file)
+	if _, present := file.Overrides["WORKER_PROFILE_QUALITY"]; present {
+		t.Fatal("override not removed from the file")
+	}
+}
+
+func TestOverridesResumeAfterRestart(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	if _, err := h.apply(map[string]string{"WORKER_PROFILE_QUALITY": "low"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh service over the same environment and the same file resumes the
+	// persisted quality.
+	get := testEnv(map[string]string{"WORKER_TOKENS": testTokens})
+	cfg, err := config.Load(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConfigFile = h.file
+	routes, profiles, err := wiring.Build(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := pool.New(pool.Config{Routes: routes, DefaultProfile: cfg.Profile.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc, err := execute.New(execute.Config{
+		Ledger: db, Selector: pl, Profiles: profiles, DefaultProfile: cfg.Profile.Name,
+		Limits: cfg.Limits, MonthLimitNano: cfg.MonthLimitNano,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := New(Config{
+		BaseEnv: get, Effective: cfg, Execute: svc, Ledger: db,
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return map[pool.BlockKey]string{}, nil
+		},
+		RootCtx: context.Background(), Version: "test",
+	}, pl, nil)
+	if err != nil {
+		t.Fatalf("resume failed: %v", err)
+	}
+	if got := fresh.effective.Profile.Quality; got != "low" {
+		t.Fatalf("resumed quality = %q, want low", got)
+	}
+	if fresh.revision != 1 {
+		t.Fatalf("resumed revision = %d", fresh.revision)
+	}
+}
+
+func TestStatusAndProvidersAndConfig(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	ctx := context.Background()
+	status, err := h.service.Status(ctx, StatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Version != "test" || status.Profile != "default" || len(status.Routes) != 1 {
+		t.Fatalf("status %+v", status)
+	}
+	if status.Month == nil || status.Month.Orders != 0 {
+		t.Fatalf("month %+v", status.Month)
+	}
+	providers := h.service.Providers()
+	if len(providers) != 1 || providers[0].Provider != "mock" {
+		t.Fatalf("providers %+v", providers)
+	}
+	if providers[0].Capabilities == nil || len(providers[0].Capabilities.Unknown) == 0 {
+		t.Fatal("capability view incomplete")
+	}
+	view := h.service.ConfigGet()
+	if view.Revision != 0 || view.Profile.Name != "default" {
+		t.Fatalf("config view %+v", view)
+	}
+	// Suitability evaluation answers without dispatching anything. The
+	// single-provider profile is pinned: its route is always selected and no
+	// filter applies to it.
+	suit, err := h.service.Status(ctx, StatusRequest{Order: &StatusOrder{MinQuality: "high"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suit.Order == nil || len(suit.Order.Routes) != 1 {
+		t.Fatalf("suitability %+v", suit.Order)
+	}
+	if !suit.Order.Routes[0].Selected || !suit.Order.Routes[0].Eligible {
+		t.Fatalf("pinned route must be selected and eligible: %+v", suit.Order.Routes[0])
+	}
+	if len(suit.Order.Routes[0].Reasons) != 0 {
+		t.Fatalf("pinned route must have no reasons: %v", suit.Order.Routes[0].Reasons)
+	}
+}
+
+func TestHistoryAndUsageRead(t *testing.T) {
+	h := newHarness(t, map[string]string{})
+	ctx := context.Background()
+	stats, err := h.service.Usage(ctx, UsageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Orders != 0 {
+		t.Fatalf("usage %+v", stats)
+	}
+	orders, err := h.service.History(ctx, HistoryRequest{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 0 {
+		t.Fatalf("history %+v", orders)
+	}
+}

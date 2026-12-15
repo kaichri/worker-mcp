@@ -84,11 +84,11 @@ func newScenario(t *testing.T, monthCredits int64, routes []pool.Route) *scenari
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return map[pool.BlockKey]string{}, nil
 		},
-		Probe: func(_ context.Context, r pool.Route) error {
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
 			if down[r.Name] {
-				return errors.New("host is off")
+				return provider.QuotaState{}, errors.New("host is off")
 			}
-			return nil
+			return provider.QuotaState{}, nil
 		},
 	})
 	if err != nil {

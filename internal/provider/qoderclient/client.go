@@ -57,7 +57,7 @@ type Config struct {
 
 // Client is the core side of the control channel.
 type Client struct {
-	cfg    Config
+	cfg    atomic.Pointer[Config]
 	secret []byte
 	hello  qoderapi.Hello
 	mu     sync.Mutex
@@ -90,7 +90,8 @@ func New(cfg Config) (*Client, error) {
 	if err := validateExpect(cfg.Expect); err != nil {
 		return nil, err
 	}
-	c := &Client{cfg: cfg, secret: secret}
+	c := &Client{secret: secret}
+	c.cfg.Store(&cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.RequestTimeout)
 	defer cancel()
 	hello, err := c.handshake(ctx)
@@ -99,6 +100,35 @@ func New(cfg Config) (*Client, error) {
 	}
 	c.hello = hello
 	return c, nil
+}
+
+// snapshot returns the current configuration.
+func (c *Client) snapshot() Config { return *c.cfg.Load() }
+
+// Snapshot returns the current configuration for identity comparisons.
+func (c *Client) Snapshot() Config { return c.snapshot() }
+
+// Retune swaps the dynamic fields of the configuration without a new
+// handshake. Every field the adapter handshake verifies is identity: the
+// whole Expect block must be unchanged, so only the timeouts may move. A
+// changed identity needs a full reconnect, which the management API refuses
+// instead. The swap is atomic for orders that read the configuration
+// afterwards.
+func (c *Client) Retune(cfg Config) error {
+	old := c.snapshot()
+	same := old.SocketPath == cfg.SocketPath && old.SecretFile == cfg.SecretFile &&
+		old.Expect == cfg.Expect
+	if !same {
+		return errors.New("qoderclient: retune may only change timeouts, not the verified adapter identity")
+	}
+	if cfg.DialTimeout <= 0 {
+		cfg.DialTimeout = old.DialTimeout
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = old.RequestTimeout
+	}
+	c.cfg.Store(&cfg)
+	return nil
 }
 
 func validateExpect(e Expect) error {
@@ -179,13 +209,14 @@ func (c *Client) Infer(ctx context.Context, req provider.Request) (provider.Resu
 	if _, err := c.handshake(ctx); err != nil {
 		return provider.Result{}, err
 	}
+	cfg := c.snapshot()
 	order := qoderapi.Order{
 		ProtocolVersion: qoderapi.ProtocolVersion,
 		RequestID:       req.RequestID,
 		Task:            req.Task,
 		Context:         req.Context,
-		Model:           c.cfg.Expect.Model,
-		ModelID:         c.cfg.Expect.ModelID,
+		Model:           cfg.Expect.Model,
+		ModelID:         cfg.Expect.ModelID,
 		ReasoningEffort: req.ReasoningEffort,
 		MaxOutputTokens: req.MaxOutputTokens,
 		Format:          req.Format,
@@ -241,7 +272,7 @@ func (c *Client) Infer(ctx context.Context, req provider.Request) (provider.Resu
 }
 
 func (c *Client) timeoutMS(ctx context.Context) int {
-	limit := c.cfg.RequestTimeout
+	limit := c.snapshot().RequestTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		if remaining := time.Until(deadline); remaining < limit {
 			limit = remaining
@@ -286,23 +317,26 @@ func (c *Client) verify(hello qoderapi.Hello) *provider.Error {
 		return mismatch("protocol_version")
 	case hello.Provider != Name:
 		return mismatch("provider")
-	case hello.Model != c.cfg.Expect.Model:
+	}
+	cfg := c.snapshot()
+	switch {
+	case hello.Model != cfg.Expect.Model:
 		return mismatch("model")
-	case hello.ModelID != c.cfg.Expect.ModelID:
+	case hello.ModelID != cfg.Expect.ModelID:
 		return mismatch("model_id")
-	case hello.Effort != c.cfg.Expect.Effort:
+	case hello.Effort != cfg.Expect.Effort:
 		return mismatch("effort")
 	case !slices.Contains(hello.Efforts, hello.Effort):
 		// The pinned default effort must be among the levels the adapter
 		// reports, otherwise per-order efforts are untrustworthy.
 		return mismatch("efforts")
-	case hello.MaxOutputTokens != c.cfg.Expect.MaxOutputTokens:
+	case hello.MaxOutputTokens != cfg.Expect.MaxOutputTokens:
 		return mismatch("max_output_tokens")
-	case hello.CreditBoundNano != c.cfg.Expect.CreditBoundNano:
+	case hello.CreditBoundNano != cfg.Expect.CreditBoundNano:
 		return mismatch("credit_bound_nano")
-	case hello.CLISHA256 != c.cfg.Expect.CLISHA256:
+	case hello.CLISHA256 != cfg.Expect.CLISHA256:
 		return mismatch("cli_sha256")
-	case hello.SettingsSHA256 != c.cfg.Expect.SettingsSHA256:
+	case hello.SettingsSHA256 != cfg.Expect.SettingsSHA256:
 		return mismatch("settings_sha256")
 	}
 	return nil
@@ -358,11 +392,11 @@ func (c *countedConn) Write(p []byte) (int, error) {
 // do performs exactly one request on exactly one fresh connection.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) (int, []byte, *wireState, error) {
 	st := &wireState{}
-	dialer := &net.Dialer{Timeout: c.cfg.DialTimeout}
+	dialer := &net.Dialer{Timeout: c.snapshot().DialTimeout}
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, "unix", c.cfg.SocketPath)
+			conn, err := dialer.DialContext(ctx, "unix", c.snapshot().SocketPath)
 			if err != nil {
 				return nil, err
 			}

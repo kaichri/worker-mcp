@@ -15,6 +15,13 @@ import (
 const (
 	ScopeExecute = "worker:execute"
 	ScopeRead    = "worker:read"
+	// ScopeAdminRead authorizes the read-only management tools: status,
+	// provider list, config read, usage and history.
+	ScopeAdminRead = "worker:admin:read"
+	// ScopeAdminWrite authorizes the management tools that change the runtime
+	// configuration. It never implies ScopeAdminRead; a write-only token is
+	// deliberately blind.
+	ScopeAdminWrite = "worker:admin:write"
 )
 
 var (

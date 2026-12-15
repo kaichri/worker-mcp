@@ -132,6 +132,22 @@ type Service struct {
 	cfg       Config
 	slot      chan struct{}
 	accepting atomic.Bool
+	// live is the swappable runtime view. An order reads it once at its start,
+	// so a concurrent management update never changes a running order.
+	live atomic.Pointer[Runtime]
+}
+
+// Runtime is the part of the service configuration that the management API
+// may replace while the server runs. The ledger, the logger and the clock stay
+// with the immutable Config: they are infrastructure, not policy.
+type Runtime struct {
+	Selector              Selector
+	Provider              provider.Provider
+	Profiles              map[string]policy.Profile
+	DefaultProfile        string
+	Limits                policy.Limits
+	MonthLimitNano        int64
+	MonthLimitNanoCredits int64
 }
 
 // New builds the service.
@@ -153,7 +169,29 @@ func New(cfg Config) (*Service, error) {
 	}
 	s := &Service{cfg: cfg, slot: make(chan struct{}, 1)}
 	s.accepting.Store(true)
+	s.live.Store(&Runtime{
+		Selector: cfg.Selector, Provider: cfg.Provider, Profiles: cfg.Profiles,
+		DefaultProfile: cfg.DefaultProfile, Limits: cfg.Limits,
+		MonthLimitNano: cfg.MonthLimitNano, MonthLimitNanoCredits: cfg.MonthLimitNanoCredits,
+	})
 	return s, nil
+}
+
+// ApplyRuntime atomically replaces the routing, the profiles and the limits.
+// Orders that are already running keep the view they started with, because
+// every order reads the runtime once at its start.
+func (s *Service) ApplyRuntime(r Runtime) error {
+	if len(r.Profiles) == 0 {
+		return errors.New("execute: no profile configured")
+	}
+	if _, ok := r.Profiles[r.DefaultProfile]; !ok {
+		return errors.New("execute: default profile is not configured")
+	}
+	if r.Selector == nil && r.Provider == nil {
+		return errors.New("execute: selector and provider are both empty")
+	}
+	s.live.Store(&r)
+	return nil
 }
 
 func (s *Service) InputSchema() json.RawMessage {
@@ -186,16 +224,17 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if !s.Accepting() {
 		return reject("", CodeShuttingDown, "", "no new orders", 0)
 	}
-	in, violation := policy.Parse(raw, s.cfg.Limits, s.cfg.Profiles, s.cfg.DefaultProfile)
+	rt := s.live.Load()
+	in, violation := policy.Parse(raw, rt.Limits, rt.Profiles, rt.DefaultProfile)
 	if violation != nil {
-		resp := reject(in.RequestID, violation.Code, violation.Field, violation.Detail, 0)
+		resp := s.rejectEvent(client, in.RequestID, violation.Code, violation.Field, violation.Detail, 0)
 		resp.Error.Minimum, resp.Error.Maximum, resp.Error.Allowed = violation.Minimum, violation.Maximum, violation.Allowed
 		return resp
 	}
-	profile := s.cfg.Profiles[in.Profile]
-	prov, route, serr := s.selectProvider(ctx, in, profile)
+	profile := rt.Profiles[in.Profile]
+	prov, route, serr := s.selectProvider(ctx, in, profile, rt)
 	if serr != nil {
-		return reject(in.RequestID, policy.CodeNoModel, "profile", "no eligible route", 0)
+		return s.rejectEvent(client, in.RequestID, policy.CodeNoModel, "profile", "no eligible route", 0)
 	}
 
 	req := provider.Request{
@@ -211,19 +250,19 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	credits := estimate.Credits
 	switch {
 	case err != nil:
-		return reject(in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
 	case credits == nil && !estimate.Verified:
-		return reject(in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetUnverified, "budget", "no enforceable cost bound", 0)
 	case credits != nil && (estimate.Verified || estimate.BoundNanoUSD != 0):
-		return reject(in.RequestID, CodeBudgetUnverified, "budget", "usd and credits must not be mixed", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetUnverified, "budget", "usd and credits must not be mixed", 0)
 	case credits != nil && credits.Bound <= 0:
-		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no enforceable credit bound", 0)
-	case credits != nil && (in.BudgetNanoCredits <= 0 || s.cfg.MonthLimitNanoCredits <= 0):
-		return reject(in.RequestID, CodeBudgetUnverified, "credits", "no configured credit limit", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetUnverified, "credits", "no enforceable credit bound", 0)
+	case credits != nil && (in.BudgetNanoCredits <= 0 || rt.MonthLimitNanoCredits <= 0):
+		return s.rejectEvent(client, in.RequestID, CodeBudgetUnverified, "credits", "no configured credit limit", 0)
 	case credits != nil && in.BudgetUSDRequested:
 		// The caller named a USD cap that this route cannot honour. The order
 		// is refused instead of silently billing a different unit.
-		return reject(in.RequestID, policy.CodeValidation, "budget.usd", "not used on a credit route", 0)
+		return s.rejectEvent(client, in.RequestID, policy.CodeValidation, "budget.usd", "not used on a credit route", 0)
 	}
 	bound := estimate.BoundNanoUSD
 	var boundCredits int64
@@ -241,7 +280,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		if errors.Is(orderCtx.Err(), context.DeadlineExceeded) {
 			code = provider.CodeTimeout
 		}
-		return reject(in.RequestID, code, "request", "order expired while waiting for the execution slot", 0)
+		return s.rejectEvent(client, in.RequestID, code, "request", "order expired while waiting for the execution slot", 0)
 	}
 	if !s.Accepting() {
 		// The shutdown began while the order waited for the execution slot.
@@ -262,10 +301,10 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		BoundNano:               bound,
 		RequestLimitNano:        in.BudgetNano,
 		MonthWindow:             started.UTC().Format("2006-01"),
-		MonthLimitNano:          s.cfg.MonthLimitNano,
+		MonthLimitNano:          rt.MonthLimitNano,
 		BoundNanoCredits:        boundCredits,
 		RequestLimitNanoCredits: in.BudgetNanoCredits,
-		MonthLimitNanoCredits:   s.cfg.MonthLimitNanoCredits,
+		MonthLimitNanoCredits:   rt.MonthLimitNanoCredits,
 		Now:                     started,
 	})
 	cancelReserve()
@@ -273,25 +312,26 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		return reject(in.RequestID, CodeInternal, "", "reservation failed", 0)
 	}
 	if outcome.Mismatch {
-		return reject(in.RequestID, CodeDuplicateMismatch, "request_id", "reused with other input", 0)
+		return s.rejectEvent(client, in.RequestID, CodeDuplicateMismatch, "request_id", "reused with other input", 0)
 	}
 	if outcome.Duplicate {
+		s.recordDuplicate(client, in.RequestID)
 		return s.replay(in.RequestID, outcome.Stored)
 	}
 	if outcome.BlockedReason != "" {
-		return reject(in.RequestID, CodeRouteBlocked, "provider", outcome.BlockedReason, 0)
+		return s.rejectEvent(client, in.RequestID, CodeRouteBlocked, "provider", outcome.BlockedReason, 0)
 	}
 	if outcome.RequestLimit {
-		return reject(in.RequestID, CodeBudgetExceeded, "request", "bound exceeds order budget", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetExceeded, "request", "bound exceeds order budget", 0)
 	}
 	if outcome.MonthExceeded {
-		return reject(in.RequestID, CodeBudgetExceeded, "month", "monthly limit reached", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetExceeded, "month", "monthly limit reached", 0)
 	}
 	if outcome.RequestLimitCredits {
-		return reject(in.RequestID, CodeBudgetExceeded, "request", "credit bound exceeds order credit budget", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetExceeded, "request", "credit bound exceeds order credit budget", 0)
 	}
 	if outcome.MonthExceededCredits {
-		return reject(in.RequestID, CodeBudgetExceeded, "month", "monthly credit limit reached", 0)
+		return s.rejectEvent(client, in.RequestID, CodeBudgetExceeded, "month", "monthly credit limit reached", 0)
 	}
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
@@ -407,6 +447,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		resp.Model = route.Model
 		settle := ledger.SettleInput{
 			State: state, ErrorCode: code, ErrorScope: scope, DurationMS: duration,
+			ReasoningTokens: perrReasoning(perr), FinishReason: perrFinishReason(perr),
 			Now: s.cfg.Now(),
 		}
 		if sent && perr != nil && perr.Usage != nil {
@@ -520,14 +561,16 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	resp.Uncertainties = append(resp.Uncertainties, result.Uncertainties...)
 
 	settle := ledger.SettleInput{
-		AttemptPK:    outcome.AttemptPK,
-		InputTokens:  result.Usage.InputTokens,
-		OutputTokens: result.Usage.OutputTokens,
-		CostSource:   result.Usage.CostSource,
-		ActualModel:  result.ActualModel,
-		Subprovider:  result.Subprovider,
-		DurationMS:   duration,
-		Now:          s.cfg.Now(),
+		AttemptPK:       outcome.AttemptPK,
+		InputTokens:     result.Usage.InputTokens,
+		OutputTokens:    result.Usage.OutputTokens,
+		ReasoningTokens: result.Usage.ReasoningTokens,
+		FinishReason:    result.FinishReason,
+		CostSource:      result.Usage.CostSource,
+		ActualModel:     result.ActualModel,
+		Subprovider:     result.Subprovider,
+		DurationMS:      duration,
+		Now:             s.cfg.Now(),
 	}
 	// A unit that was bound needs a reported amount before the attempt may be
 	// booked; otherwise the reservation stays bound.
@@ -638,14 +681,56 @@ func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) 
 // single configured provider serves every profile that names it, which is the
 // v0.0.5 behaviour.
 func (s *Service) selectProvider(ctx context.Context, in policy.Input,
-	profile policy.Profile) (provider.Provider, provider.RouteInfo, error) {
-	if s.cfg.Selector != nil {
-		return s.cfg.Selector.SelectOrder(ctx, in)
+	profile policy.Profile, rt *Runtime) (provider.Provider, provider.RouteInfo, error) {
+	if rt.Selector != nil {
+		return rt.Selector.SelectOrder(ctx, in)
 	}
-	if profile.Provider != s.cfg.Provider.Name() {
+	if profile.Provider != rt.Provider.Name() {
 		return nil, provider.RouteInfo{}, errors.New("execute: profile names another provider")
 	}
-	return s.cfg.Provider, provider.RouteInfo{Route: profile.Name, Model: profile.Model}, nil
+	return rt.Provider, provider.RouteInfo{Route: profile.Name, Model: profile.Model}, nil
+}
+
+// rejectEvent returns the rejection response and, when no attempt was made,
+// records the refusal in the ledger event table. Refusals after an attempt
+// are already visible as attempts and are not recorded again.
+func (s *Service) rejectEvent(client, requestID, code, field, detail string, attempts int) Response {
+	resp := reject(requestID, code, field, detail, attempts)
+	if attempts == 0 {
+		s.recordRejection(client, requestID, code, field, detail)
+	}
+	return resp
+}
+
+// recordRejection persists one refused order. A failed event write never
+// changes the response of the order.
+func (s *Service) recordRejection(client, requestID, code, field, detail string) {
+	doc, err := json.Marshal(map[string]string{"field": field, "detail": detail})
+	if err != nil {
+		doc = []byte("{}")
+	}
+	ctx, cancel := s.settleCtx()
+	defer cancel()
+	err = s.cfg.Ledger.RecordEvent(ctx, ledger.EventInput{
+		Kind: ledger.EventRejected, Client: client, Action: code, Target: requestID,
+		Detail: string(doc), Timestamp: s.cfg.Now(),
+	})
+	if err != nil && s.cfg.Logger != nil {
+		s.cfg.Logger.Warn("rejection event failed", "code", code, "error", err)
+	}
+}
+
+// recordDuplicate persists one replay that was served from the ledger.
+func (s *Service) recordDuplicate(client, requestID string) {
+	ctx, cancel := s.settleCtx()
+	defer cancel()
+	err := s.cfg.Ledger.RecordEvent(ctx, ledger.EventInput{
+		Kind: ledger.EventDuplicate, Client: client, Action: "replay", Target: requestID,
+		Detail: "{}", Timestamp: s.cfg.Now(),
+	})
+	if err != nil && s.cfg.Logger != nil {
+		s.cfg.Logger.Warn("duplicate event failed", "error", err)
+	}
 }
 
 // reportedCredits returns the credits that a failed call still reported.
@@ -657,6 +742,22 @@ func reportedCredits(perr *provider.Error) *provider.CreditUsage {
 		return nil
 	}
 	return perr.Usage.Credits
+}
+
+// perrReasoning returns the reasoning tokens that a failed call reported.
+func perrReasoning(perr *provider.Error) *int64 {
+	if perr == nil || perr.Usage == nil {
+		return nil
+	}
+	return perr.Usage.ReasoningTokens
+}
+
+// perrFinishReason returns the finish reason that a failed call received.
+func perrFinishReason(perr *provider.Error) string {
+	if perr == nil {
+		return ""
+	}
+	return perr.FinishReason
 }
 
 // reportedUSD returns the USD amount that a failed call still reported, or nil

@@ -21,12 +21,14 @@ func IdentityFromContext(ctx context.Context) *auth.Identity {
 	return id
 }
 
-// Guard enforces method, host, origin, authentication and rate limits.
+// Guard enforces method, host, origin, authentication and rate limits. Scopes
+// is the any-of list: a token needs at least one of them to reach the endpoint,
+// and every tool enforces its own scope again.
 type Guard struct {
 	AllowedHosts   map[string]bool
 	AllowedOrigins map[string]bool
 	Store          *auth.Store
-	Scope          string
+	Scopes         []string
 	Limiter        *Limiter
 	Logger         *slog.Logger
 	Now            func() time.Time
@@ -60,7 +62,7 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if !identity.Has(g.Scope) {
+		if !g.scopeAllowed(identity) {
 			g.log(r, "scope_rejected", identity.Client)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -74,6 +76,18 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, identity)))
 	})
+}
+
+func (g *Guard) scopeAllowed(identity *auth.Identity) bool {
+	if len(g.Scopes) == 0 {
+		return false
+	}
+	for _, scope := range g.Scopes {
+		if identity.Has(scope) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Guard) hostAllowed(host string) bool {

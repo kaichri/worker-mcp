@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"worker-mcp/internal/admin"
 	"worker-mcp/internal/auth"
 	"worker-mcp/internal/config"
 	"worker-mcp/internal/execute"
@@ -26,13 +27,8 @@ import (
 	"worker-mcp/internal/httpx"
 	"worker-mcp/internal/ledger"
 	"worker-mcp/internal/mcpx"
-	"worker-mcp/internal/policy"
 	"worker-mcp/internal/pool"
-	"worker-mcp/internal/provider"
-	"worker-mcp/internal/provider/local"
-	"worker-mcp/internal/provider/mock"
-	"worker-mcp/internal/provider/openrouter"
-	"worker-mcp/internal/provider/qoderclient"
+	"worker-mcp/internal/wiring"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -123,7 +119,7 @@ func serve(stderr io.Writer) error {
 		logger.Warn("recovered interrupted attempts", "released", report.Released, "held", report.Held)
 	}
 
-	routes, profiles, err := buildRoutes(cfg)
+	routes, profiles, err := wiring.Build(cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -138,7 +134,9 @@ func serve(stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	go routePool.Run(ctx)
+	poolCtx, poolCancel := context.WithCancel(ctx)
+	defer poolCancel()
+	go routePool.Run(poolCtx)
 	service, err := execute.New(execute.Config{
 		Ledger:                db,
 		Selector:              routePool,
@@ -152,18 +150,32 @@ func serve(stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	adminService, err := admin.New(admin.Config{
+		BaseEnv:   os.Getenv,
+		Effective: cfg,
+		Execute:   service,
+		Ledger:    db,
+		Logger:    logger,
+		Blocks:    blockSource(db),
+		RootCtx:   ctx,
+		Version:   versionString(),
+	}, routePool, poolCancel)
+	if err != nil {
+		return err
+	}
 
 	guard := &httpx.Guard{
 		AllowedHosts:   toSet(cfg.AllowedHosts),
 		AllowedOrigins: toSet(cfg.AllowedOrigins),
 		Store:          store,
-		Scope:          auth.ScopeExecute,
+		Scopes:         []string{auth.ScopeExecute, auth.ScopeAdminRead, auth.ScopeAdminWrite},
 		Limiter:        httpx.NewLimiter(cfg.RateLimit, cfg.RateWindow),
 		Logger:         logger,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", guard.Wrap(mcpx.Handler(mcpx.Config{
 		Service:            service,
+		Admin:              adminService,
 		Version:            versionString(),
 		Logger:             logger,
 		SessionTimeout:     cfg.SessionTimeout,
@@ -276,117 +288,6 @@ func blockSource(db *ledger.Ledger) func(ctx context.Context) (map[pool.BlockKey
 			out[pool.BlockKey{Provider: b.Provider, Model: b.Model}] = b.Reason
 		}
 		return out, nil
-	}
-}
-
-// buildRoutes builds the pool routes and profiles. The legacy single-provider
-// configuration becomes one pinned route, so both modes share the same
-// selection and health path.
-func buildRoutes(cfg config.Config) ([]pool.Route, map[string]policy.Profile, error) {
-	profile := cfg.Profile
-	profiles := map[string]policy.Profile{}
-	var routes []pool.Route
-	var qoderPoolEfforts []string
-	if !cfg.RoutesMode {
-		p, err := buildProvider(cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		profile.Cloud = p.Cloud()
-		profiles[profile.Name] = profile
-		routes = append(routes, pool.Route{
-			Name: profile.Name, Profile: profile.Name, Pool: true, Quality: profile.Quality,
-			Model: profile.Model, Provider: p,
-		})
-		return routes, profiles, nil
-	}
-	for _, r := range cfg.Routes {
-		var prov provider.Provider
-		efforts := []string{}
-		switch r.Kind {
-		case config.RouteKindLocal:
-			p, err := local.New(r.Local)
-			if err != nil {
-				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
-			}
-			prov = p
-			efforts = r.Local.AllowedReasoningEfforts
-		case config.RouteKindOpenRouter:
-			p, err := openrouter.New(r.OpenRouter)
-			if err != nil {
-				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
-			}
-			prov = p
-			efforts = r.OpenRouter.AllowedReasoningEfforts
-		case config.RouteKindQoder:
-			p, err := qoderclient.New(r.Qoder)
-			if err != nil {
-				return nil, nil, fmt.Errorf("route %s: %w", r.Name, err)
-			}
-			prov = p
-			efforts = p.Efforts()
-			if r.Pool {
-				qoderPoolEfforts = efforts
-			}
-		default:
-			return nil, nil, fmt.Errorf("route %s: unsupported kind %q", r.Name, r.Kind)
-		}
-		profiles[r.Name] = policy.Profile{
-			Name: r.Name, Quality: r.Quality, Provider: r.Kind, Model: r.Model,
-			Cloud:               prov.Cloud(),
-			DefaultOutputTokens: profile.DefaultOutputTokens,
-			ReasoningEfforts:    efforts,
-		}
-		routes = append(routes, pool.Route{
-			Name: r.Name, Profile: r.Name, Pool: r.Pool, Quality: r.Quality,
-			Priority: r.Priority, CostRank: r.CostRank, Model: r.Model, Provider: prov,
-		})
-	}
-	// The dynamic default profile accepts every effort level that any pool
-	// route claims, so a per-order effort reaches the routes that support it.
-	// The Qoder route reports its levels in the verified handshake, which the
-	// static configuration cannot know.
-	poolEfforts := map[string]bool{}
-	for _, effort := range profile.ReasoningEfforts {
-		poolEfforts[effort] = true
-	}
-	for _, effort := range qoderPoolEfforts {
-		poolEfforts[effort] = true
-	}
-	profile.ReasoningEfforts = sortedKeys(poolEfforts)
-	profiles[profile.Name] = profile
-	return routes, profiles, nil
-}
-
-func buildProvider(cfg config.Config) (provider.Provider, error) {
-	switch cfg.Provider.Kind {
-	case "mock":
-		m := cfg.Provider.Mock
-		remaining := m.QuotaRemaining
-		return mock.New("mock", false, mock.Behavior{
-			Content:      cfg.Provider.MockContent,
-			Model:        cfg.Profile.Model,
-			Subprovider:  "local",
-			InputTokens:  m.InputTokens,
-			OutputTokens: m.OutputTokens,
-			CostNano:     m.CostNano,
-			HasUsage:     true,
-			BoundNano:    m.BoundNano,
-			Verified:     m.Verified,
-			Delay:        time.Duration(m.DelayMS) * time.Millisecond,
-			Quota: provider.QuotaState{
-				Verified:      m.Verified,
-				RemainingNano: &remaining,
-			},
-		}), nil
-	case "openrouter":
-		return openrouter.New(cfg.Provider.OpenRouter)
-	case "local":
-		return local.New(cfg.Provider.Local)
-	case "qoder":
-		return qoderclient.New(cfg.Provider.Qoder)
-	default:
-		return nil, fmt.Errorf("unsupported provider %q", cfg.Provider.Kind)
 	}
 }
 

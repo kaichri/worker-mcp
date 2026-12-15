@@ -80,7 +80,7 @@ func newHarnessWith(t *testing.T, transportLimit, orderLimit int) *harness {
 		AllowedHosts:   map[string]bool{"127.0.0.1": true, "localhost": true},
 		AllowedOrigins: map[string]bool{"https://app.example": true},
 		Store:          store,
-		Scope:          auth.ScopeExecute,
+		Scopes:         []string{auth.ScopeExecute},
 		Limiter:        httpx.NewLimiter(transportLimit, time.Minute),
 	}
 	mux := http.NewServeMux()

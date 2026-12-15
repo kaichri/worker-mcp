@@ -3,6 +3,7 @@ package pool_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -79,7 +80,7 @@ func TestSelectIsDeterministicForTheSameSnapshot(t *testing.T) {
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return map[pool.BlockKey]string{}, nil
 		},
-		Probe: func(context.Context, pool.Route) error { return nil },
+		Probe: func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,11 +115,11 @@ func TestSelectSkipsUnavailableRoutes(t *testing.T) {
 			route("maya", "maya", true, policy.QualityStandard, live),
 		},
 		DefaultProfile: "default",
-		Probe: func(_ context.Context, r pool.Route) error {
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
 			if r.Provider == down {
-				return errors.New("dial refused")
+				return provider.QuotaState{}, errors.New("dial refused")
 			}
-			return nil
+			return provider.QuotaState{}, nil
 		},
 	})
 	if err != nil {
@@ -136,7 +137,9 @@ func TestSelectSkipsUnavailableRoutes(t *testing.T) {
 	alone, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, down)},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+		Probe: func(context.Context, pool.Route) (provider.QuotaState, error) {
+			return provider.QuotaState{}, errors.New("down")
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +166,7 @@ func TestSelectSkipsBlockedRoutes(t *testing.T) {
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return blocks, nil
 		},
-		Probe: func(context.Context, pool.Route) error { return nil },
+		Probe: func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +199,7 @@ func TestSelectFiltersByContract(t *testing.T) {
 			route("high", "high", true, policy.QualityHigh, high),
 		},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return nil },
+		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +210,7 @@ func TestSelectFiltersByContract(t *testing.T) {
 	onlyLow, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("low", "low", true, policy.QualityLow, low)},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return nil },
+		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +246,7 @@ func TestSelectNeverUsesUnreleasedCloudRoutes(t *testing.T) {
 			route("openrouter", "openrouter", false, policy.QualityHigh, cloud),
 		},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return nil },
+		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +299,7 @@ func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
 			route("qoder", "qoder", true, policy.QualityHigh, quoder),
 		},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return nil },
+		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -316,11 +319,11 @@ func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
 			route("qoder", "qoder", true, policy.QualityHigh, quoder),
 		},
 		DefaultProfile: "default",
-		Probe: func(_ context.Context, r pool.Route) error {
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
 			if r.Provider.Cloud() {
-				return nil
+				return provider.QuotaState{}, nil
 			}
-			return errors.New("host is off")
+			return provider.QuotaState{}, errors.New("host is off")
 		},
 	})
 	if err != nil {
@@ -373,7 +376,7 @@ func TestSelectAppliesCloudFilters(t *testing.T) {
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return blocks.snapshot(), nil
 		},
-		Probe:           func(context.Context, pool.Route) error { return nil },
+		Probe:           func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
 		RefreshInterval: 2 * time.Millisecond,
 		Now:             time.Now,
 	})
@@ -429,7 +432,9 @@ func TestPinnedSelectionIgnoresDynamicFilters(t *testing.T) {
 	pl, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityHigh, down)},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+		Probe: func(context.Context, pool.Route) (provider.QuotaState, error) {
+			return provider.QuotaState{}, errors.New("down")
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -456,13 +461,13 @@ func TestBackgroundLoopRefreshesStatesAndBlocks(t *testing.T) {
 			route("maya", "maya", true, policy.QualityStandard, live),
 		},
 		DefaultProfile: "default",
-		Probe: func(_ context.Context, r pool.Route) error {
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
 			if r.Name == "basalt" {
 				probesBasalt.Add(1)
-				return errors.New("down")
+				return provider.QuotaState{}, errors.New("down")
 			}
 			probesMaya.Add(1)
-			return nil
+			return provider.QuotaState{}, nil
 		},
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return blocks.snapshot(), nil
@@ -537,7 +542,9 @@ func TestSelectionNeverSends(t *testing.T) {
 	pl, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, down)},
 		DefaultProfile: "default",
-		Probe:          func(context.Context, pool.Route) error { return errors.New("down") },
+		Probe: func(context.Context, pool.Route) (provider.QuotaState, error) {
+			return provider.QuotaState{}, errors.New("down")
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -563,11 +570,11 @@ func TestStaleAvailabilityStillSelectsButPreflightCatches(t *testing.T) {
 	pl, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityStandard, flaky)},
 		DefaultProfile: "default",
-		Probe: func(_ context.Context, r pool.Route) error {
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
 			if failing.Load() {
-				return errors.New("host is off")
+				return provider.QuotaState{}, errors.New("host is off")
 			}
-			return nil
+			return provider.QuotaState{}, nil
 		},
 	})
 	if err != nil {
@@ -621,4 +628,195 @@ func (s *flakyStub) Quota(context.Context) (provider.QuotaState, error) {
 func (s *flakyStub) Infer(context.Context, provider.Request) (provider.Result, error) {
 	s.calls++
 	return provider.Result{}, nil
+}
+
+// TestSuitabilityMirrorsTheSelection verifies the per-route answer of a
+// status query against the dynamic selection: the same filters, the same
+// tier decision, one selected route and reasons for every other route.
+func TestSuitabilityMirrorsTheSelection(t *testing.T) {
+	live := &stub{name: "basalt"}
+	high := &stub{name: "maya", caps: provider.Capabilities{ReasoningEfforts: []string{"low", "high"}}}
+	down := &stub{name: "basalt2", fail: true}
+	cloud := &stub{name: "openrouter", cloud: true}
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, live),
+			route("maya", "maya", true, policy.QualityHigh, high),
+			route("basalt2", "basalt2", true, policy.QualityStandard, down),
+			route("openrouter", "openrouter", true, policy.QualityHigh, cloud),
+		},
+		DefaultProfile: "default",
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return map[pool.BlockKey]string{}, nil
+		},
+		Probe: func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+			return r.Provider.Quota(ctx)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+
+	// A standard local order selects maya: it passes the quality floor and
+	// wins the tie-break with its higher quality. basalt is eligible but not
+	// selected, basalt2 is unavailable and the cloud route needs
+	// cloud_allowed.
+	in := order(policy.QualityStandard, "")
+	suit := pl.Suitability(in)
+	byRoute := map[string]pool.Suitability{}
+	for _, s := range suit {
+		byRoute[s.Route] = s
+	}
+	if len(suit) != 4 {
+		t.Fatalf("suitability covers %d routes, want 4", len(suit))
+	}
+	if !byRoute["maya"].Selected || !byRoute["maya"].Eligible {
+		t.Fatalf("maya must win: %+v", byRoute["maya"])
+	}
+	if !byRoute["basalt"].Eligible || byRoute["basalt"].Selected {
+		t.Fatalf("basalt must be eligible without selection: %+v", byRoute["basalt"])
+	}
+	if byRoute["basalt2"].Eligible || byRoute["basalt2"].Reasons[0] != "unavailable" {
+		t.Fatalf("basalt2 reasons: %+v", byRoute["basalt2"])
+	}
+	if byRoute["openrouter"].Eligible {
+		t.Fatalf("cloud route without cloud_allowed must not be eligible: %+v", byRoute["openrouter"])
+	}
+	if byRoute["openrouter"].Reasons[0] != "cloud_not_allowed" {
+		t.Fatalf("openrouter reasons: %+v", byRoute["openrouter"])
+	}
+
+	// With cloud allowed and every local route down, the cloud route wins.
+	cloudFail := &stub{name: "basalt", fail: true}
+	pl2, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, cloudFail),
+			route("openrouter", "openrouter", true, policy.QualityStandard, cloud),
+		},
+		DefaultProfile: "default",
+		Probe: func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+			return r.Provider.Quota(ctx)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl2.ProbeAll(context.Background())
+	in = order(policy.QualityStandard, "")
+	in.CloudAllowed = true
+	suit = pl2.Suitability(in)
+	selected := 0
+	for _, s := range suit {
+		if s.Selected {
+			selected++
+			if s.Route != "openrouter" {
+				t.Fatalf("cloud route must win when the local route is down: %+v", s)
+			}
+		}
+	}
+	if selected != 1 {
+		t.Fatalf("exactly one route must be selected, got %d", selected)
+	}
+
+	// A pinned profile ignores every filter.
+	in = order(policy.QualityHigh, "")
+	in.Profile = "maya"
+	suit = pl.Suitability(in)
+	for _, s := range suit {
+		if s.Route == "maya" {
+			if !s.Selected || !s.Eligible || len(s.Reasons) != 0 {
+				t.Fatalf("pinned route must be unfiltered: %+v", s)
+			}
+		} else if s.Selected {
+			t.Fatalf("only the pinned route may be selected: %+v", s)
+		}
+	}
+}
+
+// TestSuitabilitySelectionAgreement walks a matrix of pool states and order
+// shapes: whatever Suitability marks as selected must be the route that
+// SelectOrder actually returns. This keeps the status answer and the real
+// selection from drifting apart.
+func TestSuitabilitySelectionAgreement(t *testing.T) {
+	healthy := &stub{name: "local-a"}
+	high := &stub{name: "local-b", caps: provider.Capabilities{ReasoningEfforts: []string{"low", "high"}, ContextTokens: 4096, MaxOutputTokens: 1024}}
+	small := &stub{name: "local-small", caps: provider.Capabilities{ContextTokens: 256, MaxOutputTokens: 64}}
+	failing := &stub{name: "local-down", fail: true}
+	cloud := &stub{name: "cloud", cloud: true}
+
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("local-a", "local-a", true, policy.QualityStandard, healthy),
+			route("local-b", "local-b", true, policy.QualityHigh, high),
+			route("local-small", "local-small", true, policy.QualityStandard, small),
+			route("local-down", "local-down", true, policy.QualityStandard, failing),
+			route("cloud", "cloud", true, policy.QualityHigh, cloud),
+		},
+		DefaultProfile: "default",
+		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+			return map[pool.BlockKey]string{}, nil
+		},
+		Probe: func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+			return r.Provider.Quota(ctx)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+
+	cases := []struct {
+		name string
+		in   func() policy.Input
+	}{
+		{"standard local", func() policy.Input { return order(policy.QualityStandard, "") }},
+		{"high floor", func() policy.Input { return order(policy.QualityHigh, "") }},
+		{"effort low", func() policy.Input { return order(policy.QualityStandard, "low") }},
+		{"effort medium unsupported", func() policy.Input { return order(policy.QualityStandard, "medium") }},
+		{"huge output", func() policy.Input {
+			in := order(policy.QualityStandard, "")
+			in.MaxOutputTokens = 4096
+			return in
+		}},
+		{"cloud allowed", func() policy.Input {
+			in := order(policy.QualityStandard, "")
+			in.CloudAllowed = true
+			return in
+		}},
+		{"huge task", func() policy.Input {
+			in := order(policy.QualityStandard, "")
+			in.Task = strings.Repeat("x", 8192)
+			return in
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in()
+			suit := pl.Suitability(in)
+			var claimed []string
+			for _, s := range suit {
+				if s.Selected {
+					claimed = append(claimed, s.Route)
+				}
+			}
+			prov, info, err := pl.SelectOrder(context.Background(), in)
+			switch {
+			case err != nil:
+				if len(claimed) != 0 {
+					t.Fatalf("selection found nothing but suitability claimed %v", claimed)
+				}
+			default:
+				if len(claimed) != 1 {
+					t.Fatalf("selection chose %s but suitability claimed %v", info.Route, claimed)
+				}
+				if claimed[0] != info.Route {
+					t.Fatalf("suitability claimed %s, selection chose %s", claimed[0], info.Route)
+				}
+				if prov == nil {
+					t.Fatal("selection returned no provider")
+				}
+			}
+		})
+	}
 }

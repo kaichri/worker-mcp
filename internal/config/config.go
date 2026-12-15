@@ -25,10 +25,14 @@ const DefaultDBPath = "/data/worker.sqlite3"
 
 // Config is the fully validated runtime configuration.
 type Config struct {
-	ListenAddr            string
-	HealthAddr            string
-	DBPath                string
-	LogLevel              string
+	ListenAddr string
+	HealthAddr string
+	DBPath     string
+	LogLevel   string
+	// ConfigFile is the optional JSON file that holds the runtime
+	// configuration overrides of the management API. Empty means the
+	// management updates stay runtime-only and a restart loses them.
+	ConfigFile            string
 	ShutdownGrace         time.Duration
 	SessionTimeout        time.Duration
 	MaxRequestBodyBytes   int64
@@ -117,6 +121,7 @@ func Load(get func(string) string) (Config, error) {
 	cfg.ListenAddr = text(get, "WORKER_LISTEN_ADDR", "0.0.0.0:8080")
 	cfg.HealthAddr = text(get, "WORKER_HEALTH_ADDR", "127.0.0.1:8081")
 	cfg.DBPath = text(get, "WORKER_DB_PATH", DefaultDBPath)
+	cfg.ConfigFile = strings.TrimSpace(get("WORKER_CONFIG_FILE"))
 	cfg.LogLevel = strings.ToLower(text(get, "WORKER_LOG_LEVEL", "info"))
 	switch cfg.LogLevel {
 	case "debug", "info", "warn", "error":

@@ -77,9 +77,11 @@ type Config struct {
 	RefreshInterval time.Duration
 	// StaleAfter is the age after which an available route is probed again.
 	StaleAfter time.Duration
-	// Probe replaces the availability probe. Tests inject fixed outcomes; a
-	// production configuration leaves it empty.
-	Probe func(ctx context.Context, r Route) error
+	// Probe replaces the availability probe. It reports the free quota state
+	// of the route together with the outcome; tests inject fixed outcomes and
+	// a production configuration leaves it empty. The probe must never
+	// transmit anything billable.
+	Probe func(ctx context.Context, r Route) (provider.QuotaState, error)
 	Now   func() time.Time
 	Log   *slog.Logger
 }
@@ -97,12 +99,31 @@ type Status struct {
 	Blocked   bool   `json:"blocked"`
 	Detail    string `json:"detail,omitempty"`
 	CheckedAt string `json:"checked_at,omitempty"`
+	// Quota reports the last probe's quota reading. Nil means the probe never
+	// returned a state, which is the normal case for routes without any
+	// quota interface.
+	Quota *QuotaOut `json:"quota,omitempty"`
+	// ProviderRef is the live provider instance of the route. It is not part
+	// of the serialized status.
+	ProviderRef provider.Provider `json:"-"`
+}
+
+// QuotaOut is the stored quota reading of the last probe. Nil pointers are
+// unknown, never zero.
+type QuotaOut struct {
+	Verified             bool   `json:"verified"`
+	RemainingNanoUSD     *int64 `json:"remaining_nano_usd,omitempty"`
+	RemainingNanoCredits *int64 `json:"remaining_nano_credits,omitempty"`
+	NoMetering           bool   `json:"no_metering,omitempty"`
+	At                   string `json:"at,omitempty"`
 }
 
 type routeState struct {
 	available bool
 	checkedAt time.Time
 	detail    string
+	quota     provider.QuotaState
+	quotaSet  bool
 }
 
 // Pool is the route registry with availability states and route blocks.
@@ -173,9 +194,8 @@ var routeNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // defaultProbe reads the route's pre-flight state. For a local route this is
 // the model catalog read, which transmits nothing billable.
-func defaultProbe(ctx context.Context, r Route) error {
-	_, err := r.Provider.Quota(ctx)
-	return err
+func defaultProbe(ctx context.Context, r Route) (provider.QuotaState, error) {
+	return r.Provider.Quota(ctx)
 }
 
 // SelectOrder picks the route for one order. It implements the execute
@@ -287,6 +307,162 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 // margin the local adapter adds to its own input estimate.
 const contextMarginTokens = 64
 
+// Suitability is the per-route answer of a status query for one hypothetical
+// order. Eligible says whether the selection would consider the route at all;
+// Reasons names every filter that failed. A status query that asks for
+// suitability never dispatches an order and never sends anything billable.
+type Suitability struct {
+	Route     string   `json:"route"`
+	Provider  string   `json:"provider"`
+	Cloud     bool     `json:"cloud"`
+	Eligible  bool     `json:"eligible"`
+	Pool      bool     `json:"pool"`
+	Selected  bool     `json:"selected"`
+	Quality   string   `json:"quality"`
+	Model     string   `json:"model"`
+	Loaded    string   `json:"loaded_model,omitempty"`
+	Reasons   []string `json:"reasons,omitempty"`
+	Available bool     `json:"available"`
+	Blocked   bool     `json:"blocked"`
+	Detail    string   `json:"detail,omitempty"`
+	CheckedAt string   `json:"checked_at,omitempty"`
+}
+
+// Suitability evaluates every configured route against the order parameters.
+// The evaluation mirrors the dynamic selection, plus the pool membership, so
+// that a disabled or non-member route is visible with its reason instead of
+// disappearing. Selected marks the route the selection would pick; for a
+// pinned profile that is always its route, because the pinned resolution
+// applies no filters.
+func (p *Pool) Suitability(in policy.Input) []Suitability {
+	p.mu.RLock()
+	states := make(map[string]routeState, len(p.states))
+	for name, s := range p.states {
+		states[name] = *s
+	}
+	blocks := p.blocks
+	routes := p.sortedRoutes()
+	pinnedName, pinned := p.byProfile[in.Profile]
+	p.mu.RUnlock()
+
+	type cand struct {
+		idx int
+		r   Route
+	}
+	suitable := make([]Suitability, 0, len(routes))
+	localEligible := 0
+	var tier []cand
+	for _, r := range routes {
+		s := Suitability{
+			Route: r.Name, Provider: r.Provider.Name(), Cloud: r.Provider.Cloud(),
+			Pool: r.Pool, Quality: r.Quality, Model: r.Model,
+		}
+		if state, ok := states[r.Name]; ok {
+			s.Available = state.available
+			s.Detail = state.detail
+			s.CheckedAt = state.checkedAt.UTC().Format(time.RFC3339)
+			if state.available {
+				if model, ok := loadedModelOf(r.Provider); ok {
+					s.Loaded = model
+				}
+			}
+		}
+		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
+			s.Blocked = true
+		}
+		isPinned := pinned && r.Name == pinnedName
+		dynamic := !pinned && in.Profile == p.cfg.DefaultProfile
+		if isPinned {
+			// The pinned resolution applies no filters at all.
+			s.Selected, s.Eligible = true, true
+			suitable = append(suitable, s)
+			continue
+		}
+		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
+			s.Reasons = append(s.Reasons, "quality")
+		}
+		if in.ReasoningEffort != "" &&
+			!provider.CapabilitiesOf(r.Provider).SupportsEffort(in.ReasoningEffort) {
+			s.Reasons = append(s.Reasons, "reasoning_effort")
+		}
+		if caps := provider.CapabilitiesOf(r.Provider); caps.ContextTokens > 0 {
+			needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens
+			if needed > caps.ContextTokens {
+				s.Reasons = append(s.Reasons, "context")
+			}
+		}
+		if caps := provider.CapabilitiesOf(r.Provider); caps.MaxOutputTokens > 0 && in.MaxOutputTokens > caps.MaxOutputTokens {
+			s.Reasons = append(s.Reasons, "max_output_tokens")
+		}
+		if state, ok := states[r.Name]; ok && !state.available {
+			s.Reasons = append(s.Reasons, "unavailable")
+		}
+		if s.Blocked {
+			s.Reasons = append(s.Reasons, "blocked")
+		}
+		switch {
+		case in.Profile != p.cfg.DefaultProfile && !isPinned:
+			s.Reasons = append(s.Reasons, "unknown_profile")
+		case !r.Pool:
+			s.Reasons = append(s.Reasons, "not_in_pool")
+		}
+		if r.Provider.Cloud() && !in.CloudAllowed {
+			s.Reasons = append(s.Reasons, "cloud_not_allowed")
+		}
+		s.Eligible = len(s.Reasons) == 0
+		suitable = append(suitable, s)
+		if dynamic && s.Eligible {
+			tier = append(tier, cand{idx: len(suitable) - 1, r: r})
+			if !r.Provider.Cloud() {
+				localEligible++
+			}
+		}
+	}
+	if pinned {
+		return suitable
+	}
+	// A cloud candidate is only a tier alternative when no local candidate
+	// remains, exactly as in the dynamic selection.
+	if localEligible > 0 {
+		filtered := tier[:0]
+		for _, c := range tier {
+			if !c.r.Provider.Cloud() {
+				filtered = append(filtered, c)
+			}
+		}
+		tier = filtered
+	}
+	if len(tier) > 0 {
+		sort.SliceStable(tier, func(i, j int) bool {
+			a, b := tier[i].r, tier[j].r
+			switch {
+			case a.Priority != b.Priority:
+				return a.Priority < b.Priority
+			case a.CostRank != b.CostRank:
+				return a.CostRank < b.CostRank
+			case qualityRank[a.Quality] != qualityRank[b.Quality]:
+				return qualityRank[a.Quality] > qualityRank[b.Quality]
+			default:
+				return a.Name < b.Name
+			}
+		})
+		suitable[tier[0].idx].Selected = true
+	}
+	return suitable
+}
+
+// loadedModelOf reports the model that an allowlist adapter last saw loaded.
+// Only the local adapter offers that view; every other provider reports no
+// separate loaded model.
+func loadedModelOf(p provider.Provider) (string, bool) {
+	if l, ok := p.(interface{ ChosenModel() string }); ok {
+		if model := l.ChosenModel(); model != "" {
+			return model, true
+		}
+	}
+	return "", false
+}
+
 var qualityRank = map[string]int{
 	policy.QualityLow:      1,
 	policy.QualityStandard: 2,
@@ -337,10 +513,10 @@ func (p *Pool) probeDue(ctx context.Context) {
 func (p *Pool) probe(ctx context.Context, r Route) {
 	probeCtx, cancel := context.WithTimeout(ctx, p.cfg.ProbeTimeout)
 	defer cancel()
-	err := p.cfg.Probe(probeCtx, r)
+	quota, err := p.cfg.Probe(probeCtx, r)
 	p.mu.Lock()
 	previous, had := p.states[r.Name]
-	state := &routeState{available: err == nil, checkedAt: p.cfg.Now()}
+	state := &routeState{available: err == nil, checkedAt: p.cfg.Now(), quota: quota, quotaSet: true}
 	if err != nil {
 		state.detail = errorDetail(err)
 	}
@@ -387,13 +563,14 @@ func (p *Pool) Snapshot() []Status {
 	out := make([]Status, 0, len(p.byName))
 	for _, r := range p.sortedRoutes() {
 		s := Status{
-			Route:    r.Name,
-			Provider: r.Provider.Name(),
-			Model:    r.Model,
-			Pool:     r.Pool,
-			Quality:  r.Quality,
-			Priority: r.Priority,
-			Blocked:  false,
+			Route:       r.Name,
+			Provider:    r.Provider.Name(),
+			Model:       r.Model,
+			Pool:        r.Pool,
+			Quality:     r.Quality,
+			Priority:    r.Priority,
+			Blocked:     false,
+			ProviderRef: r.Provider,
 		}
 		if _, blocked := p.blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
 			s.Blocked = true
@@ -401,6 +578,15 @@ func (p *Pool) Snapshot() []Status {
 		if state, ok := p.states[r.Name]; ok {
 			s.Known, s.Available, s.Detail = true, state.available, state.detail
 			s.CheckedAt = state.checkedAt.UTC().Format(time.RFC3339)
+			if state.quotaSet {
+				s.Quota = &QuotaOut{
+					Verified:             state.quota.Verified,
+					RemainingNanoUSD:     state.quota.RemainingNano,
+					RemainingNanoCredits: state.quota.RemainingNanoCredits,
+					NoMetering:           state.quota.NoMetering,
+					At:                   state.checkedAt.UTC().Format(time.RFC3339),
+				}
+			}
 		}
 		out = append(out, s)
 	}

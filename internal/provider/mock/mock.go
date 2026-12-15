@@ -16,16 +16,19 @@ type Behavior struct {
 	Subprovider  string
 	InputTokens  int64
 	OutputTokens int64
-	CostNano     int64
-	UnknownUsage bool
-	HasUsage     bool
-	Err          *provider.Error
-	ErrUsage     *provider.Usage
-	Delay        time.Duration
-	BoundNano    int64
-	Verified     bool
-	Quota        provider.QuotaState
-	QuotaErr     error
+	// ReasoningTokens is the reasoning share of OutputTokens, reported only
+	// when set. Nil means the route reports no reasoning breakdown.
+	ReasoningTokens *int64
+	CostNano        int64
+	UnknownUsage    bool
+	HasUsage        bool
+	Err             *provider.Error
+	ErrUsage        *provider.Usage
+	Delay           time.Duration
+	BoundNano       int64
+	Verified        bool
+	Quota           provider.QuotaState
+	QuotaErr        error
 
 	// CreditBilled switches the scripted provider to the separate credit unit.
 	CreditBilled     bool
@@ -129,6 +132,7 @@ func (p *Provider) Infer(ctx context.Context, req provider.Request) (provider.Re
 	if p.behavior.HasUsage && !p.behavior.UnknownUsage {
 		in, out, cost := p.behavior.InputTokens, p.behavior.OutputTokens, p.behavior.CostNano
 		res.Usage = provider.Usage{InputTokens: &in, OutputTokens: &out, CostNanoUSD: &cost, CostSource: "reported"}
+		res.Usage.ReasoningTokens = p.behavior.ReasoningTokens
 	} else {
 		res.Usage = provider.Usage{CostSource: "unknown"}
 	}

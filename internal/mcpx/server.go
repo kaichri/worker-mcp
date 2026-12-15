@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"worker-mcp/internal/admin"
 	"worker-mcp/internal/auth"
 	"worker-mcp/internal/execute"
 	"worker-mcp/internal/httpx"
@@ -25,6 +26,7 @@ const instructions = "worker-mcp delegates one bounded drafting task per call to
 // Config wires the MCP surface.
 type Config struct {
 	Service            *execute.Service
+	Admin              *admin.Service
 	Version            string
 	Logger             *slog.Logger
 	SessionTimeout     time.Duration
@@ -44,6 +46,7 @@ func Handler(cfg Config) http.Handler {
 		Description: policy.ToolDescription(),
 		InputSchema: cfg.Service.InputSchema(),
 	}, toolHandler(cfg))
+	addAdminTools(server, cfg)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		JSONResponse:                 true,
 		DisableLocalhostProtection:   true,
