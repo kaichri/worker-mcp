@@ -1,6 +1,6 @@
 # A/B-Plan · Nettoeffekt
 
-Primärgröße ist die tatsächlich gemessene Codex-Creditbelastung für gleichwertige akzeptierte Ergebnisse. Zielwerte sind mindestens 20 %, Ziel 35 %, ambitioniertes Ziel 50 %; keine relevante Verschlechterung der Ergebnisqualität, möglichst kein zusätzlicher manueller Aufwand und keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Keine Messwerte vorhanden; die bisherigen ChatGPT-Tests A–E belegen ausschließlich die qualitative Akzeptanz der Delegationsstrategie.
+Primärgröße ist die tatsächliche Codex-Credit-Einsparung für gleichwertige akzeptierte Ergebnisse. Zielwerte sind mindestens 20 %, Ziel 35 %, ambitioniertes Ziel 50 %; keine relevante Verschlechterung der Ergebnisqualität, möglichst kein zusätzlicher manueller Aufwand und keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Keine Messwerte vorhanden; die bisherigen ChatGPT-Tests A–E belegen ausschließlich die qualitative Akzeptanz der Delegationsstrategie. Der vorhandene Auswerter prüft die Wirtschaftlichkeit derzeit über gepaarte Master-Tokens und führt die Credit-Sparnis separat (`net_credit_savings_percent`); ohne gemeldete Credits bleibt die Credit-Aussage unbekannt.
 
 **Vorregistrierung** — Vor dem ersten Vergleich Aufgabenmix nach realen Häufigkeiten und Schwierigkeit, Pflichtqualität, Prüfer, Quota-Messzugang, Ausschlussregeln, Stichprobengröße und Auswertung festschreiben. Keine Auswahl nach beobachtetem Erfolg.
 

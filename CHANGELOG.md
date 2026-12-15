@@ -4,6 +4,37 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
+## v0.0.6 Finale Remediation — Arbeitspakete A und B (Arbeitszweig, 15.12.2026)
+
+Nicht produktiv gesetzt; [AP-A-Bericht](docs/reviews/V0_0_6_FINALE_REMEDIATION_REPORT.md),
+[AP-B-Bericht](docs/reviews/V0_0_6_AP_B_REPORT.md),
+[P2-Triage](docs/reviews/V0_0_6_FINALE_P2_TRIAGE.md). Strict feature freeze;
+W-P1-7 und W-P1-8 bleiben offen.
+
+**Arbeitspaket A — Audit, Revisionen, Fremdkonfiguration (W-P1-1..W-P1-3).**
+Konfigurationsänderungen laufen als durabler Versuch mit eindeutiger
+`attempt_id`, Absicht vor der ersten Zustandsänderung und Abschluss nach Datei
+und Runtime; eine Start-Reconciliation löst offene Versuche gegen die Datei
+auf. Die Dateirevision ist die Konkurrenzbasis und wird von Antwort, Audit,
+`ConfigGet` und Status geteilt; fehlgeschlagene Versuche verbrauchen keine
+Revision. Fremde Overrides werden vor der Übernahme klassifiziert; unbekannte,
+Neustart- und Secret-Schlüssel werden verworfen und nicht persistiert.
+
+**Arbeitspaket B — Profilqualität, Eignung, Outputlimits (W-P1-4..W-P1-6).**
+`WORKER_PROFILE_QUALITY` wird im Routenmodus ausdrücklich abgelehnt
+(`INVALID_FIELD`), statt still überschrieben zu werden; ein geerbter
+Single-Provider-Override wird beim Start gezählt verworfen und vom nächsten
+Apply bereinigt. Gepinnte und dynamische Eignung nutzen denselben Filter für
+Qualität, Effort, Kontext, Outputlimit, Verfügbarkeit, Sperren und
+Cloud-Autorisierung; die Kontextprüfung fragt den Adapter nach demselben
+serialisierten Bedarf, den er vor dem Draht durchsetzt. Nach dem Dispatch wird
+das konkrete Auftragslimit und das Routenlimit gegen die gemeldete
+Output-Tokenzahl geprüft; fehlende Output-Usage führt zu
+`result_status: unconfirmed` mit Draft statt `complete`, Vertragsverletzungen
+nie zu `complete`. Gültige gemeldete Tokens und Kosten werden auch bei Fehler
+oder Unconfirmed einmalig gebucht; negative Werte werden verworfen und nie
+negativ gebucht. Kein Resend, keine Ersatzinferenz, keine Doppelbuchung.
+
 ## v0.0.6 Phase 1 — Pool und Capability-Vertrag (Arbeitszweig, 14.12.2026)
 
 Nicht produktiv gesetzt; [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md).
