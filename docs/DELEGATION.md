@@ -1,26 +1,36 @@
 # Delegationsstrategie für Worker MCP
 
-Stand: 15.12.2026. Die verbindliche Delegationsregel ist manuell in den
-persönlichen Einstellungen von ChatGPT und Codex hinterlegt. Nur diese beiden
-Clients sollen Worker MCP aktiv nutzen. Das Repository und der MCP-Server
-enthalten keine zusätzlichen Delegationsanweisungen mehr: weder globale oder
-projektspezifische `AGENTS.md`-Dateien noch installierte oder kanonische
-Worker-Delegation-Skills noch MCP-Server-Instructions tragen eine
-Delegationsregel. Die MCP-Tool-Beschreibungen beschränken sich auf sachliche
-Nutzungshinweise, Sicherheitsregeln, Parameter und Hinweise zur
-Ergebnisvalidierung. Messplan und A/B-Auswerter bleiben erhalten.
+Stand: 15.12.2026 (Projektziel-Bereinigung). **Projektziel:** Worker MCP dient
+primär der messbaren Reduktion des Codex-Credit-Verbrauchs bei gleichbleibender
+Entwicklungsqualität. ChatGPT bleibt ein zusätzlicher Anwendungsfall.
+Ausschließlich Codex und ChatGPT sind aktive Master-Clients. Die verbindlichen
+Delegationsanweisungen sind bereits in deren persönlichen Einstellungen
+hinterlegt.
+
+Das Repository und der MCP-Server enthalten keine zusätzlichen
+Delegationspflichten: weder globale oder projektspezifische `AGENTS.md`-Dateien
+noch installierte oder kanonische Worker-Delegation-Skills noch
+MCP-Server-Instructions noch MCP-Tool-Beschreibungen tragen eine
+Delegationspflicht. Sachliche Werkzeugbeschreibungen, Sicherheitsregeln und
+Hinweise zur Ergebnisvalidierung bleiben erhalten. DeepSeek Harness, Qoder,
+Antigravity und OpenClaw benötigen keine Worker-Client-Integration. Qoder und
+OpenRouter bleiben als optionale Worker-Provider vorgesehen, nicht als
+Master-Clients. Die OAuth-Erweiterung im separaten Feature-Branch bleibt
+zurückgestellt; für v0.0.6 gilt ein strikter Feature-Freeze. Messplan und
+A/B-Auswerter bleiben erhalten.
 
 ## Aktueller Stand
 
-| Client | Aktive Delegationsregel | Kanal |
+| Client / Rolle | Aktive Delegationsregel | Kanal |
 | --- | --- | --- |
-| ChatGPT | ja, manuell hinterlegt | persönliche Einstellungen |
-| Codex | ja, manuell hinterlegt | persönliche Einstellungen |
-| Antigravity, Qoder, DeepSeek Harness, OpenClaw, lokale Agenten | keine | keine zusätzliche Delegationsanweisung |
+| Codex (primärer Nutzenfall) | ja, manuell hinterlegt | persönliche Einstellungen |
+| ChatGPT (zusätzlicher Anwendungsfall) | ja, manuell hinterlegt | persönliche Einstellungen |
+| DeepSeek Harness, Qoder, Antigravity, OpenClaw, lokale Agenten | keine; keine Worker-Client-Integration erforderlich | keine zusätzliche Delegationsanweisung |
+| Qoder, OpenRouter (nur Worker-Provider) | keine; optionale Worker-Provider, keine Master-Clients | nicht anwendbar |
 
-Die Bereinigung betrifft ausschließlich diese Kanäle und die zugehörige
-Dokumentation. Andere Agentenregeln, Skills, die persönlichen ChatGPT- und
-Codex-Einstellungen sowie Routing, Provider-Integration, Ledger,
+Die Bereinigung und ihre Prüfung betreffen ausschließlich diese Kanäle und die
+zugehörige Dokumentation. Andere Agentenregeln, Skills, die persönlichen
+ChatGPT- und Codex-Einstellungen sowie Routing, Provider-Integration, Ledger,
 Verwaltungs-API und Sicherheitsarchitektur bleiben unverändert.
 
 ### Bereinigte Kanäle
@@ -34,6 +44,36 @@ Verwaltungs-API und Sicherheitsarchitektur bleiben unverändert.
 | Kanonischer Worker-Delegation-Skill | `docs/integrations/worker-delegation-skill/SKILL.md` entfernt |
 | MCP-Server-Instructions | Delegationsregel in Worker MCP und CK-Gateway entfernt |
 | MCP-Tool-Beschreibungen | bedingte Pflichtdelegation entfernt; sachliche Nutzungshinweise, Sicherheitsregeln, Parameter und Ergebnisvalidierung erhalten |
+
+### Prüfung der Bereinigung (15.12.2026)
+
+Read-only geprüft wurden das Worker-Repository, das CK-MCP-Repository
+(`D:\mcp-server`) sowie globale Agenten- und Skill-Dateien. Die persönlichen
+ChatGPT-/Codex-Einstellungen wurden nicht verändert; die Dateiprüfung erfasst
+die globalen Agenten- und Skill-Dateien. Ergebnis:
+
+| Bereich | Befund |
+| --- | --- |
+| Worker MCP | `AGENTS.md` ohne Delegationspflicht (nur Sicherheits- und Betriebsregeln); keine `SKILL.md` und kein kanonischer Worker-Skill; `internal/mcpx/server.go` setzt keine Server-Instructions; `policy.ToolDescription()` und die Admin-Tool-Beschreibungen enthalten nur sachliche Nutzungshinweise, Sicherheitsregeln, Parameter und Hinweise zur Ergebnisvalidierung |
+| CK MCP | `AGENTS.md` ohne Delegationsabschnitt; `server.mcp.instructions` ist leer; `worker_execute` und `worker_status` enthalten nur sachliche Hinweise; `tests/test_worker_delegation.py` pinnt die Abwesenheit der Delegationsstrategie und die sachlichen Hinweise. „Delegation“ bleibt als Funktionsname (Worker-Delegation) erhalten |
+| Global | `~/.codex/AGENTS.md` enthält nur NAS-Regeln; `~/.dsh/AGENTS.md` und `~/.agents/AGENTS.md` sind entfernt; in `~/.codex/skills`, `~/.agents/skills`, `~/.qoder/skills` und `~/.gemini/config/skills` liegt kein Worker-Delegation-Skill |
+
+Vollständig bereinigt sind damit die Kanäle `AGENTS.md`, installierte und
+kanonische Skills, MCP-Server-Instructions und MCP-Tool-Beschreibungen in
+Worker MCP und CK MCP. Keine Delegationspflicht verbleibt in diesen Kanälen.
+
+Die bei der Prüfung gefundene Doku-Drift in `README.md` (ältere
+Projektbeschreibung, „Qoder erhält Vorrang“, erster echter Aufruf als „nicht
+freigegeben“), `docs/benchmarks/AB.md` (früherer Messabsatz zu
+Antigravity/Hydrogen), `ARCHITECTURE.md` und `DEPLOYMENT.md` (alte
+Clientlisten) wurde im selben Arbeitspaket bereinigt. Offen bleiben nur das
+leere Verzeichnis `docs/integrations/` (Überbleibsel ohne Datei, von Git nicht
+getrackt) und der [Phase-4-Bericht](reviews/V0_0_6_PHASE4_REPORT.md), der den
+ursprünglichen Umfang mit Skills und Server-Instructions historisch beschreibt;
+der bereinigte Stand steht in diesem Dokument. Der neue Regressionstest
+`TestServerInstructionsCarryNoDelegationRule` in
+`internal/mcpx/instructions_test.go` hält leere Server-Instructions fest; im
+CK-Repository übernimmt das `test_server_instructions_carry_no_delegation_strategy`.
 
 ## Qualitativer Akzeptanznachweis
 
@@ -55,12 +95,13 @@ den Worker erwähnt. E ist damit die Grundlage dafür, die verbindliche Regel f�
 ChatGPT persönlich zu hinterlegen; für Codex wurde sie ebenfalls dort
 hinterlegt. Andere Clients erhalten keine automatische Delegationsanweisung.
 
-Das ist der **erste qualitative Akzeptanznachweis** der Strategieform. Er
-belegt **keine tatsächlichen Token- oder Credit-Einsparungen**, keine
-quantitative Delegations- oder Akzeptanzquote und keinen wirtschaftlichen
-Nutzen. Die Tests liefen mit v0.0.5; die Texte zur Bereinigung sind lokal und
-noch nicht produktiv. Die quantitative Abnahme bleibt dem gesondert
-freizugebenden [A/B-Pilot](benchmarks/AB.md) vorbehalten.
+Die bisherigen ChatGPT-Tests A–E belegen **ausschließlich die qualitative
+Akzeptanz der Delegationsstrategie**. Sie belegen **keine tatsächlichen
+Codex-Credit- oder Token-Einsparungen**, keine quantitative Delegations- oder
+Akzeptanzquote und keinen wirtschaftlichen Nutzen; tatsächliche Einsparungen
+sind noch nicht nachgewiesen. Die Tests liefen mit v0.0.5; die Texte zur
+Bereinigung sind lokal und noch nicht produktiv. Die quantitative Abnahme
+bleibt dem gesondert freizugebenden [A/B-Pilot](benchmarks/AB.md) vorbehalten.
 
 ## Werkzeugbeschreibungen
 
@@ -82,6 +123,13 @@ MCP-Server-Instructions. Die verbindliche Regel liegt ausschließlich in den
 persönlichen Einstellungen von ChatGPT und Codex. Ob und wie ein Client
 Server-Instructions anzeigt, ist damit für die Delegation nicht mehr
 maßgeblich.
+
+## OAuth-Erweiterung und Feature-Freeze
+
+Die OAuth-Erweiterung im separaten Feature-Branch bleibt zurückgestellt. Für
+v0.0.6 gilt ein strikter Feature-Freeze. Qoder und OpenRouter bleiben als
+optionale Worker-Provider vorgesehen, nicht als Master-Clients; DeepSeek
+Harness, Qoder, Antigravity und OpenClaw benötigen keine Worker-Client-Integration.
 
 ## Verantwortungstrennung
 
@@ -116,12 +164,17 @@ Der Messplan bleibt unverändert; er beschreibt Messgrößen und enthält keine
 zusätzliche Delegationsanweisung. Gemessen wird im regulären Entwicklungsalltag;
 die Auswertung ist reproduzierbar ([A/B-Plan](benchmarks/AB.md)):
 
+Erfolgskriterien: mindestens 20 % tatsächliche Codex-Credit-Einsparung, Ziel
+35 %, ambitioniertes Ziel 50 %; keine relevante Verschlechterung der
+Ergebnisqualität; möglichst kein zusätzlicher manueller Aufwand; keine
+unautorisierten Cloud-Aufrufe oder Doppelbuchungen.
+
 | Messgröße | Quelle |
 | --- | --- |
 | Delegationsquote geeigneter Teilaufgaben (Ziel ≥ 80 %) | Aufgabenaufzeichnung (JSONL), Felder `delegation_eligible`/`delegated` |
 | Akzeptanzquote der Worker-Ergebnisse (Ziel ≥ 90 %) | `worker_results_accepted`/`worker_results_total`, gegenprüfbar mit `worker_history` |
-| Master-Einsparung (Ziel ≥ 20 %, Zielwert 35 %, ambitioniert 50 %) | gepaarte Aufzeichnung A/B; Auswerter rechnet nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich „unknown“ |
-| Korrektur- und Prüfaufwand des Masters | `master_correction_min`, `master_duration_s` |
+| Tatsächliche Codex-Credit-Einsparung (mindestens 20 %, Ziel 35 %, ambitioniert 50 %) | gepaarte Aufzeichnung A/B; Auswerter rechnet nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich „unknown“ |
+| Zusätzlicher manueller Aufwand des Masters (möglichst keiner) | `master_correction_min`, `master_duration_s` |
 | Fehler, Timeouts, abgebrochene Delegationen | `worker_orders_failed`, `worker_orders_timed_out`, `delegations_aborted`; Diagnose über `worker_history` |
 | Unerlaubte Cloud-Aufträge (Ziel 0) | Ledger-Auswertung gegen Freigaben und Datenklassen |
 | Doppelbuchungen (Ziel 0) | Ledger-Auswertung je Auftrags-ID |
@@ -132,4 +185,6 @@ Auswertung: `go run ./tools/ab [-json] aufzeichnung.jsonl`. Das
 Aufzeichnungsformat steht in [A/B](benchmarks/AB.md). Der Pilot und die
 Hauptserie brauchen eine separate Freigabe des Betreibers; keine fiktiven
 Einsparungen, keine Ableitung der Master-Ersparnis aus Worker-Tokenzahlen. Die
-Tests A–E ersetzen weder diese Messung noch die quantitativen Zielwerte.
+Tests A–E sind ausschließlich qualitative Akzeptanznachweise und ersetzen weder
+diese Messung noch die quantitativen Zielwerte; tatsächliche
+Codex-Credit-Einsparungen sind noch nicht nachgewiesen.

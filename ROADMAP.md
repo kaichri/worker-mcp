@@ -19,44 +19,56 @@ Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vo
 | v0.0.5 · Phase 2 | Flexible Ausgabelimits bis 16.384, auftragsspezifisches Reasoning und verständliche MCP-Parameter — **geliefert und produktiv gesetzt** | Ziel sind 8.192 Gesamtausgabetokens als Standard, 16.384 für umfangreiche Aufträge und kleinere explizite Budgets. Die Zielvorgabe und den geprüften Softwarestand getrennt bewerten. Unabhängiger Gesamtreview, Deployment-Qualifikation und gesonderter Produktionsentscheid mit dokumentiertem Restrisiko. [Review- und Freigabeunterlage](docs/reviews/V0_0_5_RELEASE_REVIEW.md). [Umschaltung](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026) |
 | v0.0.6 | Dynamisches Routing, feste Profile, Kontingente und dynamische Modellauswahl — **Phase 1–3 im Arbeitszweig, nicht produktiv** | Mehrere freigegebene Endpunkte, deterministische Auswahl bei 100 Wiederholungen desselben Snapshots, geprüfte Pool-Sperre und Wiederfreigabe. Parallelität, Batches, Fallbacks und Metriken getrennt qualifizieren. Kein Datenrennen und keine Doppelbuchung nach Abbruch und Neustart. [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md) |
 | v0.0.6 · Provider-Vertrag — **Phase 1 im Arbeitszweig** | Generischer Vertrag für tatsächlich bestätigte Provider-Fähigkeiten | Einheitlich beschreiben, welche Abschlussgründe sicher unterscheidbar sind, welche Ausgabe- und Kontextgrenzen gelten, welche Reasoning-Parameter und Usage-Felder unterstützt werden und wie Transportabbrüche gemeldet werden. Unbekannte Fähigkeiten explizit ausweisen, Anbieter mit denselben Vertragsfällen prüfen. Basalts mehrdeutiges `stop` wird seit Phase 1 als Abschneiden klassifiziert; 32K und 64K erst nach Nachweis für Kontext, Laufzeit, Antwortgröße, Budget und Transport je Route zulassen. |
-| v0.1 | Vollständige Produktionsqualifikation und Dogfooding | Unabhängiges Review ohne offene Blocker, drei Clients geprüft, [NAS-Abnahme](DEPLOYMENT.md) samt Restore und 24-h-Test bestanden. Separater Betreiberentscheid für den technischen Betrieb. |
+| v0.1 | Vollständige Produktionsqualifikation und Dogfooding | Unabhängiges Review ohne offene Blocker, ausschließlich die aktiven Master-Clients Codex und ChatGPT geprüft (keine Client-Integration für DeepSeek Harness, Qoder, Antigravity und OpenClaw), [NAS-Abnahme](DEPLOYMENT.md) samt Restore und 24-h-Test bestanden. Separater Betreiberentscheid für den technischen Betrieb. |
 | v0.1 · Netz | LAN- und WAN-Erreichbarkeit wie beim bestehenden CK MCP | Verbindliche Anforderung, keine optionale Erweiterung. [Netzabnahme](DEPLOYMENT.md) vollständig bestanden: Zugriff aus LAN und externem Netz über Port 443, gültiges HTTPS-Zertifikat, korrekte Authentifizierung, Ablehnung fehlender oder ungültiger Zugangsdaten, keine direkte externe Erreichbarkeit interner Ports, funktionierende NAT-Loopback-Lösung, Zugriff bei ausgeschaltetem Windows-PC, unveränderte Funktion des bestehenden CK MCP, unveränderte Budget- und Sicherheitsgrenzen. |
-| v0.1 · Nutzen | [A/B](docs/benchmarks/AB.md) | Unveränderte Qualität und mindestens 20 % belegte Netto-Einsparung für Astra, Hauptziel 35 %. Ohne Nachweis keine wirtschaftliche Abnahme oder Ausweitung des Regelbetriebs. |
+| v0.1 · Nutzen | [A/B](docs/benchmarks/AB.md) | Keine relevante Verschlechterung der Ergebnisqualität und mindestens 20 % belegte tatsächliche Codex-Credit-Einsparung, Ziel 35 %, ambitioniertes Ziel 50 %; möglichst kein zusätzlicher manueller Aufwand; keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Ohne Nachweis keine wirtschaftliche Abnahme oder Ausweitung des Regelbetriebs. |
 
 ## v0.0.6 · Verbindliche Erweiterung: Aktive Nutzung, Cloud, Verwaltung, Gesamtqualifikation
 
 **Befund vom 14.12.2026:** `worker_execute` ist über CK MCP in ChatGPT und Codex
 installiert und funktionsfähig, wird im regulären Entwicklungsalltag aber kaum
 verwendet. Die bloße Verfügbarkeit eines MCP-Werkzeugs reicht nicht. v0.0.6 ist
-deshalb verbindlich um eine aktive Delegationsstrategie erweitert. Die
-verbindliche Regel liegt inzwischen manuell in den persönlichen Einstellungen
-von ChatGPT und Codex; nur diese beiden Clients sollen Worker MCP aktiv nutzen,
-und die übrigen Kanäle sind bereinigt. Stand und Grenzen stehen in
-[Delegationsstrategie](docs/DELEGATION.md).
+deshalb verbindlich um eine aktive Delegationsstrategie erweitert. **Projektziel:**
+Worker MCP dient primär der messbaren Reduktion des Codex-Credit-Verbrauchs bei
+gleichbleibender Entwicklungsqualität; ChatGPT bleibt ein zusätzlicher
+Anwendungsfall. Ausschließlich Codex und ChatGPT sind aktive Master-Clients. Die
+verbindlichen Delegationsanweisungen sind bereits in deren persönlichen
+Einstellungen hinterlegt; die übrigen Kanäle sind bereinigt. Stand, Grenzen und
+Prüfergebnis stehen in [Delegationsstrategie](docs/DELEGATION.md).
 
 | Phase | Lieferumfang | Nachweis für Abschluss |
 | --- | --- | --- |
 | v0.0.6 · Phase 2 — Cloud-Provider | Qoder und OpenRouter produktiv qualifizieren: verfügbare Modelle, Credits, Kontingente und Kosten je Route; konfigurierbare Provider-Prioritäten; lokale Worker bevorzugt, wenn sie für die Aufgabe geeignet sind; bei ausgeschalteter lokaler Hardware autorisierte Cloud-Alternativen; Cloud-Aufträge nur bei zulässiger Datenklasse, Betreiberfreigabe und ausreichendem Budget | Beide Provider gegen denselben Capability-Vertrag geprüft (Abschlussgründe, Grenzen, Reasoning, Usage, Transportabbrüche). Aktivierung je Route über Konfiguration mit ausdrücklicher Betreiberfreigabe. Kein ungefragter Cloud-Fallback: die dynamische Auswahl betrachtet eine Cloud-Route nur, wenn sie freigegeben, Pool-Mitglied und der Auftrag als `cloud_allowed` gekennzeichnet ist; ungefragt bleibt die Auswahl Cloud-frei, nicht freigegebene Cloud-Routen bleiben gepinnt. Nach erfolgtem Dispatch gibt es keinen zweiten Versuch, keine Ersatzinferenz und kein Umschalten. Geeignete lokale Routen schlagen eine freigegebene Cloud-Route. Kostenlimits und Kontingente nachweislich wirksam. Live-Qualifikation erst nach separater Freigabe. |
 | v0.0.6 · Phase 3 — Verwaltungs-API | Administration über das bestehende authentifizierte CK-MCP-Plugin: Status und Verfügbarkeit, Provider- und Modellübersicht, Provider aktivieren/deaktivieren, Routing-Prioritäten, Standardbudgets, Timeouts und Reasoning-Profile, Cloud-Kostenlimits und Kontingente, Auftragsübersicht und Fehlerdiagnose, Nutzungs- und Verbrauchsstatistiken | **Umgesetzt am 14.12.2026, Offline-Gesamtqualifikation abgeschlossen am 15.12.2026.** Sieben Tools (`worker_status`, `worker_providers_list`, `worker_provider_update`, `worker_config_get`, `worker_config_update`, `worker_usage_get`, `worker_history`) über den bestehenden MCP-Pfad; Lesen und Schreiben getrennt autorisiert (`worker:admin:read` / `worker:admin:write`), kein implizites Mitlesen, write zieht read nicht nach sich. Jede Änderung ist auditierbar (Ledger-Ereignis mit Klient, vorher/nachher, Freigabetext; CK-seitig Protokoll je Schreiboperation). Keine Secrets in Antworten. Keine zusätzlichen öffentlichen Endpunkte. Dynamic-Whitelist wirkt ohne Neustart; alle übrigen Felder werden mit `RESTART_REQUIRED_FIELD` abgelehnt, unbekannte mit `INVALID_FIELD`. Kostenlimit-Erhöhungen, Cloud-Freischaltung und Cloud-Pool-Aufnahme brauchen `operator_release`; die Persistenz in `WORKER_CONFIG_FILE` erfolgt vor der Laufzeit-Umschaltung, die Wiederherstellungsrichtung beim Neustart ist Datei gewinnt. Geladenes Modell, Runtime-Familie und erfragtes Kontextfenster lokaler Endpunkte erscheinen im Status ohne Billigung. Eignungseinschätzung einer Auftragsspur (`worker_status` mit `order`) spiegelt die dynamische Auswahl (Differenzialtest), sendet nichts. CK-MCP-Gateway mit zwei getrennt provisionierten Tokens, Roteaktion, einem Versuch ohne Retry; 22 Go-Pakete / 374 Tests und die Race-Suite grün, CK-Suite 645 Tests grün; SIGKILL-Neustart mit held-Reservierung und Ressourcenmessung im Bericht. [Phase-3-Bericht](docs/reviews/V0_0_6_PHASE3_REPORT.md) |
-| v0.0.6 · Phase 4 — Integration und Gesamtqualifikation | Aktive Delegationsstrategie in ChatGPT, Codex, Antigravity, Qoder, OpenClaw und lokalen Coding-Harnesses integrieren; dynamische AGENTS.md-Regeln; MCP-Tool-Beschreibung mit Einsatzempfehlungen, Server-Instructions und unterstützte Plugin-Skills (`SKILL.md`); Nutzung im Entwicklungsalltag messen: Tokenverbrauch, Provider-Kosten, Erfolgsquote, Laufzeiten, Delegationshäufigkeit; Master-Einsparungen aus verglichenen Aufgaben mit und ohne Worker | **Ursprünglich umgesetzt am 15.12.2026, offline qualifiziert; am 15.12.2026 auf die manuellen persönlichen Einstellungen von ChatGPT und Codex begrenzt und von den übrigen Kanälen bereinigt (lokal, nicht produktiv).** Tool-Beschreibungen von `worker_execute` und `worker_status` tragen nur noch sachliche Nutzungshinweise, Sicherheitsregeln, Parameter und Hinweise zur Ergebnisvalidierung; MCP-Server-Instructions sowie die Worker-Delegation-Skills für Codex und Qoder samt kanonischer Datei sind entfernt; Delegationsabschnitte in globalen und Projekt-`AGENTS.md` sind entfernt, andere Regeln erhalten. Live-Abnahme nach dem Deployment. Messung: JSONL-Aufzeichnungsformat und Auswerter `tools/ab` (Delegations- und Akzeptanzquote, Fehler, Master-Einsparung nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich unbekannt); Worker-Gegenwerte aus Ledger über `worker_usage_get`/`worker_history`. A/B-Pilot braucht separate Betreiberfreigabe. [Delegationsstrategie](docs/DELEGATION.md), [A/B-Plan](docs/benchmarks/AB.md), [Abnahmeplan ChatGPT/Codex](docs/reviews/V0_0_6_PHASE4_ACCEPTANCE_PLAN.md) |
+| v0.0.6 · Phase 4 — Integration und Gesamtqualifikation | Aktive Delegationsstrategie ausschließlich für die beiden aktiven Master-Clients Codex und ChatGPT: verbindliche Anweisungen nur in deren persönlichen Einstellungen; keine Client-Integration für DeepSeek Harness, Qoder, Antigravity oder OpenClaw; keine dynamischen AGENTS.md-Regeln, MCP-Server-Instructions oder Plugin-Skills; MCP-Tool-Beschreibungen nur mit sachlichen Nutzungshinweisen, Sicherheitsregeln und Hinweisen zur Ergebnisvalidierung; Nutzung im Entwicklungsalltag messen: Tokenverbrauch, Provider-Kosten, Erfolgsquote, Laufzeiten, Delegationshäufigkeit; tatsächliche Codex-Credit-Einsparungen aus verglichenen Aufgaben mit und ohne Worker | **Ursprünglich umgesetzt am 15.12.2026, offline qualifiziert; am 15.12.2026 auf die manuellen persönlichen Einstellungen von ChatGPT und Codex begrenzt und von den übrigen Kanälen bereinigt (lokal, nicht produktiv).** Tool-Beschreibungen von `worker_execute` und `worker_status` tragen nur noch sachliche Nutzungshinweise, Sicherheitsregeln, Parameter und Hinweise zur Ergebnisvalidierung; MCP-Server-Instructions sowie die Worker-Delegation-Skills für Codex und Qoder samt kanonischer Datei sind entfernt; Delegationsabschnitte in globalen und Projekt-`AGENTS.md` sind entfernt, andere Regeln erhalten. Am 15.12.2026 read-only geprüft: keine Delegationspflicht in Worker- und CK-Repository, globalen Agentenregeln oder installierten Skills verblieben. Live-Abnahme nach dem Deployment; tatsächliche Einsparungen sind noch nicht nachgewiesen (A–E nur qualitativ). Messung: JSONL-Aufzeichnungsformat und Auswerter `tools/ab` (Delegations- und Akzeptanzquote, Fehler, tatsächliche Codex-Credit-Einsparung nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich unbekannt); Worker-Gegenwerte aus Ledger über `worker_usage_get`/`worker_history`. A/B-Pilot braucht separate Betreiberfreigabe. [Delegationsstrategie](docs/DELEGATION.md), [A/B-Plan](docs/benchmarks/AB.md), [Abnahmeplan ChatGPT/Codex](docs/reviews/V0_0_6_PHASE4_ACCEPTANCE_PLAN.md) |
 
 ### Delegationsstrategie (Stand 15.12.2026)
 
-- Die verbindliche Delegationsregel ist manuell in den persönlichen
-  Einstellungen von ChatGPT und Codex hinterlegt. Nur diese beiden Clients
-  sollen Worker MCP aktiv nutzen.
-- Keine zusätzlichen Delegationsanweisungen in globalen oder projektspezifischen
-  Agentenregeln, Skills, MCP-Server-Instructions oder MCP-Tool-Beschreibungen.
-  Tool-Beschreibungen enthalten nur sachliche Nutzungshinweise,
-  Sicherheitsregeln, Parameter und Hinweise zur Ergebnisvalidierung.
+- **Projektziel:** Worker MCP dient primär der messbaren Reduktion des
+  Codex-Credit-Verbrauchs bei gleichbleibender Entwicklungsqualität. ChatGPT
+  bleibt ein zusätzlicher Anwendungsfall.
+- **Aktive Master-Clients:** Ausschließlich Codex und ChatGPT sind aktive
+  Master-Clients. Die verbindlichen Delegationsanweisungen sind bereits in deren
+  persönlichen Einstellungen hinterlegt.
+- **Kanäle:** Keine zusätzlichen Delegationspflichten in AGENTS.md, Skills,
+  MCP-Server-Instructions oder Tool-Beschreibungen. Sachliche
+  Werkzeugbeschreibungen, Sicherheitsregeln und Hinweise zur Ergebnisvalidierung
+  bleiben erhalten.
+- **Keine Client-Integration:** DeepSeek Harness, Qoder, Antigravity und OpenClaw
+  benötigen keine Worker-Client-Integration. Qoder und OpenRouter bleiben als
+  optionale Worker-Provider vorgesehen, nicht als Master-Clients.
+- **OAuth und Umfang:** Die OAuth-Erweiterung im separaten Feature-Branch bleibt
+  zurückgestellt. Für v0.0.6 gilt ein strikter Feature-Freeze.
 - Verantwortungstrennung, sichere Parameter und Cloud-Regeln bleiben als
   sachliche Sicherheits- und Betriebsregeln erhalten. Keine Änderung an Routing,
   Provider-Integration, Ledger, Verwaltungs-API oder Sicherheitsarchitektur.
-- Die praktischen Tests A–E mit dem produktiven v0.0.5 sind weiterhin der erste
-  qualitative Akzeptanznachweis: A (freiwillig) und B (bevorzugt) lösten keinen
-  Aufruf aus, C–E (vorgeschriebene bzw. bedingte Pflichtdelegation, zuletzt als
-  dauerhafte ChatGPT-Custom-Instruction ohne Worker-Erwähnung) waren erfolgreich.
-  Sie belegen keine Token- oder Credit-Einsparungen; Details in
+- Die praktischen ChatGPT-Tests A–E mit dem produktiven v0.0.5 sind weiterhin
+  der erste qualitative Akzeptanznachweis: A (freiwillig) und B (bevorzugt)
+  lösten keinen Aufruf aus, C–E (vorgeschriebene bzw. bedingte
+  Pflichtdelegation, zuletzt als dauerhafte ChatGPT-Custom-Instruction ohne
+  Worker-Erwähnung) waren erfolgreich. Sie belegen ausschließlich die
+  qualitative Akzeptanz der Delegationsstrategie; tatsächliche Einsparungen
+  sind noch nicht nachgewiesen. Details in
   [Delegationsstrategie](docs/DELEGATION.md#qualitativer-akzeptanznachweis).
 - Messplan und A/B-Auswerter bleiben unverändert erhalten; der Pilot braucht
   eine separate Betreiberfreigabe.
@@ -66,8 +78,9 @@ und die übrigen Kanäle sind bereinigt. Stand und Grenzen stehen in
 | Kriterium | Zielwert | Messung |
 | --- | --- | --- |
 | Delegation geeigneter Teilaufgaben | ≥ 80 % | Zählung delegationsfähiger Aufgaben gegen tatsächliche Delegationen im Messzeitraum |
-| Fachlich akzeptable Worker-Ergebnisse | ≥ 90 % | Master-Bewertung je Ergebnis, dokumentiert im Messplan |
-| Master-Einsparung | ≥ 20 %, Ziel 35 %, langfristig ambitioniert 50 % | Vergleichbare Aufgaben mit und ohne Worker; keine Ableitung aus Worker-Tokenzahlen allein |
+| Fachlich akzeptable Worker-Ergebnisse | ≥ 90 %; keine relevante Verschlechterung der Ergebnisqualität | Master-Bewertung je Ergebnis, dokumentiert im Messplan |
+| Tatsächliche Codex-Credit-Einsparung | mindestens 20 %, Ziel 35 %, ambitioniertes Ziel 50 % | Vergleichbare Aufgaben mit und ohne Worker; keine Ableitung aus Worker-Tokenzahlen allein |
+| Zusätzlicher manueller Aufwand | möglichst keiner | Prüf- und Korrekturaufwand des Masters je Aufgabe |
 | Unerlaubte Cloud-Aufträge | 0 | Ledger-Auswertung: Cloud-Aufrufe ohne Freigabe/Datenklasse/Budget |
 | Doppelte Inferenzbuchungen | 0 | Ledger-Auswertung je Auftrags-ID |
 | Künstliche Delegationen / unnötiger Master-Tokenverbrauch | 0 messbar | Master-Tokenverbrauch mit Worker nicht höher als ohne bei trivialen Aufgaben |
@@ -123,7 +136,7 @@ Pool-Auswahl gefunden und behoben wurde. Nicht produktiv gesetzt. [Phase-1-Beric
 
 **Stand zu v0.0.2** — Credits, Qoder-Adapter und der isolierte Adaptercontainer mit Unix-Domain-Socket sind implementiert und offline qualifiziert; die Qoder-Route bleibt standardmäßig deaktiviert und wurde in v0.0.3 nicht angefasst. Nicht Teil dieser Stufe: `worker_list`, Katalog-Discovery, Qualifikationsbindung und Fallback. Der Adapter ist gegen die Mock-Laufzeit geprüft, nicht gegen die echte. Siehe [Isolationsbericht](docs/reviews/V0_0_2_ISOLATION_REPORT.md).
 
-Bei fehlender direkter Kontingentmessung bleibt der wirtschaftliche Nachweis offen. Token-Ergebnisse separat vorlegen. Bei fehlender Client-Kompatibilität Umfang offen ausweisen.
+Bei fehlender direkter Kontingentmessung bleibt der wirtschaftliche Nachweis offen. Token-Ergebnisse separat vorlegen. Die bisherigen ChatGPT-Tests A–E belegen ausschließlich die qualitative Akzeptanz der Delegationsstrategie; tatsächliche Codex-Credit-Einsparungen sind noch nicht nachgewiesen. Bei fehlender Client-Kompatibilität Umfang offen ausweisen.
 
 ## Verbindliche LAN- und WAN-Anforderungen
 
@@ -132,10 +145,10 @@ Worker MCP muss in der produktiven Version wie das bestehende CK MCP sowohl im l
 - Eigenständiger Container im 24/7-Dauerbetrieb, eigene persistente Datenbank, eigene Authentifizierung und Secrets, eigene konfliktfreie MCP-URL.
 - LAN-Zugriff über die lokale NAS-IP, externer Zugriff ausschließlich über HTTPS und den bestehenden Port 443, vermittelt durch den Synology Reverse Proxy mit bestehendem DDNS- und TLS-Zertifikatskonzept.
 - Keine direkte WAN-Freigabe interner Worker-MCP-Ports, Kompatibilität mit der vorhandenen NAT-Loopback-Lösung, keine Abhängigkeit vom eingeschalteten Windows-PC, keine Beeinträchtigung des bestehenden CK MCP.
-- Authentifizierung auch im LAN, weil Modellaufrufe Kosten verursachen. Für externe Clients langfristig dasselbe kompatible OAuth- beziehungsweise Bearer-Konzept wie beim bestehenden CK MCP, geprüft mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients.
+- Authentifizierung auch im LAN, weil Modellaufrufe Kosten verursachen. Für die aktiven Master-Clients Codex und ChatGPT langfristig dasselbe kompatible OAuth- beziehungsweise Bearer-Konzept wie beim bestehenden CK MCP, geprüft mit Codex und ChatGPT. Die OAuth-Erweiterung im separaten Feature-Branch bleibt zurückgestellt; DeepSeek Harness, Qoder, Antigravity und OpenClaw benötigen keine Worker-Client-Integration.
 - Vor der Umsetzung ist die tatsächlich vorhandene CK-MCP-Netzwerk-, Authentifizierungs- und Reverse-Proxy-Konfiguration zu analysieren; bewährte Konventionen werden übernommen, soweit sie für Worker MCP geeignet sind. Konflikte bei OAuth-Endpunkten, Resource-URLs, Token-Audiences und Reverse-Proxy-Regeln sind auszuschließen.
 - Entscheidung nach der CK-MCP-Analyse vom 13.12.2026, am selben Tag revidiert: keine eigene Herkunftsadresse und keine zweite Reverse-Proxy-Regel für Worker MCP. Erwogen war eine eigene Adresse, weil die CK-Regel die ganze Basisadresse belegt; freigegeben ist sie nicht. Der Worker hat keine öffentliche Adresse und ist nur im Netz `ck-worker-internal` sowie auf `127.0.0.1:18082` der NAS erreichbar. Authentifiziert wird in der Anwendung mit eigenen Bearer-Tokens, auch im LAN.
-- Zweite Entscheidung am selben Tag (Variante B): Clients ohne Header-Zugang — ChatGPT — erreichen den Worker über CK MCP. CK MCP wird interner MCP-CLIENT des Workers über das dedizierte Netz `ck-worker-internal`, mit eigenem Worker-Klienten und dem einzigen Scope `worker:execute`. Der Worker bleibt eigenes Projekt mit eigener Datenbank, eigenen Secrets, eigenem Budget und eigenen Anbietern; keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel, kein zweiter Port. Die Abrechnung läuft unter diesem einen Worker-Klienten, nicht je OAuth-Nutzer — für den persönlichen Betrieb angenommen. OAuth im Worker selbst bleibt damit eine spätere Stufe. Nachweis: [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
+- Zweite Entscheidung am selben Tag (Variante B): Clients ohne Header-Zugang — ChatGPT — erreichen den Worker über CK MCP. CK MCP wird interner MCP-CLIENT des Workers über das dedizierte Netz `ck-worker-internal`, mit eigenem Worker-Klienten und dem einzigen Scope `worker:execute`. Der Worker bleibt eigenes Projekt mit eigener Datenbank, eigenen Secrets, eigenem Budget und eigenen Anbietern; keine neue öffentliche Adresse, keine zweite Reverse-Proxy-Regel, kein zweiter Port. Die Abrechnung läuft unter diesem einen Worker-Klienten, nicht je OAuth-Nutzer — für den persönlichen Betrieb angenommen. OAuth im Worker selbst bleibt damit eine spätere Stufe; die Erweiterung im separaten Feature-Branch ist zurückgestellt. Nachweis: [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
 
 Vorgaben, Vorbereitungsschritt, Erstinstallation und Abnahmekriterien stehen in [Deployment](DEPLOYMENT.md), die Sicherheitsregeln in [Sicherheit](SECURITY.md). Stand 13.12.2026: die Erstinstallation ist bis auf die Freigaben durchgearbeitet; keine Netzwerk-, Router- oder NAS-Änderung ist erfolgt.
 

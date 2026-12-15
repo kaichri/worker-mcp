@@ -1,6 +1,6 @@
 # Architektur und Verträge
 
-Codex, Antigravity oder OpenClaw → HTTPS /mcp → Authentifizierung und Richtlinien → Router → Reservierung → Ausführung → Abrechnung → kompakte Antwort. Nur der Adapter kommuniziert mit dem freigegebenen Provider. Der Cloud-Pfad läuft vollständig auf der NAS.
+Codex oder ChatGPT (Zugang über CK MCP bzw. den freigegebenen Header-Pfad) → HTTPS /mcp → Authentifizierung und Richtlinien → Router → Reservierung → Ausführung → Abrechnung → kompakte Antwort. Nur der Adapter kommuniziert mit dem freigegebenen Provider. Der Cloud-Pfad läuft vollständig auf der NAS.
 
 ## Öffentliche Oberfläche
 

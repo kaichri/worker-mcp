@@ -4,11 +4,11 @@
 
 v0.0.3 brachte die lokale Modellintegration über einen statischen Endpunkt mit Modellidentität aus der Antwort und ohne Abrechnung in USD oder Credits. v0.0.4 brachte das erste Synology-Deployment und den Zugang ausschließlich über CK MCP.
 
-Astra soll geeignete Aufgaben früh delegieren und bei gleicher Qualität weniger Premium-Kontingent verbrauchen. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
+Worker MCP dient primär der messbaren Reduktion des Codex-Credit-Verbrauchs bei gleichbleibender Entwicklungsqualität; ChatGPT bleibt ein zusätzlicher Anwendungsfall. Geeignete Aufgaben werden früh delegiert. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
 
-**Projektziel** — Bei unveränderter Ergebnisqualität mindestens 20 % weniger Astra-Premium-Kontingent, Hauptziel 35 %. Technische Machbarkeit und wirtschaftlicher Nachweis werden getrennt bewertet.
+**Projektziel** — Mindestens 20 % tatsächliche Codex-Credit-Einsparung bei gleichbleibender Entwicklungsqualität, Ziel 35 %, ambitioniertes Ziel 50 %; möglichst kein zusätzlicher manueller Aufwand; keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Die bisherigen ChatGPT-Tests A–E belegen ausschließlich die qualitative Akzeptanz der Delegationsstrategie; tatsächliche Einsparungen sind noch nicht nachgewiesen. Technische Machbarkeit und wirtschaftlicher Nachweis werden getrennt bewertet.
 
-**Kleinster technischer Nachweis** — Codex delegiert einen synthetischen Testentwurf über `worker_execute` an genau ein manuell qualifiziertes Modell. Ein Auftrag, ein Versuch, ein Kostenrahmen. Qoder erhält bei nachgewiesener Eignung Vorrang. OpenRouter kann allein starten. Beide können aus Sicherheits- oder Kostengründen gesperrt bleiben. Der erste echte Aufruf ist [vorbereitet](docs/V0_0_1_FIRST_DELEGATION.md) und nicht freigegeben.
+**Kleinster technischer Nachweis** — Codex delegiert einen synthetischen Testentwurf über `worker_execute` an genau ein manuell qualifiziertes Modell. Ein Auftrag, ein Versuch, ein Kostenrahmen. Qoder und OpenRouter bleiben optionale Worker-Provider, nicht Master-Clients; beide können aus Sicherheits- oder Kostengründen gesperrt bleiben. Der erste echte Aufruf ist [dokumentiert](docs/benchmarks/V0_0_1_FIRST_DELEGATION_RESULTS.md) und erfolgt.
 
 ## Stand v0.0.1
 
@@ -29,7 +29,7 @@ Kein abrechenbarer Aufruf, kein Deployment, kein Push. Der OpenRouter-Adapter is
 
 Ein Client-Token entsteht mit `docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:<Tag> token <client> [stunden] [scopes]`. Die Zeile `entry=...` gehört in die Token-Datei unter `secrets/`, das Token selbst nicht ins Repository.
 
-Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` unter `http://worker-mcp:8080/mcp` und auf `127.0.0.1:18082` der NAS; eine öffentliche Adresse hat er nicht. ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client das einzige Werkzeug auf. Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) haben in dieser Ausbaustufe keinen eigenen Weg zum Worker. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
+Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` unter `http://worker-mcp:8080/mcp` und auf `127.0.0.1:18082` der NAS; eine öffentliche Adresse hat er nicht. Aktive Master-Clients sind ausschließlich Codex und ChatGPT; ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client das einzige Werkzeug auf. DeepSeek Harness, Qoder, Antigravity und OpenClaw benötigen keine Worker-Client-Integration. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
 
 | Leserfrage | Dokument |
 | --- | --- |
@@ -37,7 +37,7 @@ Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` u
 | Welche Grenzen gelten? | [Sicherheit](SECURITY.md) und [Arbeitsregeln](AGENTS.md) |
 | Was muss auf der DS423+ funktionieren? | [Deployment und Wiederherstellung](DEPLOYMENT.md) |
 | Was ist umgesetzt und geprüft? | [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und [Review-Auftrag](docs/reviews/V0_0_1_DEEPSEEK_HANDOFF.md) |
-| Was prüfen wir als Nächstes? | [Provider-PoC](docs/poc/PROVIDER.md), [offene Fragen](docs/OPEN_QUESTIONS.md) und [Qoder-Folgeplan](docs/V0_0_2.md) |
+| Was prüfen wir als Nächstes? | [Roadmap](ROADMAP.md), [offene Fragen](docs/OPEN_QUESTIONS.md) und [A/B-Versuch](docs/benchmarks/AB.md) |
 | Wann ist die Version gut genug? | [Roadmap](ROADMAP.md) und [A/B-Versuch](docs/benchmarks/AB.md) |
 | Wie wurden die 16 Befunde bewertet? | [DeepSeek Flash](docs/reviews/PHASE_0A_DEEPSEEK_REVIEW.md) und [Entscheidungen](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md) |
 | Was wird übergeben? | [Übergabe](HANDOFF.md) und [Quellen](docs/QUELLEN.md) |

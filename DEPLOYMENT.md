@@ -235,7 +235,7 @@ Festgelegt am 13.12.2026, den Zugangsteil am selben Tag revidiert:
 - Erreichbar ist der Worker im Netz `ck-worker-internal` unter `http://worker-mcp:8080/mcp` — Aufrufer ist allein CK MCP — sowie auf `127.0.0.1:18082` der NAS. Die Loopback-Bindung dient Prüfungen direkt auf der NAS und ist weder im LAN noch im WAN erreichbar.
 - NAT-Loopback und die CK-Regel auf der Basisadresse bleiben unangetastet; LAN- und WAN-Zugang der Clients trägt CK MCP.
 - Authentifiziert wird in der Anwendung mit eigenen statischen Bearer-Tokens; keine CK-MCP-Tokens, keine CK-MCP-OAuth-Schlüssel, keine geteilten Mounts.
-- Clients mit Header-Zugang (Codex, Antigravity, OpenClaw) haben damit keinen eigenen Weg zum Worker. Ein solcher Weg wäre eine neue Freigabe.
+- Weitere Clients werden nicht als Master-Clients integriert; ein eigener Weg zum Worker wäre eine neue Freigabe.
 
 Resource-URL und Audience liegen auf keiner öffentlichen Adresse des Workers; eine eigene Ausstellerstufe für ihn ist damit gegenstandslos, solange der Zugang über CK MCP läuft.
 
@@ -247,7 +247,7 @@ Konflikte zwischen beiden Diensten sind ausdrücklich zu prüfen und auszuschlie
 
 ### Clientkompatibilität
 
-Vor der Freigabe ist die Authentifizierung mit Codex, ChatGPT, Antigravity, Qoder, OpenClaw und weiteren Streamable-HTTP-MCP-Clients zu prüfen. Worker MCP spricht in v0.0.4 ausschließlich statische Bearer-Tokens aus der Token-Datei, kein OAuth. Clients mit einem Header-Zugang (Codex, Qoder, Antigravity, OpenClaw) sind damit ohne weitere Stufe prüfbar; ein OAuth-Zwang wie beim CK MCP besteht nicht. Wer wie ChatGPT nur OAuth 2.1 mit Authorization Code und PKCE akzeptiert, braucht eine eigene Ausstellerstufe, die es ohne öffentliche Worker-Adresse gegenwärtig nicht geben kann — eigenständige Stufe, hier nicht enthalten. Die Auswahl des Ausstellers bleibt offen und wird anhand der Clientmatrix qualifiziert. Siehe [Sicherheit](SECURITY.md).
+Aktive Master-Clients sind ausschließlich Codex und ChatGPT; DeepSeek Harness, Qoder, Antigravity und OpenClaw benötigen keine Worker-Client-Integration. Vor der Freigabe ist die Authentifizierung mit Codex und ChatGPT zu prüfen. Worker MCP spricht in v0.0.4 ausschließlich statische Bearer-Tokens aus der Token-Datei, kein OAuth. Clients mit einem Header-Zugang sind damit ohne weitere Stufe prüfbar; ein OAuth-Zwang wie beim CK MCP besteht nicht. Wer wie ChatGPT nur OAuth 2.1 mit Authorization Code und PKCE akzeptiert, braucht eine eigene Ausstellerstufe, die es ohne öffentliche Worker-Adresse gegenwärtig nicht geben kann — eigenständige Stufe, hier nicht enthalten. Die OAuth-Erweiterung im separaten Feature-Branch bleibt zurückgestellt. Siehe [Sicherheit](SECURITY.md).
 
 ### Proxy-Anforderungen
 
@@ -443,7 +443,7 @@ Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt 
 8. Neue Aufträge sperren, laufende abwickeln, finalen Backupstand bestätigen. `docker compose up -d` nur für Worker. Versionierte Migrationen unter exklusiver Sperre. Keine automatische destruktive Migration.
 9. `docker compose ps`, Health, Restart-Zähler, Ressourcen und begrenzte bereinigte Logs prüfen. Mounts und Revision mit Soll vergleichen. Bei aktivem Profil zusätzlich die Gesundheitsprüfung des Adapters und den Kontrollkanal prüfen.
 10. MCP- und Provider-Smokes gemäß Tabelle durchführen. Kostenpflichtige Tests nur mit eigenem genehmigten Rahmen.
-11. Codex, Antigravity und OpenClaw einzeln prüfen. Bei Schemaänderung Discovery erneuern. Cloud-Pfad von unabhängigem Client bei ausgeschaltetem Windows-PC verifizieren. Erst nach Erfolg für normale Aufträge öffnen.
+11. Codex und ChatGPT einzeln prüfen. Bei Schemaänderung Discovery erneuern. Cloud-Pfad von unabhängigem Client bei ausgeschaltetem Windows-PC verifizieren. Erst nach Erfolg für normale Aufträge öffnen.
 12. Bei fehlerhafter Migration, Exposition, Datenabweichung, instabilem Health, beeinträchtigten Nachbardiensten oder fehlgeschlagener Pflichtprüfung zurückrollen. Ergebnis und Zeit dokumentieren.
 
 **Rollback** — Worker-Zulauf schließen, nur Worker stoppen, Fehlerstand und seit Backup entstandene Buchungen sichern. Bei kompatiblem Schema altes verifiziertes Image per vorab getesteter separater Compose-Definition mit gleichem Projektnamen, explizitem Image-Tag und --no-build --pull never starten. Image-ID prüfen. Bei Inkompatibilität zuvor Sicherung nach [Restore-Runbook](docs/runbooks/RESTORE.md) in neues Volume und passende Konfiguration in separaten Pfad wiederherstellen. Keine widerrufenen Secrets reaktivieren. Ledger und externe Nutzung abgleichen. Schritte 9–11 wiederholen. Git bleibt auf neuem Stand, Abweichung markieren und später per geprüftem Revert-Commit und Fast-forward angleichen. Ohne qualifizierten Vorgänger Worker abgeschaltet lassen.
