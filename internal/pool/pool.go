@@ -200,12 +200,15 @@ func defaultProbe(ctx context.Context, r Route) (provider.QuotaState, error) {
 }
 
 // SelectOrder picks the route for one order. It implements the execute
-// selector contract. A pinned profile always resolves to its route; the
-// default profile dynamically selects among the available pool members.
-// Local routes are preferred: a cloud pool route is a candidate only for an
-// order that carries cloud_allowed, and only when no local route matches the
-// order. There is no selection after a dispatch: execute runs exactly one
-// attempt, so a failed or unclear inference never falls back to another route.
+// selector contract. A pinned profile resolves to its route only when that
+// route passes the same eligibility filters as a dynamic candidate; otherwise
+// the order is refused with ErrNoRoute, exactly as the execute path would
+// refuse it. The default profile dynamically selects among the available pool
+// members. Local routes are preferred: a cloud pool route is a candidate only
+// for an order that carries cloud_allowed, and only when no local route
+// matches the order. There is no selection after a dispatch: execute runs
+// exactly one attempt, so a failed or unclear inference never falls back to
+// another route.
 func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provider, provider.RouteInfo, error) {
 	p.mu.RLock()
 	routeName, pinned := p.byProfile[in.Profile]
@@ -223,21 +226,12 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 
 	if pinned {
 		r := p.byName[routeName]
-		if r.Provider.Cloud() {
-			if !in.CloudAllowed || !in.DataClassExplicit {
-				return nil, provider.RouteInfo{}, ErrNoRoute
-			}
-		}
-		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
-			return nil, provider.RouteInfo{}, ErrNoRoute
-		}
-		// A pinned profile skips the tier filters but not a fresh report of
-		// unavailability: reserving for a route whose last probe just failed
-		// would fail at the pre-flight anyway, and the suitability answer would
-		// promise what the selection then refuses. A stale negative state
-		// counts as unknown and stays selectable, exactly as in the dynamic tier.
-		if state, ok := states[routeName]; ok && !state.available &&
-			now.Sub(state.checkedAt) < p.cfg.StaleAfter {
+		// A pinned profile applies the same eligibility filter as a dynamic
+		// candidate. Refusing here keeps the selection, the status answer and
+		// the execute path in agreement: a route that execute would refuse for
+		// quality, effort, context, output, availability, a block or the cloud
+		// authorization is never promised as selected.
+		if len(p.routeReasons(r, in, states, blocks, now)) > 0 {
 			return nil, provider.RouteInfo{}, ErrNoRoute
 		}
 		return r.Provider, provider.RouteInfo{Route: r.Name, Model: r.Model}, nil
@@ -250,33 +244,12 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		route   Route
 		quality int
 	}
-	// matches applies the order filters to one pool route. A negative state
-	// excludes the route only while it is fresh; a stale negative state counts
-	// as unknown and is verified by a probe before a cloud fallback.
+	// matches applies the shared eligibility filter to one pool route. A
+	// negative state excludes the route only while it is fresh; a stale
+	// negative state counts as unknown and is verified by a probe before a
+	// cloud fallback.
 	matches := func(r Route) bool {
-		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
-			return false
-		}
-		if in.ReasoningEffort != "" &&
-			!provider.CapabilitiesOf(r.Provider).SupportsEffort(in.ReasoningEffort) {
-			return false
-		}
-		capabilities := provider.CapabilitiesOf(r.Provider)
-		if needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens; capabilities.ContextTokens > 0 &&
-			needed > capabilities.ContextTokens {
-			return false
-		}
-		if capabilities.MaxOutputTokens > 0 && in.MaxOutputTokens > capabilities.MaxOutputTokens {
-			return false
-		}
-		if state, ok := states[r.Name]; ok && !state.available &&
-			now.Sub(state.checkedAt) < p.cfg.StaleAfter {
-			return false
-		}
-		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
-			return false
-		}
-		return true
+		return len(p.routeReasons(r, in, states, blocks, now)) == 0
 	}
 	collect := func() (local, cloud []candidate) {
 		for _, r := range p.byName {
@@ -348,6 +321,50 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 	return best.Provider, provider.RouteInfo{Route: best.Name, Model: best.Model}, nil
 }
 
+// routeReasons is the one eligibility filter of the pool. It names every
+// reason a route cannot serve the order: an unclaimed quality floor, an
+// unsupported reasoning effort, a context or output bound the route cannot
+// hold, an active block, a fresh report of unavailability, and the cloud
+// authorization the order must carry. The pinned selection, the dynamic
+// selection and the suitability view all derive their answer here, so the
+// three paths cannot drift apart. A stale negative state counts as unknown and
+// stays eligible; the per-order pre-flight verifies it, exactly as before.
+// Pool membership and the unknown-profile answer are not route filters and
+// stay in Suitability.
+func (p *Pool) routeReasons(r Route, in policy.Input, states map[string]routeState,
+	blocks map[BlockKey]string, now time.Time) []string {
+	var reasons []string
+	if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
+		reasons = append(reasons, "quality")
+	}
+	capabilities := provider.CapabilitiesOf(r.Provider)
+	if in.ReasoningEffort != "" &&
+		!capabilities.SupportsEffort(in.ReasoningEffort) {
+		reasons = append(reasons, "reasoning_effort")
+	}
+	if needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens; capabilities.ContextTokens > 0 &&
+		needed > capabilities.ContextTokens {
+		reasons = append(reasons, "context")
+	}
+	if capabilities.MaxOutputTokens > 0 && in.MaxOutputTokens > capabilities.MaxOutputTokens {
+		reasons = append(reasons, "max_output_tokens")
+	}
+	if state, ok := states[r.Name]; ok && !state.available &&
+		now.Sub(state.checkedAt) < p.cfg.StaleAfter {
+		reasons = append(reasons, "unavailable")
+	}
+	if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
+		reasons = append(reasons, "blocked")
+	}
+	if r.Provider.Cloud() && !in.CloudAllowed {
+		reasons = append(reasons, "cloud_not_allowed")
+	}
+	if r.Provider.Cloud() && !in.DataClassExplicit {
+		reasons = append(reasons, "data_class_not_explicit")
+	}
+	return reasons
+}
+
 // contextMarginTokens is the margin for the system prompt and the chat
 // template that the selection context estimate must cover. It matches the
 // margin the local adapter adds to its own input estimate.
@@ -392,13 +409,13 @@ type Suitability struct {
 }
 
 // Suitability evaluates every configured route against the order parameters.
-// The evaluation mirrors the dynamic selection, plus the pool membership, so
-// that a disabled or non-member route is visible with its reason instead of
-// disappearing. Selected marks the route the selection would pick; for a
-// pinned profile that is its route, because the pinned resolution applies no
-// tier filters — the same agreement the selection keeps: cloud permission,
-// explicit data classification, an active route block and a fresh report of
-// unavailability apply there too.
+// The evaluation uses the same shared eligibility filter as the selection,
+// plus the pool membership for dynamic candidates, so that a disabled or
+// non-member route is visible with its reason instead of disappearing.
+// Selected marks the route the selection would pick; a pinned route is
+// selected only when it passes every filter, because the selection refuses it
+// otherwise. A stale negative state stays eligible: the per-order pre-flight
+// verifies it, exactly as the selection does.
 func (p *Pool) Suitability(in policy.Input) []Suitability {
 	p.mu.RLock()
 	states := make(map[string]routeState, len(p.states))
@@ -417,6 +434,7 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 	suitable := make([]Suitability, 0, len(routes))
 	localEligible := 0
 	var tier []cand
+	now := p.cfg.Now()
 	for _, r := range routes {
 		s := Suitability{
 			Route: r.Name, Provider: r.Provider.Name(), Cloud: r.Provider.Cloud(),
@@ -426,7 +444,7 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 			s.Available = state.available
 			s.Detail = state.detail
 			s.CheckedAt = state.checkedAt.UTC().Format(time.RFC3339)
-			s.Stale = p.cfg.Now().Sub(state.checkedAt) >= p.cfg.StaleAfter
+			s.Stale = now.Sub(state.checkedAt) >= p.cfg.StaleAfter
 			if state.available {
 				if model, ok := loadedModelOf(r.Provider); ok {
 					s.Loaded = model
@@ -436,69 +454,23 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
 			s.Blocked = true
 		}
+		s.Reasons = append(s.Reasons, p.routeReasons(r, in, states, blocks, now)...)
 		isPinned := pinned && r.Name == pinnedName
 		dynamic := !pinned && in.Profile == p.cfg.DefaultProfile
 		if isPinned {
-			// A pinned profile resolves to its route without the dynamic tier
-			// filters, but never bypasses cloud permission, explicit data
-			// classification, an active route block or a fresh report of
-			// unavailability. A stale negative state stays eligible: the
-			// per-order pre-flight verifies it, exactly as the selection does.
-			if r.Provider.Cloud() && !in.CloudAllowed {
-				s.Reasons = append(s.Reasons, "cloud_not_allowed")
-			}
-			if r.Provider.Cloud() && !in.DataClassExplicit {
-				s.Reasons = append(s.Reasons, "data_class_not_explicit")
-			}
-			if s.Blocked {
-				s.Reasons = append(s.Reasons, "blocked")
-			}
-			if state, ok := states[r.Name]; ok && !state.available && !s.Stale {
-				s.Reasons = append(s.Reasons, "unavailable")
-			}
+			// Only the pinned route is evaluated. It carries the same filter
+			// answer as the selection, so Eligible and Selected agree with
+			// SelectOrder and with the execute path.
 			s.Eligible = len(s.Reasons) == 0
 			s.Selected = s.Eligible
 			suitable = append(suitable, s)
 			continue
-		}
-		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
-			s.Reasons = append(s.Reasons, "quality")
-		}
-		if in.ReasoningEffort != "" &&
-			!provider.CapabilitiesOf(r.Provider).SupportsEffort(in.ReasoningEffort) {
-			s.Reasons = append(s.Reasons, "reasoning_effort")
-		}
-		if caps := provider.CapabilitiesOf(r.Provider); caps.ContextTokens > 0 {
-			needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens
-			if needed > caps.ContextTokens {
-				s.Reasons = append(s.Reasons, "context")
-			}
-		}
-		if caps := provider.CapabilitiesOf(r.Provider); caps.MaxOutputTokens > 0 && in.MaxOutputTokens > caps.MaxOutputTokens {
-			s.Reasons = append(s.Reasons, "max_output_tokens")
-		}
-		if state, ok := states[r.Name]; ok && !state.available {
-			// A fresh negative state excludes the route. A stale negative state
-			// counts as unknown: it stays eligible and the per-order pre-flight
-			// (or a tier-deciding probe) verifies it.
-			if !s.Stale {
-				s.Reasons = append(s.Reasons, "unavailable")
-			}
-		}
-		if s.Blocked {
-			s.Reasons = append(s.Reasons, "blocked")
 		}
 		switch {
 		case in.Profile != p.cfg.DefaultProfile && !isPinned:
 			s.Reasons = append(s.Reasons, "unknown_profile")
 		case !r.Pool:
 			s.Reasons = append(s.Reasons, "not_in_pool")
-		}
-		if r.Provider.Cloud() && !in.CloudAllowed {
-			s.Reasons = append(s.Reasons, "cloud_not_allowed")
-		}
-		if r.Provider.Cloud() && !in.DataClassExplicit {
-			s.Reasons = append(s.Reasons, "data_class_not_explicit")
 		}
 		s.Eligible = len(s.Reasons) == 0
 		suitable = append(suitable, s)

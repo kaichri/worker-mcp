@@ -656,7 +656,11 @@ func TestInferReturnsOnlyTheAnswerOfAReasoningEngine(t *testing.T) {
 		`"message":{"role":"assistant","content":"bereit","reasoning_content":"secret thinking"}}],` +
 		`"usage":{"prompt_tokens":58,"completion_tokens":120}}`
 	adapter := newTestAdapter(t, endpoint, nil)
-	result, err := adapter.Infer(context.Background(), request())
+	req := request()
+	// The order allows the 120 reported tokens; only the reasoning text must
+	// stay out of the answer.
+	req.MaxOutputTokens = 128
+	result, err := adapter.Infer(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1027,5 +1031,58 @@ func TestEngineAnswerBeyondTheConfirmedLimitFails(t *testing.T) {
 	plain := newTestAdapter(t, endpoint, nil)
 	if _, err := plain.Infer(context.Background(), request()); err != nil {
 		t.Fatalf("an unbounded route must accept the answer: %v", err)
+	}
+}
+
+// TestEngineAnswerBeyondTheOrderLimitFails covers the smaller order cap: the
+// route declares a larger confirmed bound, the order asks for 5 tokens and the
+// engine reports 12. The answer must fail with the reported tokens booked,
+// exactly as for the route limit itself.
+func TestEngineAnswerBeyondTheOrderLimitFails(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"stop",` +
+		`"message":{"role":"assistant","content":"a very long answer"}}],` +
+		`"usage":{"prompt_tokens":31,"completion_tokens":12}}`
+	adapter := newTestAdapter(t, endpoint, func(c *Config) { c.MaxOutputTokens = 2048 })
+	small := request()
+	small.MaxOutputTokens = 5
+	res, err := adapter.Infer(context.Background(), small)
+	if err == nil {
+		t.Fatalf("an engine answer beyond the order limit completed: %+v", res)
+	}
+	var perr *provider.Error
+	if !errors.As(err, &perr) || perr.Code != provider.CodeInvalidResponse {
+		t.Fatalf("err = %v, want an invalid response contract failure", err)
+	}
+	if perr.Usage == nil || perr.Usage.OutputTokens == nil || *perr.Usage.OutputTokens != 12 {
+		t.Fatalf("the reported tokens must be booked with the failure: %+v", perr.Usage)
+	}
+	if adapter.Chats() != 1 {
+		t.Fatalf("chats = %d, want exactly one dispatch", adapter.Chats())
+	}
+}
+
+// TestEngineReportedNegativeOutputTokensFail treats a negative token count as a
+// contract violation: the answer never completes and the reported value stays
+// attached to the failure.
+func TestEngineReportedNegativeOutputTokensFail(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.chatBody = `{"model":"` + testModel + `","choices":[{"index":0,"finish_reason":"stop",` +
+		`"message":{"role":"assistant","content":"42"}}],` +
+		`"usage":{"prompt_tokens":31,"completion_tokens":-1}}`
+	adapter := newTestAdapter(t, endpoint, func(c *Config) { c.MaxOutputTokens = 64 })
+	res, err := adapter.Infer(context.Background(), request())
+	if err == nil {
+		t.Fatalf("a negative reported output count completed: %+v", res)
+	}
+	var perr *provider.Error
+	if !errors.As(err, &perr) || perr.Code != provider.CodeInvalidResponse {
+		t.Fatalf("err = %v, want an invalid response contract failure", err)
+	}
+	if perr.Usage == nil || perr.Usage.OutputTokens == nil || *perr.Usage.OutputTokens != -1 {
+		t.Fatalf("the reported negative count must stay visible on the failure: %+v", perr.Usage)
+	}
+	if adapter.Chats() != 1 {
+		t.Fatalf("chats = %d, want exactly one dispatch", adapter.Chats())
 	}
 }

@@ -63,7 +63,8 @@ func newCreditFixtureWith(t *testing.T, b mock.Behavior, lim policy.Limits, mont
 func newCreditService(t *testing.T, led *ledger.Ledger, path string, b mock.Behavior, lim policy.Limits,
 	monthCredits int64) *fixture {
 	t.Helper()
-	prov := mock.New("mock", true, b)
+	base := mock.New("mock", true, b)
+	prov := &reportedOutputProvider{Provider: base}
 	svc, err := execute.New(execute.Config{
 		Ledger:                led,
 		Provider:              prov,
@@ -76,7 +77,25 @@ func newCreditService(t *testing.T, led *ledger.Ledger, path string, b mock.Beha
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{svc: svc, prov: prov, led: led, path: path}
+	return &fixture{svc: svc, prov: base, led: led, path: path}
+}
+
+// reportedOutputProvider adds the token counts to a credit-route answer. The
+// scripted credit route reports no usage at all; since a missing output count
+// makes the answer unconfirmed (W-P1-6), the billing tests would no longer
+// reach the complete path they are about. The USD cost stays unset so the
+// credit route keeps reporting credits only.
+type reportedOutputProvider struct {
+	*mock.Provider
+}
+
+func (p *reportedOutputProvider) Infer(ctx context.Context, req provider.Request) (provider.Result, error) {
+	res, err := p.Provider.Infer(ctx, req)
+	if err == nil && res.Usage.OutputTokens == nil {
+		in, out := int64(12), int64(8)
+		res.Usage.InputTokens, res.Usage.OutputTokens = &in, &out
+	}
+	return res, err
 }
 
 func (f *fixture) monthBookedCredits(t *testing.T) int64 {

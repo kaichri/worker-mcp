@@ -29,6 +29,10 @@ type Startup struct {
 	// their route is no longer configured. They are never effective; the next
 	// apply rewrites the sanitized override state.
 	DroppedFields int
+	// DroppedProfileQuality counts inherited WORKER_PROFILE_QUALITY overrides
+	// that are ignored in routes mode, where the dynamic profile quality is
+	// derived from the pool routes and the global value has no effect.
+	DroppedProfileQuality int
 }
 
 // LoadStartup applies the stored overrides to the base configuration. Every
@@ -52,6 +56,13 @@ func LoadStartup(cfg config.Config, getenv func(string) string) (*Startup, error
 	}
 	kept := make(map[string]string, len(file.Overrides))
 	for _, key := range sortedKeys(file.Overrides) {
+		if key == "WORKER_PROFILE_QUALITY" && cfg.RoutesMode {
+			// A single-provider override carried into routes mode must not
+			// brick the start and must not pretend to be effective. It is
+			// ignored, counted and removed by the next apply.
+			st.DroppedProfileQuality++
+			continue
+		}
 		_, _, dynamic, ok := classifyKey(key, cfg)
 		if !ok {
 			// A route override for a route that is no longer configured (for

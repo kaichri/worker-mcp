@@ -145,7 +145,9 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		switch {
 		case !ok:
 			detail := key + " is not a configuration field of this server"
-			if canonical, found := effectiveRouteKey(key, cfg); found {
+			if key == "WORKER_PROFILE_QUALITY" && cfg.RoutesMode {
+				detail = config.ProfileQualityRoutesDetail
+			} else if canonical, found := effectiveRouteKey(key, cfg); found {
 				detail = key + " is not read by this server; the effective key is " + canonical
 			}
 			return nil, &UpdateError{Code: CodeInvalidField, Detail: detail}

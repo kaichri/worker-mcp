@@ -3,6 +3,7 @@ package pool_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -537,12 +538,12 @@ func (s *downStub) Quota(context.Context) (provider.QuotaState, error) {
 	return provider.QuotaState{}, errors.New("host is off")
 }
 
-// TestPinnedSelectionSkipsTierFiltersNotFreshHealth keeps the boundary of the
-// review fix: a pinned route skips the tier filters (quality, sizing, effort,
-// pool membership) and the stale-health guess, but a fresh report of
-// unavailability is not a filter the pinned path may promise past: the route
-// would fail its own pre-flight and the reservation would be broken anyway.
-func TestPinnedSelectionSkipsTierFiltersNotFreshHealth(t *testing.T) {
+// TestPinnedSelectionAppliesTierFiltersAndFreshHealth keeps the pinned path
+// consistent with the dynamic path and the execute path: a pinned route is
+// held to the same tier filters (quality, effort, context, output) and the
+// same fresh-negative rule. The pinned path used to skip those filters, so the
+// status answer promised what the execute path refused.
+func TestPinnedSelectionAppliesTierFiltersAndFreshHealth(t *testing.T) {
 	down := &stub{name: "basalt", fail: true}
 	pl, err := pool.New(pool.Config{
 		Routes:         []pool.Route{route("basalt", "basalt", true, policy.QualityHigh, down)},
@@ -562,8 +563,200 @@ func TestPinnedSelectionSkipsTierFiltersNotFreshHealth(t *testing.T) {
 		t.Fatalf("a pinned route with a fresh negative probe was selected: err = %v", err)
 	}
 	suit := pl.Suitability(pinned)
-	if len(suit) != 1 || suit[0].Eligible || suit[0].Selected || !reasonHas(suit[0].Reasons, "unavailable") {
+	if len(suit) != 1 || suit[0].Eligible || suit[0].Selected {
 		t.Fatalf("suitability must mirror the selection: %+v", suit)
+	}
+	if !reasonHas(suit[0].Reasons, "unavailable") || !reasonHas(suit[0].Reasons, "reasoning_effort") {
+		t.Fatalf("reasons = %v, want unavailable and reasoning_effort", suit[0].Reasons)
+	}
+}
+
+// TestPinnedAndDynamicEligibilityAgree is the W-P1-5 regression matrix: every
+// known exclusion reason is derived by one shared filter and produces the same
+// Suitability answer and the same SelectOrder refusal on the pinned and on the
+// dynamic path. A pinned profile therefore never promises a route that the
+// execute path refuses; a route that passes every filter is selected on both
+// paths.
+func TestPinnedAndDynamicEligibilityAgree(t *testing.T) {
+	healthyProbe := func(context.Context, pool.Route) (provider.QuotaState, error) {
+		return provider.QuotaState{}, nil
+	}
+	configFor := func(routes []pool.Route, blocks map[pool.BlockKey]string,
+		probe func(context.Context, pool.Route) (provider.QuotaState, error)) pool.Config {
+		cfg := pool.Config{Routes: routes, DefaultProfile: "default", Probe: probe}
+		if blocks != nil {
+			cfg.Blocks = func(context.Context) (map[pool.BlockKey]string, error) { return blocks, nil }
+		}
+		return cfg
+	}
+	build := func(t *testing.T, cfg pool.Config, probeAll bool) *pool.Pool {
+		t.Helper()
+		pl, err := pool.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if probeAll {
+			pl.ProbeAll(context.Background())
+		}
+		return pl
+	}
+
+	cases := []struct {
+		name       string
+		build      func(t *testing.T) *pool.Pool
+		order      policy.Input
+		wantReason string
+	}{
+		{
+			name: "quality floor above route quality",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityLow, &stub{name: "route"}),
+				}, nil, healthyProbe), false)
+			},
+			order:      order(policy.QualityHigh, ""),
+			wantReason: "quality",
+		},
+		{
+			name: "reasoning effort not claimed by the route",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard,
+						&stub{name: "route", caps: provider.Capabilities{ReasoningEfforts: []string{"low"}}}),
+				}, nil, healthyProbe), false)
+			},
+			order:      order(policy.QualityStandard, "high"),
+			wantReason: "reasoning_effort",
+		},
+		{
+			name: "task and context beyond the context window",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard,
+						&stub{name: "route", caps: provider.Capabilities{ContextTokens: 1000, MaxOutputTokens: 4096}}),
+				}, nil, healthyProbe), false)
+			},
+			order: func() policy.Input {
+				in := order(policy.QualityStandard, "")
+				in.Context = strings.Repeat("x", 900)
+				in.MaxOutputTokens = 128
+				return in
+			}(),
+			wantReason: "context",
+		},
+		{
+			name: "order beyond the route output limit",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard,
+						&stub{name: "route", caps: provider.Capabilities{MaxOutputTokens: 256}}),
+				}, nil, healthyProbe), false)
+			},
+			order:      order(policy.QualityStandard, ""),
+			wantReason: "max_output_tokens",
+		},
+		{
+			name: "fresh negative probe",
+			build: func(t *testing.T) *pool.Pool {
+				down := &stub{name: "route", fail: true}
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard, down),
+				}, nil, func(ctx context.Context, r pool.Route) (provider.QuotaState, error) {
+					return r.Provider.Quota(ctx)
+				}), true)
+			},
+			order:      order(policy.QualityStandard, ""),
+			wantReason: "unavailable",
+		},
+		{
+			name: "active route block",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard, &stub{name: "route"}),
+				}, map[pool.BlockKey]string{{Provider: "route", Model: "route-model"}: "overrun"}, healthyProbe), false)
+			},
+			order:      order(policy.QualityStandard, ""),
+			wantReason: "blocked",
+		},
+		{
+			name: "cloud route without cloud_allowed",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityHigh, &stub{name: "route", cloud: true}),
+				}, nil, healthyProbe), false)
+			},
+			order:      order(policy.QualityStandard, ""),
+			wantReason: "cloud_not_allowed",
+		},
+		{
+			name: "cloud route without explicit data class",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityHigh, &stub{name: "route", cloud: true}),
+				}, nil, healthyProbe), false)
+			},
+			order: func() policy.Input {
+				in := order(policy.QualityStandard, "")
+				in.CloudAllowed = true
+				in.DataClassExplicit = false
+				return in
+			}(),
+			wantReason: "data_class_not_explicit",
+		},
+		{
+			name: "eligible control",
+			build: func(t *testing.T) *pool.Pool {
+				return build(t, configFor([]pool.Route{
+					route("route", "route", true, policy.QualityStandard,
+						&stub{name: "route", caps: provider.Capabilities{
+							ContextTokens: 4096, MaxOutputTokens: 1024,
+							ReasoningEfforts: []string{"low", "high"},
+						}}),
+				}, nil, healthyProbe), false)
+			},
+			order:      order(policy.QualityStandard, "high"),
+			wantReason: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pl := tc.build(t)
+			pinned := tc.order
+			pinned.Profile = "route"
+			dynamic := tc.order
+			dynamic.Profile = "default"
+
+			pinnedSuit := routeSuitability(t, pl.Suitability(pinned), "route")
+			dynamicSuit := routeSuitability(t, pl.Suitability(dynamic), "route")
+			if !slices.Equal(pinnedSuit.Reasons, dynamicSuit.Reasons) {
+				t.Fatalf("pinned reasons %v, dynamic reasons %v", pinnedSuit.Reasons, dynamicSuit.Reasons)
+			}
+			for _, mode := range []struct {
+				name  string
+				order policy.Input
+			}{{"pinned", pinned}, {"dynamic", dynamic}} {
+				suit := routeSuitability(t, pl.Suitability(mode.order), "route")
+				_, info, err := pl.SelectOrder(context.Background(), mode.order)
+				if tc.wantReason == "" {
+					if !suit.Eligible || !suit.Selected || len(suit.Reasons) != 0 {
+						t.Fatalf("%s: eligible route: %+v", mode.name, suit)
+					}
+					if err != nil || info.Route != "route" {
+						t.Fatalf("%s: selection = %q, %v", mode.name, info.Route, err)
+					}
+					continue
+				}
+				if suit.Eligible || suit.Selected {
+					t.Fatalf("%s: route with %q must be ineligible: %+v", mode.name, tc.wantReason, suit)
+				}
+				if !reasonHas(suit.Reasons, tc.wantReason) {
+					t.Fatalf("%s: reasons = %v, want %q", mode.name, suit.Reasons, tc.wantReason)
+				}
+				if !errors.Is(err, pool.ErrNoRoute) {
+					t.Fatalf("%s: selection err = %v, want ErrNoRoute", mode.name, err)
+				}
+			}
+		})
 	}
 }
 
@@ -838,14 +1031,27 @@ func TestSuitabilityMirrorsTheSelection(t *testing.T) {
 		t.Fatalf("exactly one route must be selected, got %d", selected)
 	}
 
-	// A pinned profile ignores every filter.
+	// A pinned profile evaluates its route with the same eligibility filters.
+	// maya meets the high floor; basalt (standard) does not and is reported
+	// ineligible. Only the pinned route is ever selected.
 	in = order(policy.QualityHigh, "")
 	in.Profile = "maya"
 	suit = pl.Suitability(in)
 	for _, s := range suit {
 		if s.Route == "maya" {
 			if !s.Selected || !s.Eligible || len(s.Reasons) != 0 {
-				t.Fatalf("pinned route must be unfiltered: %+v", s)
+				t.Fatalf("pinned route meeting the filters must be eligible: %+v", s)
+			}
+		} else if s.Selected {
+			t.Fatalf("only the pinned route may be selected: %+v", s)
+		}
+	}
+	in.Profile = "basalt"
+	suit = pl.Suitability(in)
+	for _, s := range suit {
+		if s.Route == "basalt" {
+			if s.Eligible || s.Selected || !reasonHas(s.Reasons, "quality") {
+				t.Fatalf("pinned route below the quality floor must be ineligible: %+v", s)
 			}
 		} else if s.Selected {
 			t.Fatalf("only the pinned route may be selected: %+v", s)
@@ -996,4 +1202,16 @@ func reasonHas(reasons []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// routeSuitability returns the suitability entry of one route.
+func routeSuitability(t *testing.T, suit []pool.Suitability, name string) pool.Suitability {
+	t.Helper()
+	for _, s := range suit {
+		if s.Route == name {
+			return s
+		}
+	}
+	t.Fatalf("route %q missing from suitability %+v", name, suit)
+	return pool.Suitability{}
 }

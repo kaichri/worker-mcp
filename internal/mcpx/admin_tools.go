@@ -155,7 +155,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolConfigUpdate,
-		Description: "Apply one global configuration patch at runtime: token budgets, timeouts, profile quality, cost limits in USD and credits. Keys are environment keys; an empty value removes an override. Restart-required and unknown keys are refused as a whole. Cost-limit raises need operator_release. Scope: admin write.",
+		Description: "Apply one global configuration patch at runtime: token budgets, timeouts, profile quality in single-provider mode (route quality is a route field), cost limits in USD and credits. Keys are environment keys; an empty value removes an override. Restart-required and unknown keys are refused as a whole. Cost-limit raises need operator_release. Scope: admin write.",
 		InputSchema: objectSchema(`"patch":{"type":"object","additionalProperties":{"type":"string"}},"operator_release":{"type":"string"}`),
 	}, updateHandler(a, "config_update"))
 }

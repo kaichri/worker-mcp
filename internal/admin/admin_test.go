@@ -25,12 +25,16 @@ func testEnv(extra map[string]string) func(string) string {
 		"WORKER_PROVIDER":          "mock",
 		"WORKER_MOCK_CONTENT":      "ok",
 		"WORKER_PROFILE_NAME":      "default",
-		"WORKER_PROFILE_QUALITY":   "standard",
 		"WORKER_MAX_OUTPUT_TOKENS": "2048",
 		"WORKER_REQUEST_LIMIT_USD": "0.05",
 		"WORKER_MONTH_LIMIT_USD":   "5",
 		"WORKER_LISTEN_ADDR":       "127.0.0.1:0",
 		"WORKER_HEALTH_ADDR":       "127.0.0.1:0",
+	}
+	// The global profile quality is a single-provider field. In routes mode it
+	// is refused, so the shared base environment must not inject it there.
+	if strings.TrimSpace(extra["WORKER_ROUTES"]) == "" {
+		base["WORKER_PROFILE_QUALITY"] = "standard"
 	}
 	for k, v := range extra {
 		base[k] = v
@@ -355,8 +359,10 @@ func TestStatusAndProvidersAndConfig(t *testing.T) {
 		t.Fatalf("config view %+v", view)
 	}
 	// Suitability evaluation answers without dispatching anything. The
-	// single-provider profile is pinned: its route is always selected and no
-	// filter applies to it.
+	// single-provider profile is pinned to its route and evaluated with the
+	// same eligibility filters as the selection and execute paths: a quality
+	// floor above the route quality makes it ineligible, a floor it meets
+	// selects it.
 	suit, err := h.service.Status(ctx, StatusRequest{Order: &StatusOrder{MinQuality: "high"}})
 	if err != nil {
 		t.Fatal(err)
@@ -364,8 +370,21 @@ func TestStatusAndProvidersAndConfig(t *testing.T) {
 	if suit.Order == nil || len(suit.Order.Routes) != 1 {
 		t.Fatalf("suitability %+v", suit.Order)
 	}
+	if suit.Order.Routes[0].Selected || suit.Order.Routes[0].Eligible {
+		t.Fatalf("pinned route below the quality floor must be ineligible: %+v", suit.Order.Routes[0])
+	}
+	if !reasonHas(suit.Order.Routes[0].Reasons, "quality") {
+		t.Fatalf("pinned route reasons = %v, want quality", suit.Order.Routes[0].Reasons)
+	}
+	suit, err = h.service.Status(ctx, StatusRequest{Order: &StatusOrder{MinQuality: "standard"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suit.Order == nil || len(suit.Order.Routes) != 1 {
+		t.Fatalf("suitability %+v", suit.Order)
+	}
 	if !suit.Order.Routes[0].Selected || !suit.Order.Routes[0].Eligible {
-		t.Fatalf("pinned route must be selected and eligible: %+v", suit.Order.Routes[0])
+		t.Fatalf("pinned route meeting the filters must be selected and eligible: %+v", suit.Order.Routes[0])
 	}
 	if len(suit.Order.Routes[0].Reasons) != 0 {
 		t.Fatalf("pinned route must have no reasons: %v", suit.Order.Routes[0].Reasons)

@@ -128,6 +128,10 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 			cfg.Logger.Warn("ignored stale route overrides of removed routes",
 				"count", cfg.Startup.DroppedFields, "config_file", cfg.Effective.ConfigFile)
 		}
+		if cfg.Startup.DroppedProfileQuality > 0 && cfg.Logger != nil {
+			cfg.Logger.Warn("ignored WORKER_PROFILE_QUALITY override in routes mode; route quality is configured per route",
+				"count", cfg.Startup.DroppedProfileQuality, "config_file", cfg.Effective.ConfigFile)
+		}
 	} else {
 		s.overrides = map[string]string{}
 	}
@@ -312,6 +316,13 @@ func orderViolations(order *StatusOrder, cfg config.Config) []string {
 	}
 	if order.ContextLength < 0 || order.ContextLength > cfg.Limits.MaxContextBytes {
 		out = append(out, "context_length")
+	}
+	if order.MinQuality != "" && order.MinQuality != policy.QualityLow &&
+		order.MinQuality != policy.QualityStandard && order.MinQuality != policy.QualityHigh {
+		out = append(out, "min_quality")
+	}
+	if order.DataClass != "" && order.DataClass != policy.DataSynthetic && order.DataClass != policy.DataApproved {
+		out = append(out, "data_class")
 	}
 	return out
 }

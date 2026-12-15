@@ -276,17 +276,35 @@ func TestExecuteUnknownUsageKeepsTheBoundAndFlagsIt(t *testing.T) {
 	b.UnknownUsage = true
 	f := newFixture(t, b)
 	resp := f.run(t, order("r-1", "t"))
-	if resp.Status != "ok" || resp.Result != "draft result" {
+	// The engine reported no output token count, so the answer length cannot
+	// be verified against the order limit: the answer is only an unconfirmed
+	// draft and the order stays an error, never complete.
+	if resp.Status != "error" || !resp.IsError() || resp.ResultStatus != "unconfirmed" {
 		t.Fatalf("unexpected response: %s", resp.JSON())
+	}
+	if resp.Result != "" || resp.Draft != "draft result" {
+		t.Fatalf("the unconfirmed answer was not kept as a draft: %s", resp.JSON())
+	}
+	if resp.Error == nil || resp.Error.Code != execute.CodeOutputUnconfirmed || resp.Error.Scope != "result" {
+		t.Fatalf("missing output confirmation error: %s", resp.JSON())
 	}
 	if resp.Usage == nil || resp.Usage.CostUSD != "" || resp.Usage.CostSource != "unknown" {
 		t.Fatalf("unknown cost must not be shown as a value: %s", resp.JSON())
 	}
-	if len(resp.Uncertainties) == 0 {
-		t.Error("missing uncertainty for unknown cost")
+	if resp.Usage.OutputTokens != nil {
+		t.Fatalf("the missing output count must stay unknown: %s", resp.JSON())
+	}
+	if !contains(resp.Uncertainties, "output_tokens: unknown") {
+		t.Errorf("missing uncertainty for the unknown output count: %v", resp.Uncertainties)
+	}
+	if !contains(resp.Uncertainties, "cost: unknown, reservation stays bound") {
+		t.Errorf("missing uncertainty for the unknown cost: %v", resp.Uncertainties)
 	}
 	if booked := f.monthBooked(t); booked != testBound {
 		t.Errorf("month booked = %d, want the bound %d", booked, testBound)
+	}
+	if f.prov.Calls() != 1 {
+		t.Errorf("provider calls = %d, want 1", f.prov.Calls())
 	}
 }
 

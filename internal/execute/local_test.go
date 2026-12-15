@@ -17,8 +17,9 @@ import (
 	"worker-mcp/internal/provider"
 )
 
-// noMeteringRoute is the contract of a static local endpoint: the answer carries
-// no usage, the route bills nothing, and no provider-side quota is retrievable.
+// noMeteringRoute is the contract of a static local endpoint: the answer
+// reports its token usage, the route bills nothing, and no provider-side quota
+// is retrievable.
 type noMeteringRoute struct {
 	name    string
 	answer  provider.Result
@@ -59,9 +60,10 @@ func (r *noMeteringRoute) Infer(context.Context, provider.Request) (provider.Res
 
 func freeAnswer() provider.Result {
 	zero := int64(0)
+	in, out := int64(21), int64(4)
 	return provider.Result{Content: "42", ActualModel: "glm-5.3-flash",
 		Subprovider: "llama-cpp", FinishReason: "stop",
-		Usage: provider.Usage{CostNanoUSD: &zero, CostSource: "local"}}
+		Usage: provider.Usage{InputTokens: &in, OutputTokens: &out, CostNanoUSD: &zero, CostSource: "local"}}
 }
 
 func zeroUsage() *provider.Usage {

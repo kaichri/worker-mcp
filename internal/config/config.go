@@ -85,6 +85,11 @@ const (
 	RouteKindQoder      = "qoder"
 )
 
+// ProfileQualityRoutesDetail explains why the global profile quality is not a
+// usable setting in routes mode: there the dynamic profile quality follows the
+// best pool route, so an explicit value would be overwritten without effect.
+const ProfileQualityRoutesDetail = "WORKER_PROFILE_QUALITY is not used in routes mode; configure the route quality with WORKER_ROUTE_<NAME>_QUALITY"
+
 // Provider selects and configures the single inference route.
 type Provider struct {
 	Kind        string
@@ -231,6 +236,9 @@ func Load(get func(string) string) (Config, error) {
 	}
 
 	if cfg.RoutesMode {
+		if strings.TrimSpace(get("WORKER_PROFILE_QUALITY")) != "" {
+			bad(ProfileQualityRoutesDetail)
+		}
 		cfg.Routes, profile = loadRoutes(get, routeNames, lim, cfg.MonthLimitNanoCredits, profile, &errs)
 		cfg.Limits = lim
 	} else {

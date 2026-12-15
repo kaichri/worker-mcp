@@ -60,6 +60,12 @@ func okBody() string {
 	 "usage":{"cost":0.0000048,"prompt_tokens":24,"completion_tokens":6}}`
 }
 
+func bodyWithCompletion(completion string) string {
+	return `{"model":"vendor/model","provider":"Azure","choices":[{"finish_reason":"stop",` +
+		`"message":{"content":"result text","tool_calls":null}}],` +
+		`"usage":{"cost":0.000001,"prompt_tokens":24,"completion_tokens":` + completion + `}}`
+}
+
 func TestInferSendsOneQualifiedRequest(t *testing.T) {
 	var posts, keyGets atomic.Int64
 	var body map[string]any
@@ -583,5 +589,57 @@ func TestInferPreservesTruncationAndUsageWithoutContent(t *testing.T) {
 		res.Usage.OutputTokens == nil || *res.Usage.OutputTokens != 12 ||
 		res.Usage.CostNanoUSD == nil || *res.Usage.CostNanoUSD != 1_000_000 {
 		t.Fatalf("lost completion or billing evidence: %+v, %v", res, err)
+	}
+}
+
+// TestEngineAnswerBeyondTheRouteOrOrderLimitFails covers W-P2-14(i): after the
+// dispatch, the reported output tokens must fit both the order limit and the
+// confirmed route limit. A reported count over either bound, or a negative
+// count, is a contract violation: the answer fails with its reported tokens and
+// finish reason attached and exactly one POST was sent.
+func TestEngineAnswerBeyondTheRouteOrOrderLimitFails(t *testing.T) {
+	cases := []struct {
+		name       string
+		routeLimit int
+		orderLimit int
+		completion string
+		wantOutput int64
+	}{
+		{"route limit", 5, 5, "12", 12},
+		{"order limit", 2048, 5, "12", 12},
+		{"negative count", 64, 64, "-1", -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				_, _ = io.WriteString(w, bodyWithCompletion(tc.completion))
+			}))
+			defer srv.Close()
+			a := newAdapter(t, srv.URL, func(c *Config) { c.MaxOutputTokens = tc.routeLimit })
+			req := testRequest()
+			req.MaxOutputTokens = tc.orderLimit
+			res, err := a.Infer(context.Background(), req)
+			if err == nil {
+				t.Fatalf("an engine answer beyond the output limit completed: %+v", res)
+			}
+			var perr *provider.Error
+			if !asProviderError(err, &perr) || perr.Code != provider.CodeInvalidResponse || perr.Scope != "engine" {
+				t.Fatalf("err = %v, want an invalid response contract failure", err)
+			}
+			if !perr.Sent || !perr.ResponseReceived {
+				t.Fatalf("a received response must count as sent and received: %+v", perr)
+			}
+			if perr.Usage == nil || perr.Usage.OutputTokens == nil || *perr.Usage.OutputTokens != tc.wantOutput {
+				t.Fatalf("the reported tokens must be booked with the failure: %+v", perr.Usage)
+			}
+			if perr.FinishReason != "stop" {
+				t.Errorf("finish reason = %q, want stop", perr.FinishReason)
+			}
+			if posts.Load() != 1 || a.Posts() != 1 {
+				t.Fatalf("posts = %d/%d, want exactly one dispatch", posts.Load(), a.Posts())
+			}
+		})
 	}
 }

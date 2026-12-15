@@ -447,9 +447,9 @@ func TestApplyRefusesWrongFormRouteFields(t *testing.T) {
 }
 
 // TestLocalOutputLimitBindsOrders keeps the confirmed route output bound a
-// real limit: a dynamic order above it finds no eligible route, a pinned
-// order above it is refused before the wire, an order within it dispatches
-// with its own cap, and a dynamic retune moves the bound.
+// real limit: a dynamic and a pinned order above it find no eligible route
+// before the wire, an order within it dispatches with its own cap, and a
+// dynamic retune moves the bound.
 func TestLocalOutputLimitBindsOrders(t *testing.T) {
 	env := withoutQoder(classificationEnv())
 	env["WORKER_ROUTE_UNIT_MAX_OUTPUT_TOKENS"] = "5"
@@ -467,9 +467,10 @@ func TestLocalOutputLimitBindsOrders(t *testing.T) {
 		t.Fatalf("the endpoint received %d chat requests", chats)
 	}
 
-	// The pinned order reaches the adapter and is refused before the wire.
+	// The pinned order is refused by the same eligibility filter as the dynamic
+	// order: no route is selected, so nothing reaches the adapter or the wire.
 	resp = h.order("big-pinned", "unit", 12)
-	if resp.Error == nil || resp.Error.Code != "PROVIDER_INVALID_REQUEST" {
+	if resp.Error == nil || resp.Error.Code != "NO_ELIGIBLE_MODEL" {
 		t.Fatalf("pinned order above the route limit: %+v", resp)
 	}
 	if resp.ProviderDispatch != "not_sent" {

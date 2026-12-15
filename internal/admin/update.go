@@ -165,6 +165,12 @@ var restartRequiredPrefixes = []string{
 // the key is dynamic. A key that is neither a global field nor a field of a
 // configured route is refused.
 func classifyKey(key string, cfg config.Config) (route string, kind string, dynamic bool, ok bool) {
+	// In routes mode the dynamic profile quality is derived from the pool
+	// routes. The global profile quality would be accepted and then overwritten
+	// without effect, so it is not a configuration field of this server there.
+	if key == "WORKER_PROFILE_QUALITY" && cfg.RoutesMode {
+		return "", "", false, false
+	}
 	if dynamicGlobalFields[key] {
 		return "", "", true, true
 	}

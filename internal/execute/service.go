@@ -443,6 +443,10 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	}
 
 	result, inferErr := prov.Infer(orderCtx, req)
+	caps := provider.CapabilitiesOf(prov)
+	if inferErr == nil {
+		inferErr = outputContractViolation(caps, in, result)
+	}
 	duration := s.elapsed(started)
 	if inferErr != nil {
 		var perr *provider.Error
@@ -582,7 +586,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	if result.Usage.OutputTokens == nil {
 		resp.Uncertainties = append(resp.Uncertainties, "output_tokens: unknown")
 	}
-	code := classifyResult(&resp, provider.CapabilitiesOf(prov).FinishReasons, result.ModelSwitched)
+	code := classifyResult(&resp, caps.FinishReasons, result.ModelSwitched, result.Usage.OutputTokens == nil)
 	if quotaNote != "" {
 		resp.Uncertainties = append(resp.Uncertainties, quotaNote)
 	}
@@ -675,7 +679,40 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 }
 
-func classifyResult(resp *Response, finish map[string]provider.FinishSemantics, modelSwitched bool) string {
+// outputContractViolation checks the output token count a provider reported
+// after the dispatch against the order limit and the route capability. A
+// reported count over either limit, or a negative count, is a contract
+// violation: it enters the failure path so the reported consumption is booked
+// and the answer is never presented as complete. A missing count is not a
+// violation here; classifyResult keeps such an answer unconfirmed instead.
+func outputContractViolation(caps provider.Capabilities, in policy.Input, result provider.Result) error {
+	if result.Usage.OutputTokens == nil {
+		return nil
+	}
+	violation := &provider.Error{
+		Code:             provider.CodeInvalidResponse,
+		Scope:            "engine",
+		Sent:             true,
+		ResponseReceived: true,
+		FinishReason:     result.FinishReason,
+		Usage:            &result.Usage,
+	}
+	if *result.Usage.OutputTokens < 0 {
+		violation.Detail = "engine reported a negative output token count"
+		return violation
+	}
+	limit := in.MaxOutputTokens
+	if caps.MaxOutputTokens > 0 && (limit <= 0 || caps.MaxOutputTokens < limit) {
+		limit = caps.MaxOutputTokens
+	}
+	if limit > 0 && *result.Usage.OutputTokens > int64(limit) {
+		violation.Detail = "engine reported more output tokens than the order or route limit allows"
+		return violation
+	}
+	return nil
+}
+
+func classifyResult(resp *Response, finish map[string]provider.FinishSemantics, modelSwitched, outputUnverified bool) string {
 	// Only a finish reason the route proves distinct may yield "complete". An
 	// undeclared or ambiguous mapping keeps the answer as an unconfirmed draft.
 	// The same holds when the endpoint answered with another allowed model than
@@ -711,6 +748,15 @@ func classifyResult(resp *Response, finish map[string]provider.FinishSemantics, 
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is empty"
 	case resp.Format == provider.FormatJSON && !json.Valid([]byte(resp.Result)):
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is not valid JSON"
+	case outputUnverified:
+		// Without a reported output token count the answer length cannot be
+		// checked against the order limit. The text is kept only as a draft:
+		// the answer never counts as complete.
+		resp.Draft = resp.Result
+		resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed,
+			"output length was not confirmed by a reported token count"
+		resp.Uncertainties = append(resp.Uncertainties,
+			"output tokens were not reported; the answer length could not be verified against the order limit")
 	default:
 		resp.ResultStatus = "complete"
 		return ""
@@ -876,7 +922,7 @@ func (s *Service) replay(requestID string, stored *ledger.Stored) Response {
 		if slices.Contains(resp.Uncertainties, "output truncated at max_output_tokens") {
 			resp.FinishReason = "length"
 		}
-		classifyResult(&resp, nil, false)
+		classifyResult(&resp, nil, false, resp.Usage == nil || resp.Usage.OutputTokens == nil)
 	}
 	return resp
 }

@@ -580,13 +580,27 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(parsed.Choices) != 1 {
 		return failure(provider.CodeInvalidResponse, "engine", "expected exactly one choice")
 	}
-	// An engine that reports more output than the confirmed route limit allows
-	// has broken the declared contract. The answer stays a failure with its
-	// reported tokens booked; the result is never presented as complete.
-	if a.cfg.MaxOutputTokens > 0 && res.Usage.OutputTokens != nil &&
-		*res.Usage.OutputTokens > int64(a.cfg.MaxOutputTokens) {
-		return failure(provider.CodeInvalidResponse, "engine",
-			"engine reported more output tokens than the confirmed route limit allows")
+	// An engine that reports more output than the smaller of the order limit
+	// and the confirmed route limit allows has broken the declared contract, as
+	// has an engine that reports a negative count. The answer stays a failure
+	// with its reported tokens booked; the result is never presented as
+	// complete.
+	if res.Usage.OutputTokens != nil {
+		limit := 0
+		if req.MaxOutputTokens > 0 {
+			limit = req.MaxOutputTokens
+		}
+		if a.cfg.MaxOutputTokens > 0 && (limit == 0 || a.cfg.MaxOutputTokens < limit) {
+			limit = a.cfg.MaxOutputTokens
+		}
+		if *res.Usage.OutputTokens < 0 {
+			return failure(provider.CodeInvalidResponse, "engine",
+				"engine reported a negative output token count")
+		}
+		if limit > 0 && *res.Usage.OutputTokens > int64(limit) {
+			return failure(provider.CodeInvalidResponse, "engine",
+				"engine reported more output tokens than the order or route limit allows")
+		}
 	}
 	choice := parsed.Choices[0]
 	if len(choice.Message.ToolCalls) > 0 && string(choice.Message.ToolCalls) != "null" {

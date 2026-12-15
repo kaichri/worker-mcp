@@ -488,6 +488,27 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(parsed.Choices) != 1 {
 		return failure(provider.CodeInvalidResponse, "provider", "expected exactly one choice")
 	}
+	// The reported output count must fit the smaller of the order limit and the
+	// confirmed route limit. A count over either bound, or a negative count, is
+	// a contract violation: the answer fails with its reported usage booked and
+	// is never presented as complete.
+	if res.Usage.OutputTokens != nil {
+		limit := 0
+		if req.MaxOutputTokens > 0 {
+			limit = req.MaxOutputTokens
+		}
+		if a.cfg.MaxOutputTokens > 0 && (limit == 0 || a.cfg.MaxOutputTokens < limit) {
+			limit = a.cfg.MaxOutputTokens
+		}
+		if *res.Usage.OutputTokens < 0 {
+			return failure(provider.CodeInvalidResponse, "engine",
+				"provider reported a negative output token count")
+		}
+		if limit > 0 && *res.Usage.OutputTokens > int64(limit) {
+			return failure(provider.CodeInvalidResponse, "engine",
+				"provider reported more output tokens than the order or route limit allows")
+		}
+	}
 	if calls := parsed.Choices[0].Message.ToolCalls; len(calls) > 0 && string(calls) != "null" {
 		return failure(provider.CodeInvalidResponse, "provider", "tool call in response")
 	}
