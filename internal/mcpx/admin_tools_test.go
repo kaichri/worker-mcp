@@ -23,8 +23,12 @@ import (
 	"worker-mcp/internal/wiring"
 )
 
-// mcpEndpoint is one served MCP endpoint.
-type mcpEndpoint struct{ url string }
+// mcpEndpoint is one served MCP endpoint with the ledger behind it, so tests
+// can seed open or recovered attempts before reading them through a tool.
+type mcpEndpoint struct {
+	url    string
+	ledger *ledger.Ledger
+}
 
 func httpMux(guard *httpx.Guard, svc *execute.Service, adminSvc *admin.Service) *http.ServeMux {
 	mux := http.NewServeMux()
@@ -148,7 +152,7 @@ func newAdminHarness(t *testing.T) *mcpEndpoint {
 	}
 	mux := httpMux(guard, svc, adminSvc)
 	srv := newTestServer(t, mux)
-	return &mcpEndpoint{url: srv.URL + "/mcp"}
+	return &mcpEndpoint{url: srv.URL + "/mcp", ledger: led}
 }
 
 func TestAdminToolsAdvertiseAndAnswer(t *testing.T) {

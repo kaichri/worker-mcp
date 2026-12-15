@@ -384,16 +384,22 @@ type HistoryOptions struct {
 // HistoryAttempt is one attempt of a history order. Result text, task and
 // context are never part of it.
 type HistoryAttempt struct {
-	AttemptNo       int    `json:"attempt_no"`
-	Provider        string `json:"provider"`
-	RequestedModel  string `json:"requested_model"`
-	ActualModel     string `json:"actual_model,omitempty"`
-	Subprovider     string `json:"subprovider,omitempty"`
-	State           string `json:"state"`
-	ErrorCode       string `json:"error_code,omitempty"`
-	ErrorScope      string `json:"error_scope,omitempty"`
-	FinishReason    string `json:"finish_reason,omitempty"`
-	DurationMS      int64  `json:"duration_ms,omitempty"`
+	AttemptNo      int    `json:"attempt_no"`
+	Provider       string `json:"provider"`
+	RequestedModel string `json:"requested_model"`
+	ActualModel    string `json:"actual_model,omitempty"`
+	Subprovider    string `json:"subprovider,omitempty"`
+	State          string `json:"state"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	ErrorScope     string `json:"error_scope,omitempty"`
+	FinishReason   string `json:"finish_reason,omitempty"`
+	// DurationMS is the measured attempt duration in milliseconds. It is nil
+	// when no duration was recorded: attempts still in flight (reserved or
+	// sent) and attempts closed by startup recovery (released or held) were
+	// never measured, which is unknown and not zero seconds. The field is
+	// serialized without omitempty so unknown stays an explicit JSON null
+	// while a measured zero remains 0.
+	DurationMS      *int64 `json:"duration_ms"`
 	InputTokens     *int64 `json:"input_tokens,omitempty"`
 	OutputTokens    *int64 `json:"output_tokens,omitempty"`
 	ReasoningTokens *int64 `json:"reasoning_tokens,omitempty"`
@@ -425,7 +431,8 @@ type HistoryOrder struct {
 }
 
 // History lists the newest orders matching the options, newest first. Without
-// RequestID it is a list query and never returns stored results.
+// RequestID it is a list query and never returns stored results. RequestID
+// selects across all clients; Client is ignored when RequestID is set.
 func (l *Ledger) History(ctx context.Context, opts HistoryOptions) ([]HistoryOrder, error) {
 	limit := opts.Limit
 	if limit <= 0 {
@@ -442,7 +449,7 @@ func (l *Ledger) History(ctx context.Context, opts HistoryOptions) ([]HistoryOrd
 		where = append(where, "request_id = ?")
 		args = append(args, opts.RequestID)
 	}
-	if opts.Client != "" {
+	if opts.Client != "" && opts.RequestID == "" {
 		where = append(where, "client = ?")
 		args = append(args, opts.Client)
 	}
@@ -488,7 +495,8 @@ func (l *Ledger) History(ctx context.Context, opts HistoryOptions) ([]HistoryOrd
 			return nil, err
 		}
 		out[i].order.Attempts = attempts
-		if opts.IncludeResult && result != nil {
+		// Result text is only ever returned for a single request_id lookup.
+		if opts.IncludeResult && opts.RequestID != "" && result != nil {
 			out[i].order.Result = *result
 		}
 	}

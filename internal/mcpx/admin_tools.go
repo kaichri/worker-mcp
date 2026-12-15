@@ -132,7 +132,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 	server.AddTool(&mcp.Tool{
 		Name:        ToolHistory,
 		Description: "Worker order history from the ledger. Diagnose failed, timed out or unresolved orders here. A list query never carries result text; a single request_id lookup carries it only with include_result. Read-only. Scope: admin read.",
-		InputSchema: objectSchema(`"limit":{"type":"integer","minimum":1,"maximum":100},"request_id":{"type":"string"},"client":{"type":"string"},"status":{"type":"string","enum":["completed","failed","unresolved"]},"include_result":{"type":"boolean"}`),
+		InputSchema: objectSchema(`"limit":{"type":"integer","minimum":1,"maximum":100},"request_id":{"type":"string"},"client":{"type":"string"},"status":{"type":"string","enum":["in_progress","completed","failed","unresolved"],"description":"filter by order status; in_progress selects open bookings"},"include_result":{"type":"boolean"}`),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.HistoryRequest
 		if len(args) > 0 && string(args) != "{}" {
