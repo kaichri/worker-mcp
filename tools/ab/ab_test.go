@@ -81,19 +81,136 @@ func TestUnknownMasterTokensStayUnknown(t *testing.T) {
 	}
 }
 
-// A partial pair (only one variant recorded) is neither measurable nor counted
-// as an unknown-token exclusion.
+// A partial pair (only one variant recorded) enters neither the numerator nor
+// the denominator; it is not measurable and not counted as an unknown-token
+// exclusion.
 func TestPartialPairsAreExcluded(t *testing.T) {
-	records := mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":100}
-{"pair_id":"p2","variant":"A","master_input_tokens":100}
-{"pair_id":"p2","variant":"B","delegation_eligible":true,"delegated":true,"master_input_tokens":60}
+	records := mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":100,"master_output_tokens":0}
+{"pair_id":"p2","variant":"A","master_input_tokens":100,"master_output_tokens":0}
+{"pair_id":"p2","variant":"B","delegation_eligible":true,"delegated":true,"master_input_tokens":60,"master_output_tokens":0}
 `)
 	s := evaluate(records)
-	if s.Pairs != 2 || s.MeasurablePairs != 1 || s.UnmeasurablePairs != 0 {
-		t.Fatalf("pairs=%d measurable=%d unmeasurable=%d", s.Pairs, s.MeasurablePairs, s.UnmeasurablePairs)
+	if s.Pairs != 2 || s.MeasurablePairs != 1 || s.UnmeasurablePairs != 0 || s.IncompletePairs != 1 {
+		t.Fatalf("pairs=%d measurable=%d unmeasurable=%d incomplete=%d", s.Pairs, s.MeasurablePairs, s.UnmeasurablePairs, s.IncompletePairs)
 	}
-	if s.MasterTokensA != 200 || s.MasterTokensB != 60 {
-		t.Errorf("tokens: A=%d B=%d", s.MasterTokensA, s.MasterTokensB)
+	if s.MasterTokensA != 100 || s.MasterTokensB != 60 {
+		t.Errorf("only the complete pair may be summed: A=%d B=%d", s.MasterTokensA, s.MasterTokensB)
+	}
+}
+
+// The control measurement from the review: one complete pair with equal token
+// values and a second pair with unknown B side must yield exactly 0 %.
+func TestControlPairYieldsExactlyZero(t *testing.T) {
+	records := mustParse(t, `{"pair_id":"control","variant":"A","master_input_tokens":80,"master_output_tokens":20}
+{"pair_id":"control","variant":"B","master_input_tokens":80,"master_output_tokens":20}
+{"pair_id":"incomplete","variant":"A","master_input_tokens":880,"master_output_tokens":20}
+{"pair_id":"incomplete","variant":"B","master_tokens_unknown":true}
+`)
+	s := evaluate(records)
+	if s.NetSavingsPercent == nil || *s.NetSavingsPercent != 0 {
+		t.Fatalf("control savings must be exactly 0, got %v", s.NetSavingsPercent)
+	}
+	if s.MeasurablePairs != 1 || s.UnmeasurablePairs != 1 {
+		t.Fatalf("measurable=%d unmeasurable=%d", s.MeasurablePairs, s.UnmeasurablePairs)
+	}
+	if s.MasterTokensA != 100 || s.MasterTokensB != 100 {
+		t.Fatalf("tokens A=%d B=%d", s.MasterTokensA, s.MasterTokensB)
+	}
+}
+
+// A/A control: identical runs on both sides yield exactly 0 %.
+func TestAAControlYieldsExactlyZero(t *testing.T) {
+	records := mustParse(t, `{"pair_id":"aa1","variant":"A","master_input_tokens":1234,"master_output_tokens":567}
+{"pair_id":"aa1","variant":"B","master_input_tokens":1234,"master_output_tokens":567}
+{"pair_id":"aa2","variant":"A","master_input_tokens":42,"master_output_tokens":8}
+{"pair_id":"aa2","variant":"B","master_input_tokens":42,"master_output_tokens":8}
+`)
+	s := evaluate(records)
+	if s.NetSavingsPercent == nil || *s.NetSavingsPercent != 0 {
+		t.Fatalf("A/A savings must be exactly 0, got %v", s.NetSavingsPercent)
+	}
+	if s.MeasurablePairs != 2 || s.MasterTokensA != s.MasterTokensB {
+		t.Fatalf("measurable=%d A=%d B=%d", s.MeasurablePairs, s.MasterTokensA, s.MasterTokensB)
+	}
+}
+
+// Known positive and negative deltas over differently sized tasks.
+func TestPositiveAndNegativeSavingsAcrossTaskSizes(t *testing.T) {
+	pos := evaluate(mustParse(t, `{"pair_id":"small","variant":"A","master_input_tokens":100,"master_output_tokens":0}
+{"pair_id":"small","variant":"B","master_input_tokens":50,"master_output_tokens":0}
+{"pair_id":"large","variant":"A","master_input_tokens":900,"master_output_tokens":100}
+{"pair_id":"large","variant":"B","master_input_tokens":450,"master_output_tokens":50}
+`))
+	if pos.NetSavingsPercent == nil || *pos.NetSavingsPercent != 50 {
+		t.Fatalf("expected 50%% savings, got %v", pos.NetSavingsPercent)
+	}
+	neg := evaluate(mustParse(t, `{"pair_id":"small","variant":"A","master_input_tokens":100,"master_output_tokens":0}
+{"pair_id":"small","variant":"B","master_input_tokens":150,"master_output_tokens":0}
+`))
+	if neg.NetSavingsPercent == nil || *neg.NetSavingsPercent != -50 {
+		t.Fatalf("expected -50%% savings, got %v", neg.NetSavingsPercent)
+	}
+}
+
+// Missing token fields without an unknown flag are unknown, not zero; a pair
+// with a missing side is excluded. An explicit zero is a known value.
+func TestMissingAndZeroTokensAreDistinguished(t *testing.T) {
+	s := evaluate(mustParse(t, `{"pair_id":"missing","variant":"A","master_input_tokens":100,"master_output_tokens":20}
+{"pair_id":"missing","variant":"B","master_input_tokens":50}
+{"pair_id":"zero","variant":"A","master_input_tokens":10,"master_output_tokens":0}
+{"pair_id":"zero","variant":"B","master_input_tokens":5,"master_output_tokens":0}
+`))
+	if s.UnmeasurablePairs != 1 || s.MeasurablePairs != 1 {
+		t.Fatalf("unmeasurable=%d measurable=%d", s.UnmeasurablePairs, s.MeasurablePairs)
+	}
+	if s.MasterTokensA != 10 || s.MasterTokensB != 5 {
+		t.Fatalf("tokens A=%d B=%d", s.MasterTokensA, s.MasterTokensB)
+	}
+	if s.NetSavingsPercent == nil || *s.NetSavingsPercent != 50 {
+		t.Fatalf("savings=%v", s.NetSavingsPercent)
+	}
+}
+
+// Duplicate variants are rejected when reading the recording; they never
+// overwrite a pair or count twice.
+func TestDuplicateVariantsRejected(t *testing.T) {
+	_, err := readRecords(strings.NewReader(`{"pair_id":"p1","variant":"A","master_input_tokens":100,"master_output_tokens":0}
+{"pair_id":"p1","variant":"A","master_input_tokens":900,"master_output_tokens":0}
+`))
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate error, got %v", err)
+	}
+}
+
+// Credits are evaluated separately from tokens, never converted.
+func TestCreditsEvaluatedSeparately(t *testing.T) {
+	s := evaluate(mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":100,"master_output_tokens":20,"master_credits":10}
+{"pair_id":"p1","variant":"B","master_input_tokens":80,"master_output_tokens":20,"master_credits":5}
+{"pair_id":"p2","variant":"A","master_input_tokens":100,"master_output_tokens":20,"master_credits_unknown":true}
+{"pair_id":"p2","variant":"B","master_input_tokens":80,"master_output_tokens":20,"master_credits":2}
+`))
+	if s.MeasurableCreditPairs != 1 || s.UnmeasurableCreditPairs != 1 {
+		t.Fatalf("credit pairs measurable=%d unmeasurable=%d", s.MeasurableCreditPairs, s.UnmeasurableCreditPairs)
+	}
+	if s.NetCreditSavingsPercent == nil || *s.NetCreditSavingsPercent != 50 {
+		t.Fatalf("credit savings=%v", s.NetCreditSavingsPercent)
+	}
+	if s.MeasurablePairs != 2 {
+		t.Fatalf("token pairs=%d", s.MeasurablePairs)
+	}
+}
+
+// An economic statement is only valid when the quality gate passed and both
+// sides were scored.
+func TestSavingsBoundToQualityGate(t *testing.T) {
+	s := evaluate(mustParse(t, `{"pair_id":"p1","variant":"A","master_input_tokens":100,"master_output_tokens":0,"quality_score":2,"quality_min":3}
+{"pair_id":"p1","variant":"B","master_input_tokens":50,"master_output_tokens":0,"quality_score":3,"quality_min":3}
+`))
+	if s.QualityGatePassed || s.SavingsEconomicallyValid {
+		t.Fatalf("quality gate must fail: %+v", s)
+	}
+	if !strings.Contains(s.Text(), "not economically valid") {
+		t.Fatalf("text must flag invalid statement: %s", s.Text())
 	}
 }
 

@@ -52,7 +52,8 @@ ARG SOURCE_SHA=unknown
 LABEL org.opencontainers.image.title="worker-mcp" \
       org.opencontainers.image.description="Bounded inference MCP server with a cost reservation ledger" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${SOURCE_SHA}"
+      org.opencontainers.image.revision="${SOURCE_SHA}" \
+      worker-mcp.ledger-downgrade="3-to-2"
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -g 10001 -S worker \
  && adduser -D -u 10001 -G worker -h /tmp -s /sbin/nologin worker \

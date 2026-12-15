@@ -132,7 +132,7 @@ func localOrder(requestID, task string) json.RawMessage {
 }
 
 func cloudOrder(requestID, task string) json.RawMessage {
-	return json.RawMessage(`{"request_id":"` + requestID + `","task":"` + task + `","cloud_allowed":true}`)
+	return json.RawMessage(`{"request_id":"` + requestID + `","task":"` + task + `","cloud_allowed":true,"data_class":"synthetic"}`)
 }
 
 func (f *scenarioFixture) attempts(t *testing.T) int {

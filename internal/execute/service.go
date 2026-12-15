@@ -74,6 +74,7 @@ type Response struct {
 	RequestID        string    `json:"request_id,omitempty"`
 	Status           string    `json:"status"`
 	Result           string    `json:"result,omitempty"`
+	Draft            string    `json:"draft,omitempty"`
 	ResultStatus     string    `json:"result_status,omitempty"`
 	FinishReason     string    `json:"finish_reason,omitempty"`
 	ReasoningEffort  string    `json:"reasoning_effort,omitempty"`
@@ -195,7 +196,10 @@ func (s *Service) ApplyRuntime(r Runtime) error {
 }
 
 func (s *Service) InputSchema() json.RawMessage {
-	return policy.ConfiguredSchema(s.cfg.Limits, s.cfg.Profiles[s.cfg.DefaultProfile])
+	// The live runtime, not the start configuration: after a dynamic limit
+	// change the advertised schema must match the enforced bounds.
+	rt := s.live.Load()
+	return policy.ConfiguredSchema(rt.Limits, rt.Profiles[rt.DefaultProfile])
 }
 
 // Accepting reports whether new orders are taken.
@@ -235,6 +239,9 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	prov, route, serr := s.selectProvider(ctx, in, profile, rt)
 	if serr != nil {
 		return s.rejectEvent(client, in.RequestID, policy.CodeNoModel, "profile", "no eligible route", 0)
+	}
+	if violation := routePermissionViolation(in, prov); violation != nil {
+		return s.rejectEvent(client, in.RequestID, violation.Code, violation.Field, violation.Detail, 0)
 	}
 
 	req := provider.Request{
@@ -405,6 +412,14 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 
 	if resp, aborted := s.releaseUnsent(orderCtx, in, outcome.AttemptPK, started); aborted {
 		return s.logAndReturn(client, in, route, prov.Name(), resp, started, resp.Error.Code)
+	}
+	if violation := routePermissionViolation(in, prov); violation != nil {
+		resp := reject(in.RequestID, violation.Code, violation.Field, violation.Detail, 1)
+		s.settle(outcome.AttemptPK, ledger.SettleInput{
+			State: ledger.StateReleased, ErrorCode: violation.Code, ErrorScope: violation.Field,
+			DurationMS: s.elapsed(started), Now: s.cfg.Now(), Response: resp.JSON(),
+		})
+		return s.logAndReturn(client, in, route, prov.Name(), resp, started, violation.Code)
 	}
 
 	sendCtx, cancelSend := s.settleCtx()
@@ -642,39 +657,58 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 }
 
 func classifyResult(resp *Response, finish map[string]provider.FinishSemantics) string {
+	// Only a finish reason the route proves distinct may yield "complete". An
+	// undeclared or ambiguous mapping keeps the answer as an unconfirmed draft.
+	semantics := provider.Capabilities{FinishReasons: finish}.ReasonSemantics
 	var code, detail string
 	switch {
 	case resp.FinishReason == "length":
 		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated, "output limit reached"
 	case resp.FinishReason != "stop":
 		resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed, "provider did not confirm a complete answer"
-	case strings.TrimSpace(resp.Result) == "" && finish[resp.FinishReason] == provider.FinishAmbiguous:
-		// The route declares "stop" as ambiguous: the same reason can also
-		// occur on budget exhaustion, so an empty answer is treated as
-		// truncated instead of as a proven empty result.
-		resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated,
-			"empty answer on a route that reports completion ambiguously"
+	case semantics(resp.FinishReason) != provider.FinishDistinct:
+		if strings.TrimSpace(resp.Result) == "" {
+			// An empty answer on an ambiguous route is indistinguishable from
+			// budget exhaustion and is treated as truncated.
+			resp.ResultStatus, code, detail = "truncated", CodeOutputTruncated,
+				"empty answer on a route that reports completion ambiguously"
+		} else {
+			resp.Draft = resp.Result
+			resp.ResultStatus, code, detail = "unconfirmed", CodeOutputUnconfirmed,
+				"provider reported stop on a route where completion is not confirmed"
+			resp.Uncertainties = append(resp.Uncertainties,
+				`finish_reason "stop" is not confirmed on this route; the answer is only a draft`)
+		}
 	case strings.TrimSpace(resp.Result) == "":
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is empty"
 	case resp.Format == provider.FormatJSON && !json.Valid([]byte(resp.Result)):
 		resp.ResultStatus, code, detail = "invalid", CodeOutputInvalid, "answer is not valid JSON"
 	default:
 		resp.ResultStatus = "complete"
-		if finish[resp.FinishReason] == provider.FinishAmbiguous {
-			// The route reports "stop" ambiguously: the same reason also occurs
-			// at budget exhaustion, so a cut-off cannot be excluded. The answer
-			// stays usable and ok (v0.0.5 compatibility), but the completion
-			// claim is no longer silent: strict consumers can require an empty
-			// uncertainties list.
-			resp.Uncertainties = append(resp.Uncertainties,
-				`finish_reason "stop" is ambiguous on this route; a cut-off cannot be excluded`)
-		}
 		return ""
 	}
 	resp.Status = "error"
 	resp.Result = ""
 	resp.Error = &ErrorOut{Code: code, Scope: "result", Detail: detail}
 	return code
+}
+
+// routePermissionViolation re-checks the cloud boundary against the provider
+// that was actually selected, immediately before anything is reserved or sent.
+func routePermissionViolation(in policy.Input, prov provider.Provider) *policy.Violation {
+	if !prov.Cloud() {
+		return nil
+	}
+	if !in.CloudAllowed {
+		return &policy.Violation{Code: policy.CodeCloud, Field: "cloud_allowed", Detail: "cloud processing not approved"}
+	}
+	if !in.DataClassExplicit {
+		return &policy.Violation{Code: policy.CodeDataClass, Field: "data_class", Detail: "explicit data_class required for cloud processing"}
+	}
+	if in.DataClass != policy.DataSynthetic && in.DataClass != policy.DataApproved {
+		return &policy.Violation{Code: policy.CodeDataClass, Field: "data_class", Detail: "class not permitted"}
+	}
+	return nil
 }
 
 // selectProvider resolves the route of one order. Without a selector the

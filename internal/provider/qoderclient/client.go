@@ -459,19 +459,18 @@ func classify(st *wireState, err error, scope string) *provider.Error {
 func statusError(status int, written bool) *provider.Error {
 	code := provider.CodeInvalidResponse
 	scope := "answer"
-	sent := written
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		code, scope, sent = provider.CodeAuthFailed, "adapter", false
+		code, scope = provider.CodeAuthFailed, "adapter"
 	case status == http.StatusConflict:
-		code, scope, sent = provider.CodeProtocolMismatch, "protocol", false
+		code, scope = provider.CodeProtocolMismatch, "protocol"
 	case status == http.StatusServiceUnavailable:
-		// The adapter refuses an order before it is processed, so nothing was
-		// transmitted to the runtime.
-		code, scope, sent = provider.CodeUnavailable, "adapter", false
+		code, scope = provider.CodeUnavailable, "adapter"
 	case status < 500:
-		sent = false
+		code, scope = provider.CodeInvalidResponse, "answer"
 	}
-	return &provider.Error{Code: code, Scope: scope, Sent: sent,
+	// An HTTP answer proves the order was written to the socket. The dispatch
+	// stays ambiguous and is never reported as provably unsent.
+	return &provider.Error{Code: code, Scope: scope, Sent: written,
 		Detail: fmt.Sprintf("adapter answered status %d", status)}
 }

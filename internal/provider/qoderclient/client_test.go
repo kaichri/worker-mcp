@@ -448,10 +448,10 @@ func TestStatusWithoutAStructuredFailure(t *testing.T) {
 		code   string
 		sent   bool
 	}{
-		"unauthorized":        {http.StatusUnauthorized, provider.CodeAuthFailed, false},
-		"forbidden":           {http.StatusForbidden, provider.CodeAuthFailed, false},
-		"conflict":            {http.StatusConflict, provider.CodeProtocolMismatch, false},
-		"service unavailable": {http.StatusServiceUnavailable, provider.CodeUnavailable, false},
+		"unauthorized":        {http.StatusUnauthorized, provider.CodeAuthFailed, true},
+		"forbidden":           {http.StatusForbidden, provider.CodeAuthFailed, true},
+		"conflict":            {http.StatusConflict, provider.CodeProtocolMismatch, true},
+		"service unavailable": {http.StatusServiceUnavailable, provider.CodeUnavailable, true},
 		"server error":        {http.StatusInternalServerError, provider.CodeInvalidResponse, true},
 	}
 	for name, tc := range cases {

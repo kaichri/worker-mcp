@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -48,16 +49,7 @@ func Open(ctx context.Context, path string) (*Ledger, error) {
 	if path == "" {
 		return nil, errors.New("ledger: empty path")
 	}
-	dsn := "file:" + filepath.ToSlash(path) + "?" + url.Values{
-		"_pragma": []string{
-			"journal_mode(WAL)",
-			"synchronous(FULL)",
-			"busy_timeout(5000)",
-			"foreign_keys(1)",
-		},
-		"_txlock": []string{"immediate"},
-	}.Encode()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsn(path))
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +62,18 @@ func Open(ctx context.Context, path string) (*Ledger, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+func dsn(path string) string {
+	return "file:" + filepath.ToSlash(path) + "?" + url.Values{
+		"_pragma": []string{
+			"journal_mode(WAL)",
+			"synchronous(FULL)",
+			"busy_timeout(5000)",
+			"foreign_keys(1)",
+		},
+		"_txlock": []string{"immediate"},
+	}.Encode()
 }
 
 func (l *Ledger) Close() error { return l.db.Close() }
@@ -105,7 +109,7 @@ func (l *Ledger) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		version int
 		stmt    string
-	}{{1, schemaV1}, {2, schemaV2}, {3, schemaV3}} {
+	}{{1, schemaV1}, {2, schemaV2}} {
 		if current >= step.version {
 			continue
 		}
@@ -117,7 +121,206 @@ func (l *Ledger) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if current < 3 {
+		if err := applyV3(ctx, tx); err != nil {
+			return fmt.Errorf("ledger: apply schema 3: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
+			3, nowUTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// applyV3 is idempotent so that a ledger downgraded to schema 2 while keeping
+// its v3 columns and events table can be upgraded again without data loss.
+func applyV3(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, kind string }{
+		{"reasoning_tokens", "INTEGER"},
+		{"finish_reason", "TEXT"},
+	} {
+		exists, err := hasColumn(ctx, tx, "attempts", column.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE attempts ADD COLUMN `+column.name+` `+column.kind); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS events (
+	id INTEGER PRIMARY KEY,
+	kind TEXT NOT NULL,
+	client TEXT NOT NULL,
+	action TEXT NOT NULL,
+	target TEXT NOT NULL,
+	detail TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_kind_created ON events(kind, created_at);
+CREATE INDEX IF NOT EXISTS events_created ON events(created_at);
+`)
+	return err
+}
+
+func hasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// DowngradeReport describes one schema 3 to schema 2 rollback preparation.
+type DowngradeReport struct {
+	SchemaVersion int
+	Changed       bool
+	Backup        string
+	Requests      int64
+	Attempts      int64
+	Reservations  int64
+	Blocks        int64
+	Events        int64
+}
+
+// Downgrade makes a schema 3 ledger readable by the schema 2 binary (v0.0.5).
+// It refuses while attempts or requests are unfinished or billing is held,
+// writes and verifies a consistent backup first, and keeps every v2 table row
+// plus the additive v3 columns and events intact. Re-upgrading to schema 3 is
+// idempotent and therefore loses no audit record.
+func Downgrade(ctx context.Context, path, backup string) (DowngradeReport, error) {
+	var report DowngradeReport
+	if path == "" {
+		return report, errors.New("ledger: empty path")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return report, fmt.Errorf("ledger: open for downgrade: %w", err)
+	}
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		return report, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	var current int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&current); err != nil {
+		return report, fmt.Errorf("ledger: read version: %w", err)
+	}
+	report.SchemaVersion = current
+	if current <= 2 {
+		if err := countRows(ctx, db, &report); err != nil {
+			return report, err
+		}
+		return report, nil
+	}
+	if current > SchemaVersion {
+		return report, fmt.Errorf("ledger: database schema %d is newer than supported %d", current, SchemaVersion)
+	}
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		return report, err
+	}
+	if integrity != "ok" {
+		return report, fmt.Errorf("ledger: integrity check before downgrade reported %q", integrity)
+	}
+	var openAttempts, openRequests int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM attempts WHERE state IN (?, ?, ?)`,
+		StateReserved, StateSent, StateHeld).Scan(&openAttempts); err != nil {
+		return report, err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM requests WHERE status IN (?, ?)`,
+		RequestInProgress, RequestUnresolved).Scan(&openRequests); err != nil {
+		return report, err
+	}
+	if openAttempts > 0 || openRequests > 0 {
+		return report, fmt.Errorf("ledger: %d open attempt(s) and %d open request(s) block the downgrade; reconcile billing first",
+			openAttempts, openRequests)
+	}
+	if backup == "" {
+		backup = fmt.Sprintf("%s.schema3-%d.backup", path, nowUTC().UnixNano())
+	}
+	if _, err := os.Stat(backup); err == nil {
+		return report, fmt.Errorf("ledger: backup destination %s already exists", backup)
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM INTO '`+strings.ReplaceAll(backup, "'", "''")+`'`); err != nil {
+		return report, fmt.Errorf("ledger: backup before downgrade: %w", err)
+	}
+	if err := os.Chmod(backup, 0o600); err != nil {
+		return report, fmt.Errorf("ledger: backup permissions: %w", err)
+	}
+	check, err := sql.Open("sqlite", "file:"+filepath.ToSlash(backup)+"?mode=ro")
+	if err != nil {
+		return report, err
+	}
+	var backupIntegrity string
+	var backupVersion int
+	err = check.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&backupIntegrity)
+	if err == nil {
+		err = check.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&backupVersion)
+	}
+	_ = check.Close()
+	if err != nil || backupIntegrity != "ok" || backupVersion != 3 {
+		return report, fmt.Errorf("ledger: downgrade backup verification failed")
+	}
+	report.Backup = backup
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return report, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version WHERE version > 2`); err != nil {
+		return report, err
+	}
+	if err := tx.Commit(); err != nil {
+		return report, err
+	}
+	report.SchemaVersion = 2
+	report.Changed = true
+	if err := countRows(ctx, db, &report); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func countRows(ctx context.Context, db *sql.DB, report *DowngradeReport) error {
+	for _, item := range []struct {
+		table  string
+		target *int64
+	}{
+		{"requests", &report.Requests},
+		{"attempts", &report.Attempts},
+		{"reservations", &report.Reservations},
+		{"route_blocks", &report.Blocks},
+		{"events", &report.Events},
+	} {
+		var count int64
+		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+item.table).Scan(&count)
+		if err != nil {
+			if item.table == "events" {
+				count = 0
+			} else {
+				return fmt.Errorf("ledger: count %s: %w", item.table, err)
+			}
+		}
+		*item.target = count
+	}
+	return nil
 }
 
 const schemaV1 = `

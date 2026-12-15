@@ -24,6 +24,7 @@ const (
 	ToolConfigUpdate   = "worker_config_update"
 	ToolUsageGet       = "worker_usage_get"
 	ToolHistory        = "worker_history"
+	ToolPrecheck       = "worker_precheck"
 )
 
 func objectSchema(properties string) *json.RawMessage {
@@ -37,6 +38,20 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 		return
 	}
 	a := cfg.Admin
+
+	server.AddTool(&mcp.Tool{
+		Name:        ToolPrecheck,
+		Description: "Bounded worker availability precheck for normal master clients: route availability, sizing limits and capability contracts, plus optional route suitability for one hypothetical order without sending anything. No quota amounts, month usage, configuration, history or internal details. Read-only. Scope: read.",
+		InputSchema: objectSchema(`"order":{"type":"object","description":"evaluate which route an order with these parameters would take","properties":{"profile":{"type":"string"},"min_quality":{"type":"string","enum":["low","standard","high"]},"reasoning_effort":{"type":"string","enum":["","minimal","low","medium","high"]},"max_output_tokens":{"type":"integer"},"cloud_allowed":{"type":"boolean"},"data_class":{"type":"string","enum":["synthetic","approved"]},"task_length_bytes":{"type":"integer"},"context_length_bytes":{"type":"integer"}}}`),
+	}, adminHandler(cfg, auth.ScopeRead, func(ctx context.Context, args json.RawMessage) (any, error) {
+		var req admin.PrecheckRequest
+		if len(args) > 0 && string(args) != "{}" {
+			if err := json.Unmarshal(args, &req); err != nil {
+				return nil, err
+			}
+		}
+		return a.Precheck(ctx, req)
+	}))
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolStatus,
@@ -57,7 +72,7 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 		Description: "Worker provider inventory: every route with its capability contract, unknown capabilities and loaded model. Use it before sizing an order against a route's context and output limits. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(""),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		return a.Providers(), nil
+		return map[string]any{"status": "ok", "providers": a.Providers()}, nil
 	}))
 
 	server.AddTool(&mcp.Tool{
@@ -93,7 +108,11 @@ func addAdminTools(server *mcp.Server, cfg Config) {
 				return nil, err
 			}
 		}
-		return a.History(ctx, req)
+		out, err := a.History(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "ok", "orders": out}, nil
 	}))
 
 	server.AddTool(&mcp.Tool{

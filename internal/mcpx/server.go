@@ -60,6 +60,18 @@ func Handler(cfg Config) http.Handler {
 		InputSchema: cfg.Service.InputSchema(),
 	}, toolHandler(cfg))
 	addAdminTools(server, cfg)
+	if cfg.Admin != nil {
+		// A committed limit change re-registers the order schema: the SDK
+		// replaces the tool and notifies the connected sessions, so discovery
+		// never negotiates a stale maximum.
+		cfg.Admin.SetSchemaSync(func() {
+			server.AddTool(&mcp.Tool{
+				Name:        ToolName,
+				Description: policy.ToolDescription(),
+				InputSchema: cfg.Service.InputSchema(),
+			}, toolHandler(cfg))
+		})
+	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		JSONResponse:                 true,
 		DisableLocalhostProtection:   true,

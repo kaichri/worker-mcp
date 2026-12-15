@@ -6,6 +6,7 @@ package wiring
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"worker-mcp/internal/config"
@@ -42,7 +43,19 @@ func Build(cfg config.Config, reuse map[string]provider.Provider) ([]pool.Route,
 		return routes, profiles, nil
 	}
 	var qoderPoolEfforts []string
+	seenRoute := map[string]bool{}
 	for _, r := range cfg.Routes {
+		if !r.Enabled {
+			continue
+		}
+		if !seenRoute[r.Name] {
+			seenRoute[r.Name] = true
+		} else {
+			return nil, nil, fmt.Errorf("duplicate route name %q", r.Name)
+		}
+		if strings.EqualFold(r.Name, profile.Name) {
+			return nil, nil, fmt.Errorf("route %q collides with profile name %q", r.Name, profile.Name)
+		}
 		var prov provider.Provider
 		efforts := []string{}
 		if reused, ok := reuse[r.Name]; ok && reusable(r, reused) {

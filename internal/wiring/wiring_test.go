@@ -14,6 +14,8 @@ import (
 	"worker-mcp/internal/config"
 	"worker-mcp/internal/policy"
 	"worker-mcp/internal/provider"
+	"worker-mcp/internal/provider/local"
+	"worker-mcp/internal/provider/openrouter"
 	"worker-mcp/internal/provider/qoderclient"
 	"worker-mcp/internal/qoderapi"
 	"worker-mcp/internal/wiring"
@@ -170,5 +172,72 @@ func TestBuildReusesVerifiedQoderClientWithoutReconnect(t *testing.T) {
 		Task: "probe", RequestID: "wiring-probe-1", Format: "text", MaxOutputTokens: 256,
 	}); err != nil {
 		t.Fatalf("reused client no longer serves orders: %v", err)
+	}
+}
+
+func cloudWiringConfig(routeName string) config.Config {
+	return config.Config{
+		RoutesMode: true,
+		Routes: []config.Route{{
+			Name: routeName, Kind: config.RouteKindOpenRouter, Enabled: true,
+			Quality: policy.QualityHigh,
+			Model:   "vendor/cloud-model",
+			OpenRouter: openrouter.Config{
+				BaseURL: "https://openrouter.example/api/v1", APIKey: "secret",
+				Model: "vendor/cloud-model", Subprovider: "Azure",
+				PriceInputNanoPerMTok: 100_000_000, PriceOutputNanoPerMTok: 400_000_000,
+				InputOverheadTokens: 32, CallTimeout: time.Second,
+			},
+		}},
+		// The default profile deliberately claims cloud=false; the route profile
+		// and cloud detection must come from the built provider, not this flag.
+		Profile: policy.Profile{Name: "default", Quality: policy.QualityStandard,
+			Cloud: false, DefaultOutputTokens: 256},
+	}
+}
+
+func TestBuildRejectsRouteProfileCollisionAndDuplicateNames(t *testing.T) {
+	cfg := cloudWiringConfig("Default")
+	if _, _, err := wiring.Build(cfg, nil); err == nil || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("route colliding with the default profile was accepted: %v", err)
+	}
+	cfg = cloudWiringConfig("cloud")
+	cfg.Routes = append(cfg.Routes, cfg.Routes[0])
+	if _, _, err := wiring.Build(cfg, nil); err == nil || !strings.Contains(err.Error(), "duplicate route name") {
+		t.Fatalf("duplicate route names were accepted: %v", err)
+	}
+}
+
+func TestBuildDerivesCloudFromProviderInsteadOfProfileFlag(t *testing.T) {
+	cfg := cloudWiringConfig("cloud")
+	routes, profiles, err := wiring.Build(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !routes[0].Provider.Cloud() || !profiles["cloud"].Cloud {
+		t.Fatalf("cloud route profile lost its cloud flag: route=%v profile=%+v",
+			routes[0].Provider.Cloud(), profiles["cloud"])
+	}
+	if profiles["default"].Cloud {
+		t.Fatal("the default pool profile unexpectedly became a cloud profile")
+	}
+	// A plain local provider must never inherit a cloud flag from a stale
+	// profile entry in legacy mode either.
+	localCfg := config.Config{
+		Profile: policy.Profile{
+			Name: "default", Quality: policy.QualityStandard, Cloud: true,
+			Provider: "local", Model: "m", DefaultOutputTokens: 256,
+		},
+		Provider: config.Provider{Kind: "local", Local: local.Config{
+			BaseURL: "http://127.0.0.1:8080/v1", Model: "m", ContextTokens: 4096,
+			CallTimeout: time.Second, DialTimeout: time.Second,
+		}},
+	}
+	localRoutes, localProfiles, err := wiring.Build(localCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localRoutes[0].Provider.Cloud() || localProfiles["default"].Cloud {
+		t.Fatal("a local provider inherited cloud=true from the configured profile")
 	}
 }

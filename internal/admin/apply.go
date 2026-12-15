@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"worker-mcp/internal/config"
@@ -62,6 +63,9 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 	if len(req.Patch) == 0 {
 		return nil, &UpdateError{Code: CodeInvalidField, Detail: "patch is empty"}
 	}
+	// The release note is free text: surrounding whitespace never counts as
+	// content, and the length bound applies to the trimmed note.
+	req.Release = strings.TrimSpace(req.Release)
 	if len(req.Release) > maxReleaseLength {
 		return nil, &UpdateError{Code: CodeInvalidField,
 			Detail: fmt.Sprintf("operator_release must not exceed %d characters", maxReleaseLength)}
@@ -128,17 +132,6 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 	if err != nil {
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
-	// Retune the reused qoder clients to their new dynamic fields.
-	for _, r := range newCfg.Routes {
-		if r.Kind != config.RouteKindQoder {
-			continue
-		}
-		if client, ok := s.reuse[r.Name].(*qoderClient); ok && client != nil {
-			if rerr := client.Retune(r.Qoder); rerr != nil {
-				return nil, &UpdateError{Code: CodeInvalidConfig, Detail: "route " + r.Name + ": " + rerr.Error()}
-			}
-		}
-	}
 	newPool, err := pool.New(pool.Config{
 		Routes:         routes,
 		DefaultProfile: newCfg.Profile.Name,
@@ -175,6 +168,21 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 	}); err != nil {
 		return nil, &UpdateError{Code: CodeInvalidConfig, Detail: err.Error()}
 	}
+	// Only after the commit do the reused qoder clients get their new dynamic
+	// fields: a retune before the commit would have changed the running server
+	// even when persistence or the swap failed. Wiring only reuses clients
+	// whose verified identity is unchanged, so a retune failure here cannot
+	// happen; it is logged instead of failing a committed apply.
+	for _, r := range newCfg.Routes {
+		if r.Kind != config.RouteKindQoder {
+			continue
+		}
+		if client, ok := s.reuse[r.Name].(*qoderClient); ok && client != nil {
+			if rerr := client.Retune(r.Qoder); rerr != nil && s.logger != nil {
+				s.logger.Error("qoder retune failed", "route", r.Name, "error", rerr)
+			}
+		}
+	}
 	runCtx, cancel := context.WithCancel(s.poolCtx)
 	go newPool.Run(runCtx)
 	if s.cancelRun != nil {
@@ -203,7 +211,7 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 	s.reuse = nextReuse
 	if len(retired) > 0 {
 		go func(providers []provider.Provider) {
-			time.Sleep(retireGrace)
+			time.Sleep(s.retireAfter)
 			for _, p := range providers {
 				if closer, ok := p.(interface{ Close() }); ok {
 					closer.Close()
@@ -225,6 +233,12 @@ func (s *Service) Apply(ctx context.Context, client string, req UpdateRequest) (
 		changes[key] = formatChange(key, before, after)
 	}
 	s.recordAudit(ctx, client, req, changes, gated)
+	// The advertised order schema reports the configured limits; after a
+	// committed limit change the tool schema is re-registered so that the
+	// discovery of a connecting client never negotiates a stale bound.
+	if s.schemaSync != nil {
+		s.schemaSync()
+	}
 
 	resp := &UpdateResponse{Status: "ok", Revision: s.revision, Changes: changes}
 	for _, key := range sortedKeys(req.Patch) {

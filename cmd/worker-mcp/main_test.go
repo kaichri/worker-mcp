@@ -195,7 +195,7 @@ func TestFinishShutdownSettlesAnOrderThatWasAlreadySent(t *testing.T) {
 	done := make(chan execute.Response, 1)
 	go func() {
 		done <- svc.Execute(context.Background(), "codex",
-			json.RawMessage(`{"request_id":"late-1","task":"t","cloud_allowed":true}`))
+			json.RawMessage(`{"request_id":"late-1","task":"t","cloud_allowed":true,"data_class":"synthetic"}`))
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -262,6 +262,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 				Local: local.Config{
 					BaseURL: engineURLs["basalt"] + "/v1", Model: "basalt-1",
 					ContextTokens: 262144, CallTimeout: 5 * time.Second, DialTimeout: time.Second,
+					StopSemantics: local.StopDistinct,
 				},
 			},
 			{
@@ -270,6 +271,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 				Local: local.Config{
 					BaseURL: engineURLs["maya"] + "/v1", Model: "maya-1",
 					ContextTokens: 262144, CallTimeout: 5 * time.Second, DialTimeout: time.Second,
+					StopSemantics: local.StopDistinct,
 				},
 			},
 		},
@@ -312,7 +314,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := json.RawMessage(`{"request_id":"e2e-1","task":"rechne","min_quality":"high","cloud_allowed":true}`)
+	raw := json.RawMessage(`{"request_id":"e2e-1","task":"rechne","min_quality":"high","cloud_allowed":true,"data_class":"synthetic"}`)
 	resp := svc.Execute(context.Background(), "codex", raw)
 	if resp.IsError() {
 		t.Fatalf("the routed order failed: %s", resp.JSON())
@@ -327,7 +329,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 	mu.Unlock()
 
 	// The preferred route keeps serving while it is available.
-	standard := json.RawMessage(`{"request_id":"e2e-2","task":"rechne","cloud_allowed":true}`)
+	standard := json.RawMessage(`{"request_id":"e2e-2","task":"rechne","cloud_allowed":true,"data_class":"synthetic"}`)
 	if resp := svc.Execute(context.Background(), "codex", standard); resp.IsError() ||
 		resp.Model != "maya-1" {
 		t.Fatalf("the standard order did not stay on the preferred route: %s", resp.JSON())
@@ -337,7 +339,7 @@ func TestRoutedModeServesAnOrderEndToEnd(t *testing.T) {
 	// the remaining route without sending anything to the dead one.
 	mayaDown.Store(true)
 	routePool.ProbeAll(context.Background())
-	failover := json.RawMessage(`{"request_id":"e2e-3","task":"rechne","cloud_allowed":true}`)
+	failover := json.RawMessage(`{"request_id":"e2e-3","task":"rechne","cloud_allowed":true,"data_class":"synthetic"}`)
 	if resp := svc.Execute(context.Background(), "codex", failover); resp.IsError() ||
 		resp.Model != "basalt-1" {
 		t.Fatalf("the order did not fail over to the remaining route: %s", resp.JSON())

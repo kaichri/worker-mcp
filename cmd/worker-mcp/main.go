@@ -58,11 +58,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return runBlocks(args[1:], stdout)
 		case "unblock":
 			return runUnblock(args[1:], stdout)
+		case "downgrade":
+			return runDowngrade(args[1:], stdout)
 		case "version":
 			fmt.Fprintln(stdout, versionString())
 			return nil
 		default:
-			return fmt.Errorf("unknown command %q (serve, healthcheck, token, backup, verify, blocks, unblock, version)", args[0])
+			return fmt.Errorf("unknown command %q (serve, healthcheck, token, backup, verify, blocks, unblock, downgrade, version)", args[0])
 		}
 	}
 	if len(args) > 0 {
@@ -119,6 +121,15 @@ func serve(stderr io.Writer) error {
 		logger.Warn("recovered interrupted attempts", "released", report.Released, "held", report.Held)
 	}
 
+	// The stored overrides become effective before the pool exists: the pool
+	// must start with the effective configuration so that no base route can
+	// flash active behind a disabling override.
+	startup, err := admin.LoadStartup(cfg, os.Getenv)
+	if err != nil {
+		return err
+	}
+	cfg = startup.Config
+
 	routes, profiles, err := wiring.Build(cfg, nil)
 	if err != nil {
 		return err
@@ -153,6 +164,7 @@ func serve(stderr io.Writer) error {
 	adminService, err := admin.New(admin.Config{
 		BaseEnv:   os.Getenv,
 		Effective: cfg,
+		Startup:   startup,
 		Execute:   service,
 		Ledger:    db,
 		Logger:    logger,
@@ -168,7 +180,7 @@ func serve(stderr io.Writer) error {
 		AllowedHosts:   toSet(cfg.AllowedHosts),
 		AllowedOrigins: toSet(cfg.AllowedOrigins),
 		Store:          store,
-		Scopes:         []string{auth.ScopeExecute, auth.ScopeAdminRead, auth.ScopeAdminWrite},
+		Scopes:         []string{auth.ScopeExecute, auth.ScopeRead, auth.ScopeAdminRead, auth.ScopeAdminWrite},
 		Limiter:        httpx.NewLimiter(cfg.RateLimit, cfg.RateWindow),
 		Logger:         logger,
 	}
@@ -497,6 +509,28 @@ func runUnblock(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "unblocked=%d provider=%s model=%s unresolved=%d reason=%q\n",
 		cleared, provider, model, unresolved, reason)
+	return nil
+}
+
+func runDowngrade(args []string, stdout io.Writer) error {
+	if len(args) > 1 {
+		return errors.New("usage: worker-mcp downgrade [db-path]")
+	}
+	path := dbPath()
+	if len(args) == 1 {
+		if path = strings.TrimSpace(args[0]); path == "" {
+			return errors.New("db path must not be empty")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	report, err := ledger.Downgrade(ctx, path, "")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "schema_version=%d changed=%t backup=%s requests=%d attempts=%d reservations=%d blocks=%d events=%d\n",
+		report.SchemaVersion, report.Changed, report.Backup, report.Requests, report.Attempts,
+		report.Reservations, report.Blocks, report.Events)
 	return nil
 }
 

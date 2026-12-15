@@ -18,7 +18,7 @@ func parseWith(t *testing.T, lim Limits, raw string) (Input, *Violation) {
 }
 
 func TestCreditBudgetDefaultsToTheServerLimit(t *testing.T) {
-	in, v := parseWith(t, creditLimits(), `{"request_id":"r","task":"t","cloud_allowed":true}`)
+	in, v := parseWith(t, creditLimits(), `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic"}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -37,7 +37,7 @@ func TestCreditBudgetCanOnlyLowerTheServerLimit(t *testing.T) {
 		`{"credits":"100"}`:  1_000_000_000,
 	}
 	for budget, want := range cases {
-		raw := `{"request_id":"r","task":"t","cloud_allowed":true,"budget":` + budget + `}`
+		raw := `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":` + budget + `}`
 		in, v := parseWith(t, creditLimits(), raw)
 		if v != nil {
 			t.Fatalf("unexpected violation for %s: %+v", budget, v)
@@ -49,7 +49,7 @@ func TestCreditBudgetCanOnlyLowerTheServerLimit(t *testing.T) {
 }
 
 func TestCreditBudgetCannotRaiseAMissingServerLimit(t *testing.T) {
-	in, v := parseWith(t, testLimits(), `{"request_id":"r","task":"t","cloud_allowed":true,"budget":{"credits":"0.5"}}`)
+	in, v := parseWith(t, testLimits(), `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"credits":"0.5"}}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -60,7 +60,7 @@ func TestCreditBudgetCannotRaiseAMissingServerLimit(t *testing.T) {
 
 func TestCreditAndUSDBudgetsAreIndependent(t *testing.T) {
 	in, v := parseWith(t, creditLimits(),
-		`{"request_id":"r","task":"t","cloud_allowed":true,"budget":{"usd":"0.001","credits":"0.25"}}`)
+		`{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"0.001","credits":"0.25"}}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -71,7 +71,7 @@ func TestCreditAndUSDBudgetsAreIndependent(t *testing.T) {
 
 func TestParseRejectsInvalidCreditBudget(t *testing.T) {
 	for _, budget := range []string{`{"credits":"-1"}`, `{"credits":"abc"}`, `{"credits":""}`, `{"credits":"1e"}`} {
-		raw := `{"request_id":"r","task":"t","cloud_allowed":true,"budget":` + budget + `}`
+		raw := `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":` + budget + `}`
 		_, v := parseWith(t, creditLimits(), raw)
 		if v == nil {
 			t.Fatalf("credit budget %s was accepted", budget)
@@ -83,11 +83,11 @@ func TestParseRejectsInvalidCreditBudget(t *testing.T) {
 }
 
 func TestFingerprintIncludesTheCreditBudget(t *testing.T) {
-	base, _ := parseWith(t, creditLimits(), `{"request_id":"r","task":"t","cloud_allowed":true}`)
+	base, _ := parseWith(t, creditLimits(), `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic"}`)
 	lower, _ := parseWith(t, creditLimits(),
-		`{"request_id":"r","task":"t","cloud_allowed":true,"budget":{"credits":"0.25"}}`)
+		`{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"credits":"0.25"}}`)
 	other, _ := parseWith(t, creditLimits(),
-		`{"request_id":"other","task":"t","cloud_allowed":true,"budget":{"credits":"0.25"}}`)
+		`{"request_id":"other","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"credits":"0.25"}}`)
 	if base.Fingerprint == lower.Fingerprint {
 		t.Error("a different credit budget must change the fingerprint")
 	}

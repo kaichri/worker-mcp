@@ -189,6 +189,7 @@ func TestCallToolReturnsCompactResult(t *testing.T) {
 			"request_id":    "r-1",
 			"task":          "draft a table driven test for money.TokenCost",
 			"cloud_allowed": true,
+			"data_class":    "synthetic",
 		},
 	})
 	if err != nil {
@@ -221,7 +222,7 @@ func TestCallToolReportsValidationAsToolError(t *testing.T) {
 	session := connect(t, h, execToken)
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      mcpx.ToolName,
-		Arguments: map[string]any{"request_id": "r-1", "cloud_allowed": true},
+		Arguments: map[string]any{"request_id": "r-1", "cloud_allowed": true, "data_class": "synthetic"},
 	})
 	if err != nil {
 		t.Fatalf("validation must be a tool error, not a protocol error: %v", err)
@@ -241,7 +242,7 @@ func TestCallToolReportsValidationAsToolError(t *testing.T) {
 func TestCallToolReplaysDuplicateWithoutSecondSend(t *testing.T) {
 	h := newHarness(t)
 	session := connect(t, h, execToken)
-	args := map[string]any{"request_id": "r-1", "task": "t", "cloud_allowed": true}
+	args := map[string]any{"request_id": "r-1", "task": "t", "cloud_allowed": true, "data_class": "synthetic"}
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: mcpx.ToolName, Arguments: args}); err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +359,7 @@ func TestTenConsecutiveSessionsEachRunAnOrder(t *testing.T) {
 				"request_id":    fmt.Sprintf("r-%d", i),
 				"task":          "draft a table driven test",
 				"cloud_allowed": true,
+				"data_class":    "synthetic",
 			},
 		})
 		if err != nil {
@@ -388,6 +390,7 @@ func TestOrderLimitRejectsFurtherOrdersWithoutBilling(t *testing.T) {
 				"request_id":    fmt.Sprintf("r-%d", i),
 				"task":          "t",
 				"cloud_allowed": true,
+				"data_class":    "synthetic",
 			},
 		})
 		if err != nil {
@@ -399,7 +402,7 @@ func TestOrderLimitRejectsFurtherOrdersWithoutBilling(t *testing.T) {
 	}
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      mcpx.ToolName,
-		Arguments: map[string]any{"request_id": "r-3", "task": "t", "cloud_allowed": true},
+		Arguments: map[string]any{"request_id": "r-3", "task": "t", "cloud_allowed": true, "data_class": "synthetic"},
 	})
 	if err != nil {
 		t.Fatalf("the order limit must be a tool error, not a protocol error: %v", err)
@@ -472,7 +475,7 @@ func TestEndpointRejectsOversizedBody(t *testing.T) {
 func TestCallToolInvalidJSONIsAnMCPErrorWithUsage(t *testing.T) {
 	h := newHarness(t)
 	session := connect(t, h, execToken)
-	args := map[string]any{"request_id": "bad-json", "task": "t", "cloud_allowed": true, "format": "json"}
+	args := map[string]any{"request_id": "bad-json", "task": "t", "cloud_allowed": true, "data_class": "synthetic", "format": "json"}
 	for i := 0; i < 2; i++ {
 		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: mcpx.ToolName, Arguments: args})
 		if err != nil || !res.IsError {

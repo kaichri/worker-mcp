@@ -199,8 +199,12 @@ func (l *Ledger) UsageStats(ctx context.Context, from, to *time.Time) (UsageStat
 		return stats, err
 	}
 
+	// Flexible local routes can answer with a different allowed model than the
+	// route requested; the answering model is the metering identity, so the
+	// aggregate groups by the actual model and falls back to the requested one
+	// only for attempts that never received an answer.
 	rows, err := l.db.QueryContext(ctx, `SELECT
-		a.provider, a.requested_model, COUNT(*),
+		a.provider, COALESCE(a.actual_model, a.requested_model), COUNT(*),
 		COALESCE(SUM(CASE WHEN r.status = ? THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN r.status = ? THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN r.status = ? THEN 1 ELSE 0 END), 0),
@@ -220,8 +224,8 @@ func (l *Ledger) UsageStats(ctx context.Context, from, to *time.Time) (UsageStat
 		COALESCE(SUM(a.bound_credits), 0)
 		FROM attempts a JOIN requests r ON r.id = a.request_pk
 		WHERE r.created_at >= ? AND r.created_at < ?
-		GROUP BY a.provider, a.requested_model
-		ORDER BY a.provider, a.requested_model`,
+		GROUP BY a.provider, COALESCE(a.actual_model, a.requested_model)
+		ORDER BY a.provider, COALESCE(a.actual_model, a.requested_model)`,
 		RequestCompleted, RequestFailed, RequestUnresolved, StateReserved, StateSent,
 		fromStamp, toStamp)
 	if err != nil {

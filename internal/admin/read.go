@@ -151,12 +151,16 @@ type RouteConfigView struct {
 }
 
 // ConfigGet reports the effective configuration and the stored overrides.
+// The override output is limited to keys the update engine classifies: a
+// foreign or hand-edited key never leaves the server.
 func (s *Service) ConfigGet() *ConfigView {
 	s.mu.Lock()
 	cfg := s.effective
 	overrides := make(map[string]string, len(s.overrides))
 	for k, v := range s.overrides {
-		overrides[k] = v
+		if _, _, _, ok := classifyKey(k, cfg); ok {
+			overrides[k] = v
+		}
 	}
 	revision := s.revision
 	s.mu.Unlock()

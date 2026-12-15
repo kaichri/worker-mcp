@@ -421,21 +421,25 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if perr != nil {
 		return provider.Result{}, perr
 	}
+	// Any HTTP response proves the request reached the provider. The dispatch
+	// is therefore always reported as sent; an error status with unknown
+	// consumption keeps the reservation bound instead of releasing it for a
+	// second attempt.
 	switch {
 	case status == http.StatusUnauthorized:
-		return provider.Result{}, &provider.Error{Code: provider.CodeAuthFailed, Scope: "key", ResponseReceived: true, Detail: "key rejected"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeAuthFailed, Scope: "key", Sent: true, ResponseReceived: true, Detail: "key rejected"}
 	case status == http.StatusPaymentRequired:
-		return provider.Result{}, &provider.Error{Code: provider.CodeBudgetBlocked, Scope: "key", ResponseReceived: true, Detail: "key budget exhausted"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeBudgetBlocked, Scope: "key", Sent: true, ResponseReceived: true, Detail: "key budget exhausted"}
 	case status == http.StatusForbidden:
-		return provider.Result{}, &provider.Error{Code: provider.CodeDenied, Scope: "model", ResponseReceived: true, Detail: "request denied"}
+		return provider.Result{}, &provider.Error{Code: provider.CodeDenied, Scope: "model", Sent: true, ResponseReceived: true, Detail: "request denied"}
 	case status == http.StatusTooManyRequests:
 		return provider.Result{}, &provider.Error{Code: provider.CodeRateLimited, Scope: "model",
-			ResponseReceived: true, RetryAfter: retryAfter(header), Detail: "rate limited"}
+			Sent: true, ResponseReceived: true, RetryAfter: retryAfter(header), Detail: "rate limited"}
 	case status >= 500:
 		return provider.Result{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "provider", Sent: true,
 			ResponseReceived: true, Detail: "server error after send"}
 	case status != http.StatusOK:
-		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", ResponseReceived: true,
+		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidResponse, Scope: "provider", Sent: true, ResponseReceived: true,
 			Detail: fmt.Sprintf("unexpected status %d", status)}
 	}
 

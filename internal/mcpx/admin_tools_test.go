@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,9 +72,10 @@ func textOf(t *testing.T, res *mcp.CallToolResult) string {
 }
 
 const (
-	adminExecToken  = "exec-token"
-	adminReadToken  = "read-token"
-	adminWriteToken = "write-token"
+	adminExecToken     = "exec-token"
+	adminReadToken     = "read-token"
+	adminWriteToken    = "write-token"
+	adminPrecheckToken = "precheck-token"
 )
 
 // newAdminHarness serves the execute tool and the seven management tools over
@@ -130,6 +132,7 @@ func newAdminHarness(t *testing.T) *mcpEndpoint {
 	expires := time.Now().UTC().Add(time.Hour)
 	store, err := auth.NewStore([]auth.Entry{
 		{Client: "codex", Hash: auth.HashToken(adminExecToken), Scopes: []string{auth.ScopeExecute}, ExpiresAt: expires},
+		{Client: "prechecker", Hash: auth.HashToken(adminPrecheckToken), Scopes: []string{auth.ScopeRead}, ExpiresAt: expires},
 		{Client: "reader", Hash: auth.HashToken(adminReadToken), Scopes: []string{auth.ScopeAdminRead}, ExpiresAt: expires},
 		{Client: "writer", Hash: auth.HashToken(adminWriteToken), Scopes: []string{auth.ScopeAdminWrite}, ExpiresAt: expires},
 	})
@@ -140,7 +143,7 @@ func newAdminHarness(t *testing.T) *mcpEndpoint {
 		AllowedHosts:   map[string]bool{"127.0.0.1": true, "localhost": true},
 		AllowedOrigins: map[string]bool{},
 		Store:          store,
-		Scopes:         []string{auth.ScopeExecute, auth.ScopeAdminRead, auth.ScopeAdminWrite},
+		Scopes:         []string{auth.ScopeExecute, auth.ScopeRead, auth.ScopeAdminRead, auth.ScopeAdminWrite},
 		Limiter:        httpx.NewLimiter(1000, time.Minute),
 	}
 	mux := httpMux(guard, svc, adminSvc)
@@ -283,8 +286,15 @@ func TestAdminToolsEnforceScopes(t *testing.T) {
 		args              map[string]any
 	}{
 		{adminExecToken, mcpx.ToolStatus, "FORBIDDEN", nil},
+		{adminExecToken, mcpx.ToolPrecheck, "FORBIDDEN", nil},
 		{adminExecToken, mcpx.ToolProviderUpdate, "FORBIDDEN",
 			map[string]any{"patch": map[string]any{"WORKER_PROFILE_QUALITY": "high"}}},
+		{adminPrecheckToken, mcpx.ToolStatus, "FORBIDDEN", nil},
+		{adminPrecheckToken, mcpx.ToolHistory, "FORBIDDEN", nil},
+		{adminPrecheckToken, mcpx.ToolConfigGet, "FORBIDDEN", nil},
+		{adminPrecheckToken, mcpx.ToolConfigUpdate, "FORBIDDEN",
+			map[string]any{"patch": map[string]any{"WORKER_PROFILE_QUALITY": "high"}}},
+		{adminReadToken, mcpx.ToolPrecheck, "FORBIDDEN", nil},
 		{adminReadToken, mcpx.ToolConfigUpdate, "FORBIDDEN",
 			map[string]any{"patch": map[string]any{"WORKER_PROFILE_QUALITY": "high"}}},
 		// The write scope never implies the read scope.
@@ -323,5 +333,139 @@ func TestAdminToolsEnforceScopes(t *testing.T) {
 			t.Fatalf("%s: code %s, want %s", tc.tool, uerr.Code, tc.want)
 		}
 		session.Close()
+	}
+}
+
+// TestPrecheckIsBoundedAndSeparatelyScoped covers the P0-4 boundary: ordinary
+// master clients get a bounded availability view through their own read scope
+// without quota readings, month usage, configuration, history or secrets, and
+// the admin scopes neither substitute for it nor inherit it.
+func TestPrecheckIsBoundedAndSeparatelyScoped(t *testing.T) {
+	h := newAdminHarness(t)
+	session := connectAdmin(t, h, adminPrecheckToken)
+	defer session.Close()
+
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: mcpx.ToolPrecheck,
+		Arguments: map[string]any{
+			"order": map[string]any{
+				"max_output_tokens": 128, "cloud_allowed": false,
+				"data_class": "synthetic", "task_length_bytes": 32,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("precheck errored: %v", textOf(t, res))
+	}
+	text := textOf(t, res)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(text), &body); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{
+		"status": true, "version": true, "accepting": true, "generated_at": true,
+		"routes": true, "limits": true, "order": true,
+	}
+	for key := range body {
+		if !allowed[key] {
+			t.Fatalf("precheck leaked unexpected top-level field %q: %s", key, text)
+		}
+	}
+	for _, forbidden := range []string{
+		"quota", "usage", "month", "config", "history", "override",
+		"/data", "sqlite", "provider_ref", "base_url", "probe", "error",
+		adminExecToken, adminReadToken, adminWriteToken, adminPrecheckToken,
+	} {
+		if strings.Contains(strings.ToLower(text), strings.ToLower(forbidden)) {
+			t.Fatalf("precheck leaked %q: %s", forbidden, text)
+		}
+	}
+	limits, ok := body["limits"].(map[string]any)
+	if !ok {
+		t.Fatalf("precheck limits missing: %s", text)
+	}
+	for key := range limits {
+		if key != "max_output_tokens" && key != "max_timeout_ms" && key != "default_timeout_ms" {
+			t.Fatalf("precheck limits leaked %q: %s", key, text)
+		}
+	}
+	if body["status"] != "ok" || body["accepting"] != true {
+		t.Fatalf("unexpected precheck status: %s", text)
+	}
+	routes, ok := body["routes"].([]any)
+	if !ok || len(routes) == 0 {
+		t.Fatalf("precheck lacks routes: %s", text)
+	}
+	order, ok := body["order"].(map[string]any)
+	if !ok {
+		t.Fatalf("precheck lacked suitability answer: %s", text)
+	}
+	selected, _ := order["routes"].([]any)
+	if len(selected) == 0 {
+		t.Fatalf("precheck suitability answer is empty: %s", text)
+	}
+}
+
+// TestExecuteSchemaResyncAfterConfigUpdate keeps discovery consistent with
+// enforcement: after a committed dynamic limit change the re-registered
+// worker_execute schema reports the new maximum to the connected session.
+func TestExecuteSchemaResyncAfterConfigUpdate(t *testing.T) {
+	h := newAdminHarness(t)
+	session := connectAdmin(t, h, adminWriteToken)
+	defer session.Close()
+
+	maximumOf := func(t *testing.T) float64 {
+		t.Helper()
+		tools, err := session.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools.Tools {
+			if tool.Name != mcpx.ToolName {
+				continue
+			}
+			raw, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema struct {
+				Properties map[string]struct {
+					Maximum float64 `json:"maximum"`
+				} `json:"properties"`
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			out, ok := schema.Properties["max_output_tokens"]
+			if !ok {
+				t.Fatalf("schema lacks max_output_tokens: %s", raw)
+			}
+			return out.Maximum
+		}
+		t.Fatal("worker_execute missing from the tool list")
+		return 0
+	}
+
+	if got := maximumOf(t); got != 2048 {
+		t.Fatalf("initial schema maximum = %v, want 2048", got)
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: mcpx.ToolConfigUpdate,
+		Arguments: map[string]any{
+			"kind":  "config_update",
+			"patch": map[string]any{"WORKER_MAX_OUTPUT_TOKENS": "100"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("config update failed: %v", res.Content)
+	}
+	if got := maximumOf(t); got != 100 {
+		t.Fatalf("schema maximum after the update = %v, want 100", got)
 	}
 }

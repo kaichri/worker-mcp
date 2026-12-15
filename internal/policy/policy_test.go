@@ -30,7 +30,7 @@ func parse(t *testing.T, raw string) (Input, *Violation) {
 }
 
 func TestParseAcceptsMinimalInput(t *testing.T) {
-	in, v := parse(t, `{"request_id":"r-1","task":"draft a test","cloud_allowed":true}`)
+	in, v := parse(t, `{"request_id":"r-1","task":"draft a test","cloud_allowed":true,"data_class":"synthetic"}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -89,11 +89,11 @@ func TestParseRejects(t *testing.T) {
 		{"confidential data", `{"request_id":"r","task":"t","data_class":"confidential"}`, CodeDataClass, "data_class"},
 		{"personal data", `{"request_id":"r","task":"t","data_class":"personal"}`, CodeDataClass, "data_class"},
 		{"cloud not approved", `{"request_id":"r","task":"t"}`, CodeCloud, "cloud_allowed"},
-		{"bad budget", `{"request_id":"r","task":"t","cloud_allowed":true,"budget":{"usd":"-1"}}`, CodeValidation, "budget.usd"},
-		{"timeout too small", `{"request_id":"r","task":"t","cloud_allowed":true,"timeout_ms":0}`, CodeValidation, "timeout_ms"},
-		{"timeout too large", `{"request_id":"r","task":"t","cloud_allowed":true,"timeout_ms":6000}`, CodeValidation, "timeout_ms"},
-		{"output too large", `{"request_id":"r","task":"t","cloud_allowed":true,"max_output_tokens":5000}`, CodeValidation, "max_output_tokens"},
-		{"bad format", `{"request_id":"r","task":"t","cloud_allowed":true,"format":"xml"}`, CodeValidation, "format"},
+		{"bad budget", `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"-1"}}`, CodeValidation, "budget.usd"},
+		{"timeout too small", `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","timeout_ms":0}`, CodeValidation, "timeout_ms"},
+		{"timeout too large", `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","timeout_ms":6000}`, CodeValidation, "timeout_ms"},
+		{"output too large", `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","max_output_tokens":5000}`, CodeValidation, "max_output_tokens"},
+		{"bad format", `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","format":"xml"}`, CodeValidation, "format"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,7 +109,7 @@ func TestParseRejects(t *testing.T) {
 }
 
 func TestParseClampsBudgetToServerLimit(t *testing.T) {
-	in, v := parse(t, `{"request_id":"r","task":"t","cloud_allowed":true,"budget":{"usd":"100"}}`)
+	in, v := parse(t, `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"100"}}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -119,9 +119,9 @@ func TestParseClampsBudgetToServerLimit(t *testing.T) {
 }
 
 func TestFingerprintDistinguishesInputs(t *testing.T) {
-	base, _ := parse(t, `{"request_id":"r","task":"t","cloud_allowed":true}`)
-	same, _ := parse(t, `{"request_id":"other","task":"t","cloud_allowed":true}`)
-	other, _ := parse(t, `{"request_id":"r","task":"u","cloud_allowed":true}`)
+	base, _ := parse(t, `{"request_id":"r","task":"t","cloud_allowed":true,"data_class":"synthetic"}`)
+	same, _ := parse(t, `{"request_id":"other","task":"t","cloud_allowed":true,"data_class":"synthetic"}`)
+	other, _ := parse(t, `{"request_id":"r","task":"u","cloud_allowed":true,"data_class":"synthetic"}`)
 	if base.Fingerprint != same.Fingerprint {
 		t.Error("request id must not change the fingerprint")
 	}
@@ -131,11 +131,11 @@ func TestFingerprintDistinguishesInputs(t *testing.T) {
 }
 
 func TestFingerprintSeparatesTaskFromContext(t *testing.T) {
-	first, v := parse(t, `{"request_id":"r","task":"x\ncontext=y","cloud_allowed":true}`)
+	first, v := parse(t, `{"request_id":"r","task":"x\ncontext=y","cloud_allowed":true,"data_class":"synthetic"}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
-	second, v := parse(t, `{"request_id":"r","task":"x","context":"y\ncontext=","cloud_allowed":true}`)
+	second, v := parse(t, `{"request_id":"r","task":"x","context":"y\ncontext=","cloud_allowed":true,"data_class":"synthetic"}`)
 	if v != nil {
 		t.Fatalf("unexpected violation: %+v", v)
 	}
@@ -145,10 +145,10 @@ func TestFingerprintSeparatesTaskFromContext(t *testing.T) {
 }
 
 func TestParseCountsBytesNotCharacters(t *testing.T) {
-	if _, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 50)+`","cloud_allowed":true}`); v != nil {
+	if _, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 50)+`","cloud_allowed":true,"data_class":"synthetic"}`); v != nil {
 		t.Errorf("task at the byte limit was rejected: %+v", v)
 	}
-	_, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 51)+`","cloud_allowed":true}`)
+	_, v := parse(t, `{"request_id":"r","task":"`+strings.Repeat("ä", 51)+`","cloud_allowed":true,"data_class":"synthetic"}`)
 	if v == nil || v.Field != "task" {
 		t.Fatalf("task above the byte limit was accepted: %+v", v)
 	}

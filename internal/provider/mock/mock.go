@@ -57,6 +57,16 @@ func New(name string, cloud bool, b Behavior) *Provider {
 func (p *Provider) Name() string { return p.name }
 func (p *Provider) Cloud() bool  { return p.cloud }
 
+// Capabilities declares the scripted contract: the mock always reports a
+// confirmed stop, all other capabilities stay unknown.
+func (p *Provider) Capabilities() provider.Capabilities {
+	caps := provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+	}
+	caps.Unknown = provider.UnknownList(caps)
+	return caps
+}
+
 // Calls counts inference calls, which must stay zero when an order is rejected.
 func (p *Provider) Calls() int64 { return p.calls.Load() }
 

@@ -79,6 +79,7 @@ type Input struct {
 	Profile           string
 	MinQuality        string
 	DataClass         string
+	DataClassExplicit bool
 	CloudAllowed      bool
 	BudgetNano        int64
 	BudgetNanoCredits int64
@@ -186,6 +187,7 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 	in.DataClass = DataSynthetic
 	if r.DataClass != nil {
 		in.DataClass = *r.DataClass
+		in.DataClassExplicit = true
 	}
 	if !dataClasses[in.DataClass] {
 		return in, &Violation{Code: CodeValidation, Field: "data_class", Detail: "unknown class"}
@@ -200,6 +202,9 @@ func Parse(raw json.RawMessage, lim Limits, profiles map[string]Profile, default
 	}
 	if profile.Cloud && !in.CloudAllowed {
 		return in, &Violation{Code: CodeCloud, Field: "cloud_allowed", Detail: "cloud processing not approved"}
+	}
+	if profile.Cloud && !in.DataClassExplicit {
+		return in, &Violation{Code: CodeDataClass, Field: "data_class", Detail: "explicit data_class required for cloud processing"}
 	}
 
 	in.BudgetNano = lim.RequestLimitNano
@@ -301,7 +306,7 @@ func Schema() json.RawMessage {
   "additionalProperties": false,
   "required": ["request_id", "task"],
   "properties": {
-    "request_id": {"type": "string", "maxLength": 64, "description": "Unique id per order. Reuse only for an identical retry."},
+    "request_id": {"type": "string", "maxLength": 64, "description": "Unique id per order. A reused id is never sent twice; a new order always uses a fresh id."},
     "task": {"type": "string", "maxLength": 8000, "description": "Self-contained instruction. No secrets, no file paths the worker cannot access. The server enforces a byte limit; multi-byte characters count per byte."},
     "context": {"type": "string", "maxLength": 16000, "description": "Minimal needed excerpt. Omit if unnecessary. The server enforces a byte limit; multi-byte characters count per byte."},
     "profile": {"type": "string", "description": "Configured route name. Omit for the default profile."},

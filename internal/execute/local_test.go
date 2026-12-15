@@ -30,6 +30,15 @@ type noMeteringRoute struct {
 func (r *noMeteringRoute) Name() string { return r.name }
 func (r *noMeteringRoute) Cloud() bool  { return false }
 
+// Capabilities declares the contract of this static endpoint: stop is a
+// confirmed completion, so these tests exercise the booking path, not the
+// ambiguity classification.
+func (r *noMeteringRoute) Capabilities() provider.Capabilities {
+	return provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+	}
+}
+
 func (r *noMeteringRoute) Estimate(provider.Request) (provider.Estimate, error) {
 	return provider.Estimate{Verified: true,
 		Basis: "the endpoint reports no metering, so no USD and no credits are billed"}, nil

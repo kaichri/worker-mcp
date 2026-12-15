@@ -99,7 +99,7 @@ func newService(t *testing.T, led *ledger.Ledger, path string, b mock.Behavior, 
 }
 
 func order(requestID, task string) json.RawMessage {
-	return json.RawMessage(`{"request_id":"` + requestID + `","task":"` + task + `","cloud_allowed":true}`)
+	return json.RawMessage(`{"request_id":"` + requestID + `","task":"` + task + `","cloud_allowed":true,"data_class":"synthetic"}`)
 }
 
 func (f *fixture) run(t *testing.T, raw json.RawMessage) execute.Response {
@@ -294,7 +294,7 @@ func TestExecuteTimeoutKeepsTheBound(t *testing.T) {
 	b := defaultBehavior()
 	b.Delay = 400 * time.Millisecond
 	f := newFixture(t, b)
-	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"timeout_ms":60}`)
+	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"data_class":"synthetic","timeout_ms":60}`)
 	resp := f.run(t, raw)
 	if !resp.IsError() || resp.Error.Code != provider.CodeTimeout {
 		t.Fatalf("unexpected response: %s", resp.JSON())
@@ -351,7 +351,7 @@ func TestExecuteReusedRequestIDWithOtherInputIsRejected(t *testing.T) {
 
 func TestExecuteEnforcesOrderBudget(t *testing.T) {
 	f := newFixture(t, defaultBehavior())
-	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"budget":{"usd":"0.0001"}}`)
+	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"0.0001"}}`)
 	resp := f.run(t, raw)
 	if !resp.IsError() || resp.Error.Code != execute.CodeBudgetExceeded || resp.Error.Scope != "request" {
 		t.Fatalf("unexpected response: %s", resp.JSON())
@@ -569,6 +569,10 @@ type hookProvider struct {
 
 func (h *hookProvider) Name() string { return h.base.Name() }
 func (h *hookProvider) Cloud() bool  { return h.base.Cloud() }
+
+func (h *hookProvider) Capabilities() provider.Capabilities {
+	return h.base.Capabilities()
+}
 
 func (h *hookProvider) Estimate(req provider.Request) (provider.Estimate, error) {
 	if h.estimateHook != nil {
@@ -910,7 +914,7 @@ func TestExecuteBooksInvalidJSONAtReportedCost(t *testing.T) {
 	b := defaultBehavior()
 	b.Content = "not valid JSON"
 	f := newFixture(t, b)
-	raw := json.RawMessage(`{"request_id":"json-1","task":"t","cloud_allowed":true,"format":"json"}`)
+	raw := json.RawMessage(`{"request_id":"json-1","task":"t","cloud_allowed":true,"data_class":"synthetic","format":"json"}`)
 	resp := f.run(t, raw)
 	if resp.ResultStatus != "invalid" || !resp.IsError() || resp.Error.Code != execute.CodeOutputInvalid {
 		t.Fatalf("unexpected response: %s", resp.JSON())
@@ -1075,11 +1079,10 @@ func TestAmbiguousStopOnEmptyAnswerIsTruncated(t *testing.T) {
 	}
 }
 
-// TestAmbiguousStopWithUsableAnswerStaysComplete covers the non-empty case on
-// an ambiguous route: the answer stays usable and ok (v0.0.5 compatibility),
-// but the completion claim is no longer silent — the response carries the
-// ambiguity as an uncertainty.
-func TestAmbiguousStopWithUsableAnswerStaysComplete(t *testing.T) {
+// TestAmbiguousStopWithUsableAnswerIsUnconfirmedDraft covers the non-empty case
+// on an ambiguous route: only a confirmed finish reason yields complete, so the
+// answer is kept separately as a draft and the order reports OUTPUT_UNCONFIRMED.
+func TestAmbiguousStopWithUsableAnswerIsUnconfirmedDraft(t *testing.T) {
 	b := defaultBehavior()
 	capped := &cappedProvider{Provider: mock.New("mock", true, b), caps: provider.Capabilities{
 		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishAmbiguous},
@@ -1102,12 +1105,15 @@ func TestAmbiguousStopWithUsableAnswerStaysComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp := svc.Execute(context.Background(), testClient, order("r-stop-3", "draft"))
-	if resp.IsError() || resp.ResultStatus != "complete" {
-		t.Fatalf("a usable answer was degraded: %s", resp.JSON())
+	if !resp.IsError() || resp.Error.Code != execute.CodeOutputUnconfirmed || resp.ResultStatus != "unconfirmed" {
+		t.Fatalf("an ambiguous stop was reported as complete: %s", resp.JSON())
+	}
+	if resp.Result != "" || resp.Draft != b.Content {
+		t.Fatalf("the unconfirmed text was not kept separately as a draft: %s", resp.JSON())
 	}
 	found := false
 	for _, note := range resp.Uncertainties {
-		if strings.Contains(note, `finish_reason "stop" is ambiguous`) {
+		if strings.Contains(note, `finish_reason "stop" is not confirmed`) {
 			found = true
 		}
 	}
@@ -1115,15 +1121,17 @@ func TestAmbiguousStopWithUsableAnswerStaysComplete(t *testing.T) {
 		t.Fatalf("the ambiguous stop was not declared: %v", resp.Uncertainties)
 	}
 
-	// A route without a contract keeps the silent v0.0.5 behavior.
+	// A route without a capability contract also never claims complete: an
+	// unknown finish semantics is treated as ambiguous.
 	led2, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer led2.Close()
+	unknown := &cappedProvider{Provider: mock.New("mock", true, defaultBehavior()), caps: provider.Capabilities{}}
 	svc2, err := execute.New(execute.Config{
 		Ledger:         led2,
-		Provider:       mock.New("mock", true, defaultBehavior()),
+		Provider:       unknown,
 		Profiles:       testProfiles(),
 		DefaultProfile: testProfile,
 		Limits:         testLimits(),
@@ -1133,12 +1141,8 @@ func TestAmbiguousStopWithUsableAnswerStaysComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp2 := svc2.Execute(context.Background(), testClient, order("r-stop-4", "draft"))
-	if resp2.IsError() || resp2.ResultStatus != "complete" {
-		t.Fatalf("the no-contract route changed behavior: %s", resp2.JSON())
-	}
-	for _, note := range resp2.Uncertainties {
-		if strings.Contains(note, "ambiguous") {
-			t.Fatalf("the no-contract route declared an ambiguity it never claimed: %v", resp2.Uncertainties)
-		}
+	if !resp2.IsError() || resp2.Error.Code != execute.CodeOutputUnconfirmed ||
+		resp2.ResultStatus != "unconfirmed" || resp2.Draft == "" {
+		t.Fatalf("an undeclared finish semantics was reported as complete: %s", resp2.JSON())
 	}
 }

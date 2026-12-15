@@ -131,7 +131,22 @@ func classifyKey(key string, cfg config.Config) (route string, kind string, dyna
 		if !known {
 			return r.Name, r.Kind, false, true
 		}
-		return r.Name, r.Kind, fields[field], true
+		// The configuration of the qoder and openrouter kinds lives under a
+		// kind-specific sub-prefix ("WORKER_ROUTE_X_QODER_*", "…_OR_*"); the
+		// dynamic field names are relative to that sub-prefix.
+		candidates := []string{field}
+		switch r.Kind {
+		case config.RouteKindQoder:
+			candidates = append(candidates, strings.TrimPrefix(field, "QODER_"))
+		case config.RouteKindOpenRouter:
+			candidates = append(candidates, strings.TrimPrefix(field, "OR_"))
+		}
+		for _, candidate := range candidates {
+			if dynamic, claimed := fields[candidate]; claimed {
+				return r.Name, r.Kind, dynamic, true
+			}
+		}
+		return r.Name, r.Kind, false, true
 	}
 	return "", "", false, false
 }

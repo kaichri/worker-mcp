@@ -467,17 +467,33 @@ func TestInferReadsRetryAfter(t *testing.T) {
 	}
 }
 
-func TestInferReportsAMissingChatRouteAsUnsent(t *testing.T) {
+func TestInferReportsAMissingChatRouteAsAmbiguousNotRetryable(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
 	adapter := newTestAdapter(t, server.URL+"/v1", nil)
 	_, err := adapter.Infer(context.Background(), request())
 	perr := mustProviderError(t, err)
-	if perr.Code != provider.CodeUnavailable || perr.Sent {
-		t.Errorf("a missing route proves nothing was inferred: %+v", perr)
+	if perr.Code != provider.CodeUnavailable || !perr.Sent || !perr.ResponseReceived {
+		t.Errorf("an answered request is ambiguous, not unsent: %+v", perr)
 	}
-	if perr.Usage != nil {
-		t.Errorf("an unsent failure must not report consumption: %+v", perr.Usage)
+	if perr.Usage == nil || perr.Usage.CostNanoUSD == nil || *perr.Usage.CostNanoUSD != 0 {
+		t.Errorf("the verified zero cost must be booked: %+v", perr.Usage)
+	}
+}
+
+func TestInfer408IsReportedAsSentWithZeroCost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	t.Cleanup(server.Close)
+	adapter := newTestAdapter(t, server.URL+"/v1", nil)
+	_, err := adapter.Infer(context.Background(), request())
+	perr := mustProviderError(t, err)
+	if !perr.Sent || !perr.ResponseReceived {
+		t.Errorf("408 must be classified as sent: %+v", perr)
+	}
+	if perr.Usage == nil || perr.Usage.CostNanoUSD == nil || *perr.Usage.CostNanoUSD != 0 {
+		t.Errorf("local 408 must carry the verified zero cost: %+v", perr.Usage)
 	}
 }
 
@@ -848,8 +864,99 @@ func TestEngineSwapBetweenProbeAndInfer(t *testing.T) {
 	if res.ActualModel != "maya-12b" {
 		t.Fatalf("actual model = %q, want the answering engine", res.ActualModel)
 	}
+	substituted := false
+	for _, note := range res.Uncertainties {
+		if strings.Contains(note, "another allowed model than requested") {
+			substituted = true
+		}
+	}
+	if !substituted {
+		t.Fatalf("an engine substitution without new capability confirmation was not reported: %v", res.Uncertainties)
+	}
 	stub.chatBody = answerJSON("intruder-9b", "42")
 	if _, err := adapter.Infer(context.Background(), request()); err == nil {
 		t.Fatal("a foreign engine answer was accepted")
+	}
+}
+
+// TestProbeSleepingEngineInvalidatesPreviousState covers the T6 state bug: a
+// model that was loaded during an earlier probe must not survive a later probe
+// that reports every allowed model asleep or unloaded.
+func TestProbeSleepingEngineInvalidatesPreviousState(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	adapter := newTestAdapter(t, endpoint, nil)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.ChosenModel() != testModel || adapter.Runtime() != "basalt" || adapter.ProbedContext() != 262144 {
+		t.Fatalf("probe state not published: model=%q runtime=%q context=%d",
+			adapter.ChosenModel(), adapter.Runtime(), adapter.ProbedContext())
+	}
+
+	stub.catalog = catalogJSONStatus(testModel, "loaded", true)
+	_, err := adapter.Quota(context.Background())
+	assertProviderError(t, err, provider.CodeUnavailable, "engine")
+	if adapter.ChosenModel() != "" || adapter.Runtime() != "" || adapter.ProbedContext() != 0 {
+		t.Fatalf("sleeping engine kept a stale state: model=%q runtime=%q context=%d",
+			adapter.ChosenModel(), adapter.Runtime(), adapter.ProbedContext())
+	}
+	if adapter.Capabilities().ContextTokens != adapter.cfg.ContextTokens {
+		t.Fatalf("capabilities kept the stale probed context: %d", adapter.Capabilities().ContextTokens)
+	}
+}
+
+// TestProbeClearsMissingMetadata covers the metadata half of T6: a later probe
+// without runtime or context metadata clears the earlier values instead of
+// combining metadata from different probes.
+func TestProbeClearsMissingMetadata(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	adapter := newTestAdapter(t, endpoint, nil)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stub.catalog = `{"data":[{"id":"` + testModel + `","object":"model"}]}`
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.ChosenModel() != testModel {
+		t.Fatalf("chosen model = %q", adapter.ChosenModel())
+	}
+	if adapter.Runtime() != "" || adapter.ProbedContext() != 0 {
+		t.Fatalf("missing metadata kept stale values: runtime=%q context=%d",
+			adapter.Runtime(), adapter.ProbedContext())
+	}
+}
+
+// TestProbeAllowlistReappliesModelContext covers A to B switching with a smaller
+// window: the new model and its smaller bound are published together, and an
+// order that only fits the old model is refused before sending.
+func TestProbeAllowlistReappliesModelContext(t *testing.T) {
+	stub, endpoint := newStub(t)
+	stub.catalog = catalogJSON(testModel, "basalt", 262144)
+	adapter := newTestAdapter(t, endpoint, func(cfg *Config) {
+		cfg.Model = ""
+		cfg.Models = []string{testModel, "maya-12b"}
+	})
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stub.catalog = catalogJSON("maya-12b", "maya", 4096)
+	if _, err := adapter.Quota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.ChosenModel() != "maya-12b" || adapter.Runtime() != "maya" ||
+		adapter.ProbedContext() != 4096 || adapter.Capabilities().ContextTokens != 4096 {
+		t.Fatalf("switched state is inconsistent: model=%q runtime=%q context=%d caps=%d",
+			adapter.ChosenModel(), adapter.Runtime(), adapter.ProbedContext(), adapter.Capabilities().ContextTokens)
+	}
+	req := request()
+	req.MaxOutputTokens = 4000
+	if _, err := adapter.Infer(context.Background(), req); err == nil {
+		t.Fatal("an order beyond the new model window was accepted")
+	}
+	if adapter.Chats() != 0 {
+		t.Fatalf("refused order reached the endpoint: %d chats", adapter.Chats())
 	}
 }

@@ -37,6 +37,10 @@ func newFileStore(path string) *fileStore { return &fileStore{path: path} }
 func (f *fileStore) load() (overrideFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.read()
+}
+
+func (f *fileStore) read() (overrideFile, error) {
 	raw, err := os.ReadFile(f.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -57,6 +61,17 @@ func (f *fileStore) load() (overrideFile, error) {
 func (f *fileStore) save(file overrideFile, by string, now time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// Optimistic concurrency: the caller passed the file state it loaded. If
+	// another writer changed the file since then, refuse instead of clobbering
+	// the newer revision.
+	current, err := f.read()
+	if err != nil {
+		return err
+	}
+	if current.Revision != file.Revision {
+		return fmt.Errorf("config file changed concurrently (on disk %d, caller %d); reload and retry",
+			current.Revision, file.Revision)
+	}
 	file.Version = fileVersion
 	file.Revision++
 	file.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
@@ -84,5 +99,15 @@ func (f *fileStore) save(file overrideFile, by string, now time.Time) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, f.path)
+	if err := os.Rename(name, f.path); err != nil {
+		return err
+	}
+	// Sync the directory so the rename survives a crash. Some platforms
+	// reject a directory sync; the rename itself is already durable enough
+	// there.
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }

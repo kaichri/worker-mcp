@@ -96,6 +96,7 @@ type Status struct {
 	Priority  int    `json:"priority"`
 	Known     bool   `json:"known"`
 	Available bool   `json:"available"`
+	Stale     bool   `json:"stale"`
 	Blocked   bool   `json:"blocked"`
 	Detail    string `json:"detail,omitempty"`
 	CheckedAt string `json:"checked_at,omitempty"`
@@ -221,6 +222,14 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 
 	if pinned {
 		r := p.byName[routeName]
+		if r.Provider.Cloud() {
+			if !in.CloudAllowed || !in.DataClassExplicit {
+				return nil, provider.RouteInfo{}, ErrNoRoute
+			}
+		}
+		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
+			return nil, provider.RouteInfo{}, ErrNoRoute
+		}
 		return r.Provider, provider.RouteInfo{Route: r.Name, Model: r.Model}, nil
 	}
 	if !dynamic {
@@ -231,7 +240,10 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		route   Route
 		quality int
 	}
-	// matches applies the order filters to one pool route.
+	// matches applies the order filters to one pool route. A negative state
+	// excludes the route only while it is fresh; a stale negative state counts
+	// as unknown and is verified by a probe before a cloud fallback.
+	now := p.cfg.Now()
 	matches := func(r Route) bool {
 		if qualityRank[r.Quality] < qualityRank[in.MinQuality] {
 			return false
@@ -248,7 +260,8 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		if capabilities.MaxOutputTokens > 0 && in.MaxOutputTokens > capabilities.MaxOutputTokens {
 			return false
 		}
-		if state, ok := states[r.Name]; ok && !state.available {
+		if state, ok := states[r.Name]; ok && !state.available &&
+			now.Sub(state.checkedAt) < p.cfg.StaleAfter {
 			return false
 		}
 		if _, blocked := blocks[BlockKey{Provider: r.Provider.Name(), Model: r.Model}]; blocked {
@@ -256,24 +269,48 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		}
 		return true
 	}
-	var local, cloud []candidate
-	for _, r := range p.byName {
-		if !r.Pool {
-			continue
-		}
-		if !matches(r) {
-			continue
-		}
-		c := candidate{route: r, quality: qualityRank[r.Quality]}
-		if r.Provider.Cloud() {
-			// The order must explicitly authorize cloud before a cloud route
-			// becomes a candidate at all.
-			if in.CloudAllowed {
-				cloud = append(cloud, c)
+	collect := func() (local, cloud []candidate) {
+		for _, r := range p.byName {
+			if !r.Pool || !matches(r) {
+				continue
 			}
-			continue
+			c := candidate{route: r, quality: qualityRank[r.Quality]}
+			if r.Provider.Cloud() {
+				// The order must explicitly authorize cloud before a cloud route
+				// becomes a candidate at all.
+				if in.CloudAllowed && in.DataClassExplicit {
+					cloud = append(cloud, c)
+				}
+				continue
+			}
+			local = append(local, c)
 		}
-		local = append(local, c)
+		return local, cloud
+	}
+	local, cloud := collect()
+	// A stale negative state must not decide the local-versus-cloud tier: when
+	// the local tier rests entirely on stale-negative states and cloud
+	// candidates exist, verify the stale exclusions once before the decision.
+	// The probes are bounded pre-flight reads, and a recovered local route wins
+	// over cloud exactly as a freshly available one would.
+	localRouteNames := make([]Route, 0, len(local))
+	for _, c := range local {
+		localRouteNames = append(localRouteNames, c.route)
+	}
+	if len(cloud) > 0 && allStaleNegative(localRouteNames, states, now, p.cfg.StaleAfter) {
+		refreshed := false
+		for _, c := range local {
+			p.probe(ctx, c.route)
+			refreshed = true
+		}
+		if refreshed {
+			p.mu.RLock()
+			for name, s := range p.states {
+				states[name] = *s
+			}
+			p.mu.RUnlock()
+			local, cloud = collect()
+		}
 	}
 	tier := local
 	if len(tier) == 0 {
@@ -307,6 +344,22 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 // margin the local adapter adds to its own input estimate.
 const contextMarginTokens = 64
 
+// allStaleNegative reports whether every candidate's only state basis is a
+// stale negative probe result.
+func allStaleNegative(routes []Route, states map[string]routeState, now time.Time,
+	staleAfter time.Duration) bool {
+	if len(routes) == 0 {
+		return false
+	}
+	for _, r := range routes {
+		state, ok := states[r.Name]
+		if !ok || state.available || now.Sub(state.checkedAt) < staleAfter {
+			return false
+		}
+	}
+	return true
+}
+
 // Suitability is the per-route answer of a status query for one hypothetical
 // order. Eligible says whether the selection would consider the route at all;
 // Reasons names every filter that failed. A status query that asks for
@@ -323,6 +376,7 @@ type Suitability struct {
 	Loaded    string   `json:"loaded_model,omitempty"`
 	Reasons   []string `json:"reasons,omitempty"`
 	Available bool     `json:"available"`
+	Stale     bool     `json:"stale"`
 	Blocked   bool     `json:"blocked"`
 	Detail    string   `json:"detail,omitempty"`
 	CheckedAt string   `json:"checked_at,omitempty"`
@@ -361,6 +415,7 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 			s.Available = state.available
 			s.Detail = state.detail
 			s.CheckedAt = state.checkedAt.UTC().Format(time.RFC3339)
+			s.Stale = p.cfg.Now().Sub(state.checkedAt) >= p.cfg.StaleAfter
 			if state.available {
 				if model, ok := loadedModelOf(r.Provider); ok {
 					s.Loaded = model
@@ -373,8 +428,20 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		isPinned := pinned && r.Name == pinnedName
 		dynamic := !pinned && in.Profile == p.cfg.DefaultProfile
 		if isPinned {
-			// The pinned resolution applies no filters at all.
-			s.Selected, s.Eligible = true, true
+			// A pinned profile resolves to its route without the dynamic tier
+			// filters, but never bypasses cloud permission, explicit data
+			// classification or an active route block.
+			if r.Provider.Cloud() && !in.CloudAllowed {
+				s.Reasons = append(s.Reasons, "cloud_not_allowed")
+			}
+			if r.Provider.Cloud() && !in.DataClassExplicit {
+				s.Reasons = append(s.Reasons, "data_class_not_explicit")
+			}
+			if s.Blocked {
+				s.Reasons = append(s.Reasons, "blocked")
+			}
+			s.Eligible = len(s.Reasons) == 0
+			s.Selected = s.Eligible
 			suitable = append(suitable, s)
 			continue
 		}
@@ -395,7 +462,12 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 			s.Reasons = append(s.Reasons, "max_output_tokens")
 		}
 		if state, ok := states[r.Name]; ok && !state.available {
-			s.Reasons = append(s.Reasons, "unavailable")
+			// A fresh negative state excludes the route. A stale negative state
+			// counts as unknown: it stays eligible and the per-order pre-flight
+			// (or a tier-deciding probe) verifies it.
+			if !s.Stale {
+				s.Reasons = append(s.Reasons, "unavailable")
+			}
 		}
 		if s.Blocked {
 			s.Reasons = append(s.Reasons, "blocked")
@@ -408,6 +480,9 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		}
 		if r.Provider.Cloud() && !in.CloudAllowed {
 			s.Reasons = append(s.Reasons, "cloud_not_allowed")
+		}
+		if r.Provider.Cloud() && !in.DataClassExplicit {
+			s.Reasons = append(s.Reasons, "data_class_not_explicit")
 		}
 		s.Eligible = len(s.Reasons) == 0
 		suitable = append(suitable, s)
@@ -578,6 +653,7 @@ func (p *Pool) Snapshot() []Status {
 		if state, ok := p.states[r.Name]; ok {
 			s.Known, s.Available, s.Detail = true, state.available, state.detail
 			s.CheckedAt = state.checkedAt.UTC().Format(time.RFC3339)
+			s.Stale = p.cfg.Now().Sub(state.checkedAt) >= p.cfg.StaleAfter
 			if state.quotaSet {
 				s.Quota = &QuotaOut{
 					Verified:             state.quota.Verified,

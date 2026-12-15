@@ -240,13 +240,18 @@ func TestRoutesModeParsesRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RoutesMode || len(cfg.Routes) != 2 {
+	if !cfg.RoutesMode || len(cfg.Routes) != 3 {
 		t.Fatalf("routes = %+v (mode %v)", cfg.Routes, cfg.RoutesMode)
 	}
 	basalt, maya := cfg.Routes[0], cfg.Routes[1]
 	if basalt.Name != "basalt" || !basalt.Enabled || !basalt.Pool ||
 		basalt.Local.Model != "basalt-1" || basalt.Local.ContextTokens != 262144 {
 		t.Errorf("basalt route is wrong: %+v", basalt)
+	}
+	// The disabled cloud slot stays in the table as a reserved, visible slot.
+	cloudSlot := cfg.Routes[2]
+	if cloudSlot.Name != "cloud-slot" || cloudSlot.Enabled || cloudSlot.Pool {
+		t.Errorf("cloud slot must stay disabled in the table: %+v", cloudSlot)
 	}
 	if basalt.Local.StopSemantics != local.StopAmbiguous {
 		t.Errorf("stop semantics = %q, want the ambiguous default", basalt.Local.StopSemantics)
@@ -289,8 +294,13 @@ func TestRoutesModeDefaultsCloudRoutesToDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a disabled cloud route is a reserved slot, not an error: %v", err)
 	}
-	if len(cfg.Routes) != 1 {
-		t.Errorf("a disabled cloud route must not enter the route table: %+v", cfg.Routes)
+	if len(cfg.Routes) != 2 {
+		t.Errorf("the disabled cloud route must stay a visible slot: %+v", cfg.Routes)
+	}
+	for _, r := range cfg.Routes {
+		if r.Name == "cloud" && (r.Enabled || r.Pool) {
+			t.Errorf("the reserved cloud route must stay disabled: %+v", r)
+		}
 	}
 
 	e["WORKER_ROUTE_CLOUD_ENABLED"] = "true"
@@ -317,6 +327,33 @@ func TestRoutesModeRejectsBadRouteNames(t *testing.T) {
 	}
 }
 
+// TestRoutesModeRejectsProfileCollisionAndPrefixAliases covers the P0-2
+// counter-probe: a route named like the default profile overrode its cloud
+// flag, and route names that normalize to the same environment prefix silently
+// shared configuration.
+func TestRoutesModeRejectsProfileCollisionAndPrefixAliases(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_PROFILE_NAME"] = "Default-Name"
+	e["WORKER_ROUTES"] = "default-name"
+	e["WORKER_ROUTE_DEFAULT_NAME_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_DEFAULT_NAME_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_DEFAULT_NAME_CONTEXT_TOKENS"] = "262144"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("a case-insensitive profile collision was accepted: %v", err)
+	}
+
+	e = localRouteEnv()
+	e["WORKER_ROUTES"] = "my-route, my.route"
+	for _, prefix := range []string{"MY_ROUTE", "MY_ROUTE"} {
+		e["WORKER_ROUTE_"+prefix+"_BASE_URL"] = "http://127.0.0.1:8080/v1"
+		e["WORKER_ROUTE_"+prefix+"_MODEL"] = "basalt-1"
+		e["WORKER_ROUTE_"+prefix+"_CONTEXT_TOKENS"] = "262144"
+	}
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "environment prefix") {
+		t.Fatalf("route names sharing a normalized environment prefix were accepted: %v", err)
+	}
+}
+
 // TestLegacyLocalStopSemantics covers the legacy provider mode: the stop
 // reading is configurable and defaults to the conservative ambiguous value.
 func TestLegacyLocalStopSemantics(t *testing.T) {
@@ -339,5 +376,21 @@ func TestLegacyLocalStopSemantics(t *testing.T) {
 	e["WORKER_LOCAL_STOP_SEMANTICS"] = "maybe"
 	if _, err := Load(env(e)); err == nil {
 		t.Fatal("an unknown stop semantics was accepted")
+	}
+}
+
+// TestInvalidBooleanIsRefused keeps invalid boolean values a configuration
+// error: a typo must never silently fall back to the default and hide the
+// operator's intent.
+func TestInvalidBooleanIsRefused(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "basalt"
+	e["WORKER_ROUTE_BASALT_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_BASALT_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_BASALT_CONTEXT_TOKENS"] = "262144"
+	e["WORKER_ROUTE_BASALT_POOL"] = "maybe"
+	_, err := Load(env(e))
+	if err == nil || !strings.Contains(err.Error(), "must be a boolean") {
+		t.Fatalf("an invalid boolean was accepted: %v", err)
 	}
 }

@@ -328,7 +328,7 @@ func Load(get func(string) string) (Config, error) {
 		case "qoder":
 			// The route stays disabled by default. A real Qoder route is only
 			// enabled by an explicit operator decision.
-			if !boolean(get, "WORKER_QODER_ENABLED", false) {
+			if !boolean(get, "WORKER_QODER_ENABLED", false, &errs) {
 				bad("WORKER_QODER_ENABLED must be true for the qoder provider")
 				break
 			}
@@ -383,7 +383,7 @@ func loadOpenRouter(prefix string, lim policy.Limits, get func(string) string, e
 		Subprovider:             strings.TrimSpace(get(prefix + "SUBPROVIDER")),
 		ReasoningEffort:         strings.ToLower(strings.TrimSpace(get(prefix + "REASONING_EFFORT"))),
 		AllowedReasoningEfforts: list(get, prefix+"ALLOWED_REASONING_EFFORTS", nil),
-		AllowInsecure:           boolean(get, prefix+"ALLOW_INSECURE", false),
+		AllowInsecure:           boolean(get, prefix+"ALLOW_INSECURE", false, errs),
 	}
 	if v, ok := integer(get, prefix+"PRICE_INPUT_NANO_PER_MTOK", 0, errs); ok {
 		or.PriceInputNanoPerMTok = v
@@ -407,7 +407,7 @@ func loadOpenRouter(prefix string, lim policy.Limits, get func(string) string, e
 		or.MaxOutputTokens = int(v)
 	}
 	if v := strings.TrimSpace(get(prefix + "VERIFY_SUBPROVIDER")); v != "" {
-		or.DisableSubproviderVerification = !boolean(get, prefix+"VERIFY_SUBPROVIDER", true)
+		or.DisableSubproviderVerification = !boolean(get, prefix+"VERIFY_SUBPROVIDER", true, errs)
 	}
 	or.CallTimeout = duration(get, prefix+"CALL_TIMEOUT_MS", 30_000, errs)
 	if or.CallTimeout > time.Duration(lim.MaxTimeoutMS)*time.Millisecond {
@@ -534,6 +534,7 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 	replace := strings.NewReplacer("-", "_", ".", "_")
 	var routes []Route
 	seen := map[string]bool{}
+	seenPrefix := map[string]string{}
 	qualityRank := map[string]int{policy.QualityLow: 1, policy.QualityStandard: 2, policy.QualityHigh: 3}
 	poolQuality := 0
 	poolEfforts := map[string]bool{}
@@ -550,8 +551,18 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 			bad("WORKER_ROUTES names route %q twice", name)
 			continue
 		}
+		if strings.EqualFold(name, profile.Name) {
+			bad("route %q collides with WORKER_PROFILE_NAME %q", name, profile.Name)
+			continue
+		}
+		prefixKey := strings.ToUpper(replace.Replace(name))
+		if other, dup := seenPrefix[prefixKey]; dup {
+			bad("route %q shares its environment prefix with route %q", name, other)
+			continue
+		}
 		seen[name] = true
-		prefix := "WORKER_ROUTE_" + strings.ToUpper(replace.Replace(name)) + "_"
+		seenPrefix[prefixKey] = name
+		prefix := "WORKER_ROUTE_" + prefixKey + "_"
 		val := func(key string) string { return strings.TrimSpace(get(prefix + key)) }
 
 		r := Route{Name: name}
@@ -580,8 +591,8 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 		if v, ok := integer(get, prefix+"COST_RANK", 0, errs); ok {
 			r.CostRank = int(v)
 		}
-		r.Enabled = boolean(get, prefix+"ENABLED", r.Kind == RouteKindLocal)
-		r.Pool = boolean(get, prefix+"POOL", r.Enabled && r.Kind == RouteKindLocal)
+		r.Enabled = boolean(get, prefix+"ENABLED", r.Kind == RouteKindLocal, errs)
+		r.Pool = boolean(get, prefix+"POOL", r.Enabled && r.Kind == RouteKindLocal, errs)
 		switch {
 		case r.Enabled && r.Kind == RouteKindLocal:
 			l := local.Config{
@@ -640,11 +651,10 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 		case r.Enabled:
 			bad("route %s has an unknown kind %s", name, r.Kind)
 		}
-		if !r.Enabled {
-			continue
-		}
+		// A disabled route stays in the route list so that the management API
+		// can see and re-enable it; it is never wired or pooled.
 		routes = append(routes, r)
-		if r.Pool {
+		if r.Enabled && r.Pool {
 			if rank := qualityRank[r.Quality]; rank > poolQuality {
 				poolQuality = rank
 			}
@@ -662,7 +672,7 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 	profile.Provider = ""
 	profile.Model = ""
 	for _, r := range routes {
-		if r.Pool && qualityRank[r.Quality] >= poolQuality {
+		if r.Enabled && r.Pool && qualityRank[r.Quality] >= poolQuality {
 			profile.Quality = r.Quality
 		}
 	}
@@ -775,14 +785,20 @@ func credits(get func(string) string, key, fallback string, errs *[]string) (int
 	return v, true
 }
 
-func boolean(get func(string) string, key string, fallback bool) bool {
+// boolean reads a boolean configuration value. Anything that is not a known
+// spelling is a configuration error instead of a silent fallback: an invalid
+// value must never hide the operator's intent.
+func boolean(get func(string) string, key string, fallback bool, errs *[]string) bool {
 	raw := strings.ToLower(strings.TrimSpace(get(key)))
 	switch raw {
+	case "":
+		return fallback
 	case "1", "true", "yes", "on":
 		return true
 	case "0", "false", "no", "off":
 		return false
 	default:
+		*errs = append(*errs, fmt.Sprintf("%s must be a boolean (1/true/yes/on or 0/false/no/off)", key))
 		return fallback
 	}
 }

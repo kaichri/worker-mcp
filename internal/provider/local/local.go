@@ -90,19 +90,25 @@ const (
 	StopAmbiguous = "ambiguous"
 )
 
+// probeState is the consistent result of one successful catalog probe: the
+// chosen model, its runtime family and its reported context window. A missing
+// catalog field clears the previous value instead of keeping a stale one.
+type probeState struct {
+	model         string
+	runtime       string
+	contextTokens int
+}
+
 // Adapter is the local provider implementation.
 type Adapter struct {
-	cfg     Config
-	client  *http.Client
-	guard   *endpointGuard
-	chats   atomic.Int64
-	probes  atomic.Int64
-	runtime atomic.Value // string, the runtime family the endpoint reported
-	chosen  atomic.Value // string, the allowed model the catalog last reported loaded
-	// probedContext is the context window the catalog reported for the chosen
-	// model. Engines at one endpoint can differ, so the route bound and the
-	// probed bound are both kept and the smaller one wins.
-	probedContext atomic.Value // int
+	cfg    Config
+	client *http.Client
+	guard  *endpointGuard
+	chats  atomic.Int64
+	probes atomic.Int64
+	// state is the last consistent probe result, or nil before the first probe
+	// and after a failed one.
+	state atomic.Pointer[probeState]
 	// flexible reports the allowlist mode: the endpoint may change engines and
 	// the route follows the catalog instead of pinning one model.
 	flexible bool
@@ -175,33 +181,32 @@ func (a *Adapter) allowed(model string) bool {
 // currentModel is the model the last successful probe reported loaded, or the
 // first allowed model when no probe has run yet.
 func (a *Adapter) currentModel() string {
-	if model, ok := a.chosen.Load().(string); ok && model != "" {
-		return model
+	if state := a.state.Load(); state != nil && state.model != "" {
+		return state.model
 	}
 	return a.cfg.Models[0]
 }
 
 // ChosenModel is the model the last successful probe reported loaded, or the
-// empty string when no probe has run yet. The management status uses it to
-// report which model the endpoint really serves without sending an order.
+// empty string when no probe has run yet or the last probe failed.
 func (a *Adapter) ChosenModel() string {
-	if model, ok := a.chosen.Load().(string); ok {
-		return model
+	if state := a.state.Load(); state != nil {
+		return state.model
 	}
 	return ""
 }
 
 // Runtime is the runtime family the endpoint last reported, or the empty
-// string when no probe has run yet.
+// string when no probe has run yet or the probe reported none.
 func (a *Adapter) Runtime() string {
 	return a.runtimeName()
 }
 
 // ProbedContext is the context window the catalog reported for the chosen
-// model, or 0 when no probe has run yet.
+// model, or 0 when no probe has run yet or the catalog reported none.
 func (a *Adapter) ProbedContext() int {
-	if probed, ok := a.probedContext.Load().(int); ok {
-		return probed
+	if state := a.state.Load(); state != nil {
+		return state.contextTokens
 	}
 	return 0
 }
@@ -215,8 +220,8 @@ func (a *Adapter) ProbedContext() int {
 // for the chosen model. The configured bound wins while nothing is probed.
 func (a *Adapter) effectiveContext() int {
 	context := a.cfg.ContextTokens
-	if probed, ok := a.probedContext.Load().(int); ok && probed > 0 && probed < context {
-		context = probed
+	if state := a.state.Load(); state != nil && state.contextTokens > 0 && state.contextTokens < context {
+		context = state.contextTokens
 	}
 	return context
 }
@@ -259,8 +264,8 @@ func (a *Adapter) Probes() int64 { return a.probes.Load() }
 // model, or the empty string when it reported none. The adapter never infers a
 // runtime, a quantization or a version from the model id.
 func (a *Adapter) runtimeName() string {
-	if name, ok := a.runtime.Load().(string); ok {
-		return name
+	if state := a.state.Load(); state != nil {
+		return state.runtime
 	}
 	return ""
 }
@@ -344,6 +349,9 @@ func (e catalogEntry) smallestContext() int {
 
 func (a *Adapter) probe(ctx context.Context) (catalogInfo, *provider.Error) {
 	a.probes.Add(1)
+	// A probe invalidates the previous state immediately; only a complete,
+	// successful catalog answer publishes a new consistent state.
+	a.state.Store(nil)
 	status, _, body, perr := a.do(ctx, http.MethodGet, "/models", nil, maxModelsBytes)
 	failed := &provider.Error{Code: provider.CodeUnavailable, Scope: "engine", Detail: "model catalog failed"}
 	switch {
@@ -372,41 +380,40 @@ func (a *Adapter) probe(ctx context.Context) (catalogInfo, *provider.Error) {
 		byID[entries[i].ID] = &entries[i]
 	}
 	// The allowlist order is the deterministic preference when several allowed
-	// engines are loaded at the same endpoint.
-	var found *catalogEntry
+	// engines are loaded at the same endpoint. A sleeping or unloaded entry is
+	// never a usable choice and never becomes the chosen model.
+	foundInCatalog := false
+	var chosenID string
+	var chosen *catalogEntry
 	for _, model := range a.cfg.Models {
 		entry, ok := byID[model]
 		if !ok {
 			continue
 		}
-		found = entry
+		foundInCatalog = true
 		if entry.Asleep != nil && *entry.Asleep {
 			continue
 		}
 		if entry.Status != nil && unloadedStatuses[strings.ToLower(strings.TrimSpace(entry.Status.Value))] {
 			continue
 		}
-		// This allowed model is loaded; prefer it and stop.
-		a.chosen.Store(model)
+		chosenID, chosen = model, entry
 		break
 	}
-	if found == nil {
+	if !foundInCatalog {
 		return catalogInfo{}, &provider.Error{Code: provider.CodeModelMismatch, Scope: "model",
 			Detail: "no configured model is in the catalog of the endpoint"}
 	}
-	if chosen, ok := a.chosen.Load().(string); !ok || chosen == "" {
+	if chosen == nil {
 		// An allowed model is present but reports itself not loaded. That is a
 		// stopped engine: the order ends before anything is transmitted.
 		return catalogInfo{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "engine",
 			Detail: "endpoint reports no allowed model as loaded"}
 	}
-	info := catalogInfo{runtime: strings.TrimSpace(found.OwnedBy), contextTokens: found.smallestContext()}
-	if info.runtime != "" {
-		a.runtime.Store(info.runtime)
-	}
-	if info.contextTokens > 0 {
-		a.probedContext.Store(info.contextTokens)
-	}
+	info := catalogInfo{runtime: strings.TrimSpace(chosen.OwnedBy), contextTokens: chosen.smallestContext()}
+	// Publish model, runtime and context together. Missing metadata is stored
+	// as absent, never filled from an earlier probe.
+	a.state.Store(&probeState{model: chosenID, runtime: info.runtime, contextTokens: info.contextTokens})
 	return info, nil
 }
 
@@ -443,13 +450,13 @@ type chatResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (a *Adapter) payload(req provider.Request) chatPayload {
+func (a *Adapter) payload(req provider.Request, model string) chatPayload {
 	effort := req.ReasoningEffort
 	if effort == "" {
 		effort = a.cfg.ReasoningEffort
 	}
 	payload := chatPayload{
-		Model: a.currentModel(),
+		Model: model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt + jsonHint(req.Format)},
 			{Role: "user", Content: userContent(req)},
@@ -473,7 +480,8 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return provider.Result{}, &provider.Error{Code: provider.CodeInvalidRequest, Scope: "reasoning_effort",
 			Detail: "effort is not enabled for this route"}
 	}
-	encoded, err := json.Marshal(a.payload(req))
+	requestedModel := a.currentModel()
+	encoded, err := json.Marshal(a.payload(req, requestedModel))
 	if err != nil {
 		return provider.Result{}, internalError("payload")
 	}
@@ -496,10 +504,11 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeDenied, Scope: "endpoint",
 			Sent: true, ResponseReceived: true, Detail: "endpoint refused the request"})
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		// The inference route is absent, so no inference happened and the order
-		// stays retryable after the operator fixes the configuration.
-		return provider.Result{}, &provider.Error{Code: provider.CodeUnavailable, Scope: "endpoint",
-			ResponseReceived: true, Detail: "chat route missing"}
+		// The endpoint answered the request, so the dispatch is ambiguous even
+		// though the route was missing. The reservation is booked with the
+		// verified zero cost of this route and the order stays terminal.
+		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeUnavailable, Scope: "endpoint",
+			Sent: true, ResponseReceived: true, Detail: "chat route missing"})
 	case http.StatusTooManyRequests:
 		return provider.Result{}, withZeroUsage(&provider.Error{Code: provider.CodeRateLimited, Scope: "engine",
 			Sent: true, ResponseReceived: true, RetryAfter: retryAfter(header), Detail: "endpoint busy"})
@@ -560,6 +569,10 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	}
 	if !a.allowed(parsed.Model) {
 		return failure(provider.CodeModelMismatch, "model", "endpoint answered with another model")
+	}
+	if parsed.Model != requestedModel {
+		res.Uncertainties = append(res.Uncertainties,
+			"endpoint answered with another allowed model than requested; its capability bounds were not confirmed for this order")
 	}
 	if choice.Message.Content != nil {
 		res.Content = *choice.Message.Content

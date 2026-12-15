@@ -231,13 +231,14 @@ func TestInferMapsStatusCodes(t *testing.T) {
 		code   string
 		sent   bool
 	}{
-		{http.StatusUnauthorized, provider.CodeAuthFailed, false},
-		{http.StatusPaymentRequired, provider.CodeBudgetBlocked, false},
-		{http.StatusForbidden, provider.CodeDenied, false},
-		{http.StatusTooManyRequests, provider.CodeRateLimited, false},
+		{http.StatusUnauthorized, provider.CodeAuthFailed, true},
+		{http.StatusPaymentRequired, provider.CodeBudgetBlocked, true},
+		{http.StatusForbidden, provider.CodeDenied, true},
+		{http.StatusTooManyRequests, provider.CodeRateLimited, true},
+		{http.StatusRequestTimeout, provider.CodeInvalidResponse, true},
 		{http.StatusInternalServerError, provider.CodeUnavailable, true},
 		{http.StatusBadGateway, provider.CodeUnavailable, true},
-		{http.StatusTeapot, provider.CodeInvalidResponse, false},
+		{http.StatusTeapot, provider.CodeInvalidResponse, true},
 	}
 	for _, tc := range cases {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {

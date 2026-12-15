@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"worker-mcp/internal/policy"
 	"worker-mcp/internal/pool"
 	"worker-mcp/internal/provider"
-	"worker-mcp/internal/wiring"
 )
 
 // retireGrace is how long a replaced provider stays alive before the apply
@@ -32,21 +32,23 @@ var version = "unknown"
 
 // Service owns the effective configuration and applies updates atomically.
 type Service struct {
-	mu        sync.Mutex
-	base      func(string) string
-	file      *fileStore
-	overrides map[string]string
-	revision  int64
-	effective config.Config
-	execute   *execute.Service
-	pool      *pool.Pool
-	ledger    *ledger.Ledger
-	logger    *slog.Logger
-	now       func() time.Time
-	blockSrc  func(ctx context.Context) (map[pool.BlockKey]string, error)
-	poolCtx   context.Context
-	cancelRun context.CancelFunc
-	reuse     map[string]provider.Provider
+	mu          sync.Mutex
+	base        func(string) string
+	file        *fileStore
+	overrides   map[string]string
+	revision    int64
+	effective   config.Config
+	execute     *execute.Service
+	pool        *pool.Pool
+	ledger      *ledger.Ledger
+	logger      *slog.Logger
+	now         func() time.Time
+	blockSrc    func(ctx context.Context) (map[pool.BlockKey]string, error)
+	poolCtx     context.Context
+	cancelRun   context.CancelFunc
+	reuse       map[string]provider.Provider
+	retireAfter time.Duration
+	schemaSync  func()
 }
 
 // Config builds the service. The caller passes the running pool, the
@@ -55,13 +57,17 @@ type Service struct {
 type Config struct {
 	BaseEnv   func(string) string
 	Effective config.Config
-	Execute   *execute.Service
-	Ledger    *ledger.Ledger
-	Logger    *slog.Logger
-	Now       func() time.Time
-	Blocks    func(ctx context.Context) (map[pool.BlockKey]string, error)
-	RootCtx   context.Context
-	Version   string
+	// Startup carries the stored overrides that LoadStartup already applied to
+	// Effective before the pool was built. Without it the service starts
+	// without persisted configuration.
+	Startup *Startup
+	Execute *execute.Service
+	Ledger  *ledger.Ledger
+	Logger  *slog.Logger
+	Now     func() time.Time
+	Blocks  func(ctx context.Context) (map[pool.BlockKey]string, error)
+	RootCtx context.Context
+	Version string
 }
 
 // New takes over the running pool of the startup and starts its run loop.
@@ -86,18 +92,19 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 		cancelRun: existingCancel,
 		reuse:     map[string]provider.Provider{},
 	}
-	if cfg.Effective.ConfigFile != "" {
-		s.file = newFileStore(cfg.Effective.ConfigFile)
-		file, err := s.file.load()
-		if err != nil {
-			return nil, err
+	// A replaced provider serves orders that already selected it; the grace
+	// must outlast the longest allowed order plus its settlement window.
+	s.retireAfter = retireGrace
+	if ms := cfg.Effective.Limits.MaxTimeoutMS; ms > 0 {
+		if orderBased := time.Duration(ms)*time.Millisecond + 30*time.Second; orderBased > s.retireAfter {
+			s.retireAfter = orderBased
 		}
-		s.overrides = file.Overrides
-		s.revision = file.Revision
-		if len(s.overrides) > 0 {
-			if err := s.applyAtStartup(); err != nil {
-				return nil, err
-			}
+	}
+	if cfg.Startup != nil {
+		s.overrides = cfg.Startup.Overrides
+		s.revision = cfg.Startup.Revision
+		if cfg.Effective.ConfigFile != "" {
+			s.file = newFileStore(cfg.Effective.ConfigFile)
 		}
 	} else {
 		s.overrides = map[string]string{}
@@ -108,53 +115,13 @@ func New(cfg Config, existing *pool.Pool, existingCancel context.CancelFunc) (*S
 	return s, nil
 }
 
-// applyAtStartup re-runs the effective configuration with the stored
-// overrides and swaps the fresh pool in, so a restart resumes the persisted
-// state. The startup pool is replaced before any order ran.
-func (s *Service) applyAtStartup() error {
-	merged := overlayGet(s.overrides, s.base)
-	newCfg, err := config.Load(merged)
-	if err != nil {
-		return fmt.Errorf("persisted configuration is invalid: %w", err)
-	}
-	routes, profiles, err := wiring.Build(newCfg, nil)
-	if err != nil {
-		return fmt.Errorf("persisted configuration cannot build routes: %w", err)
-	}
-	newPool, err := pool.New(pool.Config{
-		Routes:         routes,
-		DefaultProfile: newCfg.Profile.Name,
-		Blocks:         s.blockSrc,
-		Log:            s.logger,
-		Now:            s.now,
-	})
-	if err != nil {
-		return fmt.Errorf("persisted configuration cannot build the pool: %w", err)
-	}
-	runCtx, cancel := context.WithCancel(s.poolCtx)
-	go newPool.Run(runCtx)
-	s.pool = newPool
-	s.effective = newCfg
-	if s.cancelRun != nil {
-		s.cancelRun()
-	}
-	s.cancelRun = cancel
-	s.reuse = map[string]provider.Provider{}
-	for _, st := range s.pool.Snapshot() {
-		s.reuse[st.Route] = st.ProviderRef
-	}
-	if err := s.execute.ApplyRuntime(execute.Runtime{
-		Selector: newPool, Profiles: profiles, DefaultProfile: newCfg.Profile.Name,
-		Limits:                newCfg.Limits,
-		MonthLimitNano:        newCfg.MonthLimitNano,
-		MonthLimitNanoCredits: newCfg.MonthLimitNanoCredits,
-	}); err != nil {
-		return err
-	}
-	if s.logger != nil {
-		s.logger.Info("persisted configuration applied", "revision", s.revision, "overrides", len(s.overrides))
-	}
-	return nil
+// SetSchemaSync registers the callback that re-registers the advertised order
+// schema after a committed configuration change. The transport server owns
+// the registration; the admin service only calls it.
+func (s *Service) SetSchemaSync(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.schemaSync = fn
 }
 
 // StatusRequest selects the view of one status call.
@@ -171,6 +138,7 @@ type StatusOrder struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
 	CloudAllowed    bool   `json:"cloud_allowed"`
+	DataClass       string `json:"data_class,omitempty"`
 	TaskLength      int    `json:"task_length_bytes,omitempty"`
 	ContextLength   int    `json:"context_length_bytes,omitempty"`
 }
@@ -240,6 +208,43 @@ type OrderSuitability struct {
 	Routes []pool.Suitability `json:"routes"`
 }
 
+// suitabilityInput derives the policy input of a hypothetical order exactly
+// as the execution path would: the profile default output bound, the standard
+// quality and the synthetic data class apply whenever the caller omitted the
+// field. The hypothetical task and context bytes become text of the same
+// length so that the sizing filter sees the same volume. Status and precheck
+// share this derivation; a divergence from the execution path is a defect.
+func suitabilityInput(order *StatusOrder, cfg config.Config) policy.Input {
+	input := policy.Input{
+		Profile:           order.Profile,
+		MinQuality:        order.MinQuality,
+		ReasoningEffort:   order.ReasoningEffort,
+		MaxOutputTokens:   order.MaxOutputTokens,
+		CloudAllowed:      order.CloudAllowed,
+		DataClass:         order.DataClass,
+		DataClassExplicit: order.DataClass != "",
+	}
+	if input.Profile == "" {
+		input.Profile = cfg.Profile.Name
+	}
+	if input.MinQuality == "" {
+		input.MinQuality = policy.QualityStandard
+	}
+	if input.MaxOutputTokens == 0 {
+		input.MaxOutputTokens = cfg.Profile.DefaultOutputTokens
+	}
+	if input.DataClass == "" {
+		input.DataClass = policy.DataSynthetic
+	}
+	if order.TaskLength > 0 {
+		input.Task = strings.Repeat("x", order.TaskLength)
+	}
+	if order.ContextLength > 0 {
+		input.Context = strings.Repeat("x", order.ContextLength)
+	}
+	return input
+}
+
 // Status builds the management status. It reads the pool snapshot, the
 // stored probe readings, the ledger and the month aggregate. No provider
 // call happens.
@@ -304,19 +309,7 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (*StatusRespons
 		s.logger.Warn("month aggregate failed", "error", err)
 	}
 	if req.Order != nil {
-		input := policy.Input{
-			Profile:         req.Order.Profile,
-			MinQuality:      req.Order.MinQuality,
-			ReasoningEffort: req.Order.ReasoningEffort,
-			MaxOutputTokens: req.Order.MaxOutputTokens,
-			CloudAllowed:    req.Order.CloudAllowed,
-		}
-		if input.Profile == "" {
-			input.Profile = cfg.Profile.Name
-		}
-		if input.MaxOutputTokens == 0 {
-			input.MaxOutputTokens = cfg.Limits.MaxOutputTokens
-		}
+		input := suitabilityInput(req.Order, cfg)
 		out.Order = &OrderSuitability{
 			Input:  *req.Order,
 			Routes: pl.Suitability(input),

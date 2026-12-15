@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"worker-mcp/internal/execute"
 	"worker-mcp/internal/ledger"
 	"worker-mcp/internal/pool"
+	"worker-mcp/internal/qoderapi"
 	"worker-mcp/internal/wiring"
 )
 
@@ -61,6 +64,11 @@ func newHarness(t *testing.T, env map[string]string) *harness {
 		t.Fatal(err)
 	}
 	cfg.ConfigFile = filepath.Join(t.TempDir(), "overrides.json")
+	startup, err := LoadStartup(cfg, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = startup.Config
 	routes, profiles, err := wiring.Build(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +93,7 @@ func newHarness(t *testing.T, env map[string]string) *harness {
 	t.Cleanup(poolCancel)
 	go pl.Run(poolCtx)
 	adminSvc, err := New(Config{
-		BaseEnv: get, Effective: cfg, Execute: svc, Ledger: db,
+		BaseEnv: get, Effective: cfg, Startup: startup, Execute: svc, Ledger: db,
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return map[pool.BlockKey]string{}, nil
 		},
@@ -194,6 +202,31 @@ func TestApplyCostRaiseNeedsRelease(t *testing.T) {
 	if resp.Changes["WORKER_MONTH_LIMIT_USD"] == "" {
 		t.Fatal("missing change record")
 	}
+	// A whitespace-only release note is not a release: the gate stays closed.
+	h2 := newHarness(t, map[string]string{})
+	wsErr := func() error {
+		_, err := h2.apply(map[string]string{"WORKER_MONTH_LIMIT_USD": "10"}, "   \t\n  ")
+		return err
+	}()
+	if wsErr == nil {
+		t.Fatal("a whitespace-only release note passed the gate")
+	}
+	uerr2, ok := wsErr.(*UpdateError)
+	if !ok || uerr2.Code != CodeReleaseRequired {
+		t.Fatalf("err = %v, want %s", wsErr, CodeReleaseRequired)
+	}
+	// Surrounding whitespace is trimmed before the audit record is written.
+	if _, err := h2.apply(map[string]string{"WORKER_MONTH_LIMIT_USD": "10"}, "  Freigabe vom Betreiber  "); err != nil {
+		t.Fatalf("apply with padded release failed: %v", err)
+	}
+	events, err := h2.db.Events(context.Background(), "", nil, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || !strings.Contains(events[0].Detail, `"operator_release":"Freigabe vom Betreiber"`) ||
+		strings.Contains(events[0].Detail, "Freigabe  ") {
+		t.Fatalf("audit detail = %q", events[0].Detail)
+	}
 }
 
 func TestApplyInvalidValueLeavesStateUntouched(t *testing.T) {
@@ -234,13 +267,19 @@ func TestOverridesResumeAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A fresh service over the same environment and the same file resumes the
-	// persisted quality.
+	// persisted quality: LoadStartup applies the override before the pool is
+	// built, exactly as the server start does.
 	get := testEnv(map[string]string{"WORKER_TOKENS": testTokens})
 	cfg, err := config.Load(get)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.ConfigFile = h.file
+	startup, err := LoadStartup(cfg, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = startup.Config
 	routes, profiles, err := wiring.Build(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +301,7 @@ func TestOverridesResumeAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh, err := New(Config{
-		BaseEnv: get, Effective: cfg, Execute: svc, Ledger: db,
+		BaseEnv: get, Effective: cfg, Startup: startup, Execute: svc, Ledger: db,
 		Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
 			return map[pool.BlockKey]string{}, nil
 		},
@@ -337,5 +376,154 @@ func TestHistoryAndUsageRead(t *testing.T) {
 	}
 	if len(orders) != 0 {
 		t.Fatalf("history %+v", orders)
+	}
+}
+
+// qoderFakeAdapter is a minimal qoder adapter: a unix-socket HTTP server that
+// answers the hello handshake with the pinned identity.
+type qoderFakeAdapter struct {
+	ln net.Listener
+}
+
+func (f *qoderFakeAdapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != qoderapi.HelloPath || r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(qoderapi.Hello{
+		ProtocolVersion: qoderapi.ProtocolVersion, Provider: "qoder",
+		Model: "qoder-model", ModelID: "qoder-model-1", Effort: "low",
+		Efforts: []string{"low", "high"}, MaxOutputTokens: 2048, CLISHA256: strings.Repeat("a", 64),
+		SettingsSHA256: strings.Repeat("b", 64), CreditBoundNano: 100_000_000_000,
+	})
+}
+
+func startQoderFake(t *testing.T) (socket, secret string) {
+	t.Helper()
+	dir := t.TempDir()
+	socket = filepath.Join(dir, "adapter.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: &qoderFakeAdapter{ln: ln}}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	secret = filepath.Join(dir, "adapter.secret")
+	if err := os.WriteFile(secret, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return socket, secret
+}
+
+// TestApplyQoderRetuneRunsAfterCommit covers the ordering of the qoder retune:
+// a failed persistence leaves the reused client with its old dynamic fields,
+// and a committed apply retunes it to the new values.
+func TestApplyQoderRetuneRunsAfterCommit(t *testing.T) {
+	socket, secret := startQoderFake(t)
+	env := map[string]string{
+		"WORKER_ROUTES":                            "qt",
+		"WORKER_ROUTE_QT_KIND":                     "qoder",
+		"WORKER_ROUTE_QT_ENABLED":                  "true",
+		"WORKER_ROUTE_QT_QODER_SOCKET":             socket,
+		"WORKER_ROUTE_QT_QODER_SECRET_FILE":        secret,
+		"WORKER_ROUTE_QT_QODER_MODEL":              "qoder-model",
+		"WORKER_ROUTE_QT_QODER_MODEL_ID":           "qoder-model-1",
+		"WORKER_ROUTE_QT_QODER_EFFORT":             "low",
+		"WORKER_ROUTE_QT_QODER_CLI_SHA256":         strings.Repeat("a", 64),
+		"WORKER_ROUTE_QT_QODER_SETTINGS_SHA256":    strings.Repeat("b", 64),
+		"WORKER_ROUTE_QT_QODER_CREDIT_BOUND":       "100",
+		"WORKER_ROUTE_QT_QODER_REQUEST_TIMEOUT_MS": "5000",
+		"WORKER_MAX_TIMEOUT_MS":                    "10000",
+		"WORKER_DEFAULT_TIMEOUT_MS":                "5000",
+		"WORKER_TOKENS":                            testTokens,
+		"WORKER_REQUEST_LIMIT_CREDITS":             "1000",
+		"WORKER_MONTH_LIMIT_CREDITS":               "10000",
+	}
+	build := func() *Service {
+		t.Helper()
+		get := testEnv(env)
+		cfg, err := config.Load(get)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ConfigFile = filepath.Join(t.TempDir(), "overrides.json")
+		routes, profiles, err := wiring.Build(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl, err := pool.New(pool.Config{Routes: routes, DefaultProfile: cfg.Profile.Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "worker.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		svc, err := execute.New(execute.Config{
+			Ledger: db, Selector: pl, Profiles: profiles, DefaultProfile: cfg.Profile.Name,
+			Limits: cfg.Limits, MonthLimitNano: cfg.MonthLimitNano,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		poolCtx, poolCancel := context.WithCancel(context.Background())
+		t.Cleanup(poolCancel)
+		go pl.Run(poolCtx)
+		adminSvc, err := New(Config{
+			BaseEnv: get, Effective: cfg, Execute: svc, Ledger: db,
+			Blocks: func(context.Context) (map[pool.BlockKey]string, error) {
+				return map[pool.BlockKey]string{}, nil
+			},
+			RootCtx: context.Background(), Version: "test",
+		}, pl, poolCancel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adminSvc
+	}
+
+	// The committed apply retunes the reused client to the new timeout.
+	svc := build()
+	client, ok := svc.reuse["qt"].(*qoderClient)
+	if !ok || client == nil {
+		t.Fatalf("route qt has no reused qoder client: %T", svc.reuse["qt"])
+	}
+	if _, err := svc.Apply(context.Background(), "tester", UpdateRequest{
+		Kind:    "provider_update",
+		Patch:   map[string]string{"WORKER_ROUTE_QT_QODER_REQUEST_TIMEOUT_MS": "6000"},
+		Release: "",
+	}); err != nil {
+		t.Fatalf("retuning apply failed: %v", err)
+	}
+	if got := client.Snapshot().RequestTimeout.Milliseconds(); got != 6000 {
+		t.Fatalf("committed retune did not apply: %d ms", got)
+	}
+
+	// The failed persistence aborts the apply before any retune: the reused
+	// client keeps its old dynamic fields. The file store is pointed at a
+	// directory after startup, so the save fails while the apply is running.
+	broken := build()
+	brokenDir := filepath.Join(t.TempDir(), "broken-overrides")
+	if err := os.Mkdir(brokenDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	broken.file = newFileStore(brokenDir)
+	client2, ok := broken.reuse["qt"].(*qoderClient)
+	if !ok || client2 == nil {
+		t.Fatalf("route qt has no reused qoder client: %T", broken.reuse["qt"])
+	}
+	_, err := broken.Apply(context.Background(), "tester", UpdateRequest{
+		Kind:  "provider_update",
+		Patch: map[string]string{"WORKER_ROUTE_QT_QODER_REQUEST_TIMEOUT_MS": "7000"},
+	})
+	uerr, ok := err.(*UpdateError)
+	if !ok || uerr.Code != CodeUnavailable {
+		t.Fatalf("err = %v, want %s", err, CodeUnavailable)
+	}
+	if got := client2.Snapshot().RequestTimeout.Milliseconds(); got != 5000 {
+		t.Fatalf("a failed apply retuned the running client: %d ms", got)
 	}
 }

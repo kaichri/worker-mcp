@@ -58,7 +58,7 @@ func route(name, profile string, member bool, quality string, p provider.Provide
 func order(minQuality, effort string) policy.Input {
 	in := policy.Input{
 		RequestID: "r-1", Profile: "default", MinQuality: minQuality,
-		MaxOutputTokens: 512, CloudAllowed: false,
+		MaxOutputTokens: 512, CloudAllowed: false, DataClassExplicit: true,
 	}
 	in.Task = "do something"
 	in.ReasoningEffort = effort
@@ -151,8 +151,7 @@ func TestSelectSkipsUnavailableRoutes(t *testing.T) {
 }
 
 // TestSelectSkipsBlockedRoutes covers the pool lock: a route blocked in the
-// ledger is not selected dynamically, while a pinned profile still resolves to
-// its route so that the ledger keeps reporting ROUTE_BLOCKED.
+// ledger is not selected, dynamically or pinned.
 func TestSelectSkipsBlockedRoutes(t *testing.T) {
 	blocked := &stub{name: "basalt"}
 	other := &stub{name: "maya"}
@@ -180,9 +179,8 @@ func TestSelectSkipsBlockedRoutes(t *testing.T) {
 	}
 	pinned := order(policy.QualityStandard, "")
 	pinned.Profile = "basalt"
-	prov, info, err := pl.SelectOrder(context.Background(), pinned)
-	if err != nil || prov != blocked || info.Route != "basalt" {
-		t.Fatalf("pinned selection = %v, %v, %v", prov, info, err)
+	if _, _, err := pl.SelectOrder(context.Background(), pinned); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("pinned blocked selection must be refused: err = %v", err)
 	}
 }
 
@@ -261,6 +259,15 @@ func TestSelectNeverUsesUnreleasedCloudRoutes(t *testing.T) {
 	}
 	pinned := order(policy.QualityLow, "")
 	pinned.Profile = "openrouter"
+	if _, _, err := pl.SelectOrder(context.Background(), pinned); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("pinned cloud selection without cloud_allowed must be refused: err = %v", err)
+	}
+	pinned.CloudAllowed = true
+	pinned.DataClassExplicit = false
+	if _, _, err := pl.SelectOrder(context.Background(), pinned); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("pinned cloud selection without explicit data_class must be refused: err = %v", err)
+	}
+	pinned.DataClassExplicit = true
 	prov, info, err := pl.SelectOrder(context.Background(), pinned)
 	if err != nil || prov != cloud || info.Route != "openrouter" {
 		t.Fatalf("pinned cloud selection = %v, %v, %v", prov, info, err)
@@ -359,8 +366,99 @@ func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
 	}
 }
 
-// TestSelectAppliesCloudFilters covers the order filters for the cloud tier:
-// context, output limit and blocks apply to cloud routes like to local ones.
+// TestStaleNegativeStateIsVerifiedBeforeCloudFallback covers the freshness of
+// local exclusions: a stale negative state does not hand the order to a cloud
+// route unchecked. The pool probes the stale local route once; a recovered
+// local route wins, a still-down local route falls through to cloud, and a
+// fresh negative state falls through without a probe.
+func TestStaleNegativeStateIsVerifiedBeforeCloudFallback(t *testing.T) {
+	basalt := &stub{name: "basalt", caps: provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens: 262144,
+	}}
+	openrouter := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{
+		FinishReasons: map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens: 262144,
+	}}
+	base := time.Now()
+	offset := time.Duration(0)
+	now := func() time.Time { return base.Add(offset) }
+	probeCalls := 0
+	localDown := true
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			route("basalt", "basalt", true, policy.QualityStandard, basalt),
+			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
+		},
+		DefaultProfile: "default",
+		StaleAfter:     50 * time.Millisecond,
+		Now:            now,
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
+			if r.Provider.Cloud() {
+				return provider.QuotaState{}, nil
+			}
+			probeCalls++
+			if localDown {
+				return provider.QuotaState{}, errors.New("host is off")
+			}
+			return provider.QuotaState{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	allowed := order(policy.QualityStandard, "")
+	allowed.CloudAllowed = true
+
+	// Fresh negative state: cloud wins without touching the local route again.
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("a fresh negative state must fall through to cloud: %v, %v", info, err)
+	}
+	if probeCalls != 1 {
+		t.Fatalf("a fresh negative state was probed again: %d calls", probeCalls)
+	}
+
+	// Stale negative state, still down: the pool verifies the exclusion once,
+	// then falls through to cloud.
+	offset = 100 * time.Millisecond
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("a stale negative exclusion must be verified and fall through: %v, %v", info, err)
+	}
+	if probeCalls != 2 {
+		t.Fatalf("the stale exclusion was not verified: %d calls", probeCalls)
+	}
+
+	// Stale negative state, recovered local route: the probe flips the state
+	// and the local route wins over cloud.
+	localDown = false
+	offset = 200 * time.Millisecond
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "basalt" {
+		t.Fatalf("a recovered local route must win over cloud: %v, %v", info, err)
+	}
+	if probeCalls != 3 {
+		t.Fatalf("the recovered route was not probed: %d calls", probeCalls)
+	}
+
+	// Stale positive state: no exclusion exists, no tier probe runs.
+	offset = 300 * time.Millisecond
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "basalt" {
+		t.Fatalf("a stale positive state must keep selecting the local route: %v, %v", info, err)
+	}
+	if probeCalls != 3 {
+		t.Fatalf("a stale positive state triggered a selection probe: %d calls", probeCalls)
+	}
+
+	// The suitability view marks the staleness separately from availability.
+	offset = 400 * time.Millisecond
+	suitable := pl.Suitability(allowed)
+	for _, item := range suitable {
+		if item.Route == "basalt" && (!item.Stale || !item.Available) {
+			t.Fatalf("stale available route not marked: %+v", item)
+		}
+	}
+}
+
 func TestSelectAppliesCloudFilters(t *testing.T) {
 	openrouter := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{
 		FinishReasons:   map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
@@ -423,10 +521,9 @@ func (s *downStub) Quota(context.Context) (provider.QuotaState, error) {
 	return provider.QuotaState{}, errors.New("host is off")
 }
 
-// TestSelectRejectsPinnedOrderWithoutCloudAllowed is a policy level note: the
-// pool does not re-check cloud_allowed for pinned profiles, the policy parser
-// owns that rule. This test only documents that pinned selection is position
-// independent of the cloud flag.
+// TestPinnedSelectionIgnoresDynamicFilters keeps the boundary: a pinned route
+// skips health, quality and sizing filters, while cloud permission, explicit
+// data class and blocks are still enforced.
 func TestPinnedSelectionIgnoresDynamicFilters(t *testing.T) {
 	down := &stub{name: "basalt", fail: true}
 	pl, err := pool.New(pool.Config{

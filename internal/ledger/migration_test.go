@@ -3,6 +3,7 @@ package ledger_test
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -285,3 +286,257 @@ func TestHistoryFiltersAndPagination(t *testing.T) {
 }
 
 func ptr(v int64) *int64 { return &v }
+
+func seedBookedV3(t *testing.T, path string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	out, err := db.Reserve(ctx, ledger.ReserveInput{
+		Client: "codex", RequestID: "r-v3", Fingerprint: "f", Profile: "default",
+		DataClass: "synthetic", CloudAllowed: true, Provider: "mock", RequestedModel: "mock-model",
+		BoundNano: 1000, RequestLimitNano: 5000, MonthWindow: "2026-12",
+		MonthLimitNano: 50000, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Settle(ctx, ledger.SettleInput{
+		AttemptPK: out.AttemptPK, State: ledger.StateBooked, ReportedNano: ptr(400),
+		InputTokens: ptr(10), OutputTokens: ptr(20), FinishReason: "stop",
+		DurationMS: 12, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordEvent(ctx, ledger.EventInput{Kind: ledger.EventAudit, Client: "t",
+		Action: "downgrade", Target: "test", Detail: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDowngradeToV2IsVerifiedBackedUpLosslessAndRepeatable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.db")
+	seedBookedV3(t, path)
+	ctx := context.Background()
+	backup := filepath.Join(t.TempDir(), "pre-downgrade.backup")
+	report, err := ledger.Downgrade(ctx, path, backup)
+	if err != nil {
+		t.Fatalf("downgrade: %v", err)
+	}
+	if !report.Changed || report.SchemaVersion != 2 || report.Blocks != 0 {
+		t.Fatalf("report %+v", report)
+	}
+	if report.Requests != 1 || report.Attempts != 1 || report.Reservations == 0 || report.Events != 1 {
+		t.Fatalf("counts lost on downgrade: %+v", report)
+	}
+	if report.Backup != backup {
+		t.Fatalf("backup path %q", report.Backup)
+	}
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var storedVersion int
+	if err := raw.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_version`).Scan(&storedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if storedVersion != 2 {
+		t.Fatalf("stored version %d, want 2", storedVersion)
+	}
+	// Every v2 query the old binary runs still sees the booked row.
+	var provider string
+	if err := raw.QueryRow(`SELECT provider FROM attempts WHERE id = 1`).Scan(&provider); err != nil {
+		t.Fatal(err)
+	}
+	if provider != "mock" {
+		t.Fatalf("provider %q", provider)
+	}
+	var boundUSD, reportedUSD int64
+	if err := raw.QueryRow(`SELECT bound_nano, reported_nano FROM attempts WHERE id = 1`).Scan(&boundUSD, &reportedUSD); err != nil {
+		t.Fatal(err)
+	}
+	if boundUSD != 1000 || reportedUSD != 400 {
+		t.Fatalf("cost %d/%d", boundUSD, reportedUSD)
+	}
+	var events int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events %d (%v)", events, err)
+	}
+	_ = raw.Close()
+
+	// The backup is a complete schema 3 copy.
+	bdb, err := sql.Open("sqlite", "file:"+filepath.ToSlash(backup)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backupVersion int
+	var backupEvents int
+	if err := bdb.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_version`).Scan(&backupVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := bdb.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&backupEvents); err != nil {
+		t.Fatal(err)
+	}
+	_ = bdb.Close()
+	if backupVersion != 3 || backupEvents != 1 {
+		t.Fatalf("backup version=%d events=%d", backupVersion, backupEvents)
+	}
+
+	// Downgrading an already schema 2 ledger is a no-op.
+	again, err := ledger.Downgrade(ctx, path, "")
+	if err != nil || again.Changed || again.SchemaVersion != 2 || again.Backup != "" {
+		t.Fatalf("second downgrade %+v (%v)", again, err)
+	}
+
+	// Reopening with v0.0.6 upgrades again without losing the booked order or
+	// the event recorded before the downgrade.
+	reopened, err := ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatalf("re-upgrade: %v", err)
+	}
+	defer reopened.Close()
+	if v, err := reopened.SchemaVersion(ctx); err != nil || v != 3 {
+		t.Fatalf("version after re-upgrade %d (%v)", v, err)
+	}
+	orders, err := reopened.History(ctx, ledger.HistoryOptions{Limit: 10})
+	if err != nil || len(orders) != 1 || orders[0].RequestID != "r-v3" {
+		t.Fatalf("orders after re-upgrade %+v (%v)", orders, err)
+	}
+	if err := reopened.RecordEvent(ctx, ledger.EventInput{Kind: ledger.EventAudit, Client: "t",
+		Action: "re-upgrade", Target: "test", Detail: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var totalEvents int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&totalEvents); err != nil || totalEvents != 2 {
+		t.Fatalf("events after re-upgrade %d (%v)", totalEvents, err)
+	}
+	_ = db.Close()
+}
+
+func TestDowngradeRefusesOpenAttemptsAndUnresolvedBilling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "open.db")
+	ctx := context.Background()
+	db, err := ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := db.Reserve(ctx, ledger.ReserveInput{
+		Client: "codex", RequestID: "r-open", Fingerprint: "f", Profile: "default",
+		DataClass: "synthetic", CloudAllowed: true, Provider: "mock", RequestedModel: "m",
+		BoundNano: 1000, RequestLimitNano: 5000, MonthWindow: "2026-12",
+		MonthLimitNano: 50000, Now: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "must-not-exist.backup")
+	if _, err := ledger.Downgrade(ctx, path, backup); err == nil {
+		t.Fatal("downgrade with an open reserved attempt was accepted")
+	}
+	if _, err := sql.Open("sqlite", "file:"+filepath.ToSlash(backup)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backup); err == nil {
+		t.Fatal("refused downgrade left a backup behind")
+	}
+	// After releasing the unsent attempt the downgrade succeeds.
+	db, err = ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Settle(ctx, ledger.SettleInput{
+		AttemptPK: out.AttemptPK, State: ledger.StateReleased, Now: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	report, err := ledger.Downgrade(ctx, path, backup)
+	if err != nil || !report.Changed {
+		t.Fatalf("downgrade after release %+v (%v)", report, err)
+	}
+}
+
+func TestDowngradeRefusesHeldBillingAndBackupCollision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "held.db")
+	ctx := context.Background()
+	db, err := ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	out, err := db.Reserve(ctx, ledger.ReserveInput{
+		Client: "codex", RequestID: "r-held", Fingerprint: "f", Profile: "default",
+		DataClass: "synthetic", CloudAllowed: true, Provider: "mock", RequestedModel: "m",
+		BoundNano: 1000, RequestLimitNano: 5000, MonthWindow: "2026-12",
+		MonthLimitNano: 50000, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Settle(ctx, ledger.SettleInput{
+		AttemptPK: out.AttemptPK, State: ledger.StateHeld, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := ledger.Downgrade(ctx, path, ""); err == nil {
+		t.Fatal("downgrade with held billing was accepted")
+	}
+	// Resolve the held attempt, then verify a pre-existing backup path is refused
+	// before the schema version changes.
+	db, err = ledger.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	// Force the held attempt into booked through the raw database.
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE attempts SET state='booked' WHERE id=?`, out.AttemptPK); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE requests SET status='completed'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE reservations SET state='booked'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	collision := filepath.Join(t.TempDir(), "exists.backup")
+	if err := os.WriteFile(collision, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Downgrade(ctx, path, collision); err == nil {
+		t.Fatal("downgrade overwrote an existing backup path")
+	}
+	check, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	var version int
+	if err := check.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 {
+		t.Fatalf("schema changed despite refused backup: %d", version)
+	}
+}

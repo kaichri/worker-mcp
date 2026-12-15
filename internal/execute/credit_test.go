@@ -294,7 +294,7 @@ func TestCreditTimeoutKeepsTheReservation(t *testing.T) {
 	b := creditBehavior()
 	b.Delay = 400 * time.Millisecond
 	f := newCreditFixture(t, b, testCreditMonth)
-	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"timeout_ms":60}`)
+	raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"data_class":"synthetic","timeout_ms":60}`)
 	resp := f.run(t, raw)
 
 	if !resp.IsError() || resp.Error.Code != provider.CodeTimeout {
@@ -311,7 +311,7 @@ func TestCreditTimeoutKeepsTheReservation(t *testing.T) {
 func TestCreditLimitsAreEnforcedPerUnit(t *testing.T) {
 	t.Run("order credit budget below the bound", func(t *testing.T) {
 		f := newCreditFixture(t, creditBehavior(), testCreditMonth)
-		raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"budget":{"credits":"0.1"}}`)
+		raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"credits":"0.1"}}`)
 		resp := f.run(t, raw)
 		if !resp.IsError() || resp.Error.Code != execute.CodeBudgetExceeded || resp.Error.Scope != "request" {
 			t.Fatalf("unexpected response: %s", resp.JSON())
@@ -340,7 +340,7 @@ func TestCreditLimitsAreEnforcedPerUnit(t *testing.T) {
 
 	t.Run("a usd budget is refused on a credit route", func(t *testing.T) {
 		f := newCreditFixture(t, creditBehavior(), testCreditMonth)
-		raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"budget":{"usd":"0.0001"}}`)
+		raw := json.RawMessage(`{"request_id":"r-1","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"0.0001"}}`)
 		resp := f.run(t, raw)
 		if !resp.IsError() || resp.Error.Code != policy.CodeValidation || resp.Error.Scope != "budget.usd" {
 			t.Fatalf("a USD cap on a credit route must be refused: %s", resp.JSON())
@@ -532,7 +532,7 @@ func TestCreditEstimateMustBeEnforceableAndSeparate(t *testing.T) {
 // the order is refused instead of being billed in a different unit.
 func TestCreditRouteRejectsAnExplicitUSDBudget(t *testing.T) {
 	f := newCreditFixture(t, creditBehavior(), testCreditMonth)
-	raw := json.RawMessage(`{"request_id":"r-usd","task":"t","cloud_allowed":true,"budget":{"usd":"0.01"}}`)
+	raw := json.RawMessage(`{"request_id":"r-usd","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"usd":"0.01"}}`)
 	resp := f.run(t, raw)
 
 	if !resp.IsError() || resp.Error.Code != policy.CodeValidation ||
@@ -546,14 +546,14 @@ func TestCreditRouteRejectsAnExplicitUSDBudget(t *testing.T) {
 		t.Errorf("the refused order was booked: usd %d, credits %d", f.monthBooked(t), f.monthBookedCredits(t))
 	}
 
-	ok := f.run(t, json.RawMessage(`{"request_id":"r-credit","task":"t","cloud_allowed":true,"budget":{"credits":"1.00"}}`))
+	ok := f.run(t, json.RawMessage(`{"request_id":"r-credit","task":"t","cloud_allowed":true,"data_class":"synthetic","budget":{"credits":"1.00"}}`))
 	if ok.Status != "ok" {
 		t.Fatalf("a credit cap on the credit route was refused: %s", ok.JSON())
 	}
 }
 func TestInvalidJSONBooksCreditsOnlyOnce(t *testing.T) {
 	f := newCreditFixture(t, creditBehavior(), testCreditMonth)
-	raw := json.RawMessage(`{"request_id":"credit-json","task":"t","cloud_allowed":true,"format":"json"}`)
+	raw := json.RawMessage(`{"request_id":"credit-json","task":"t","cloud_allowed":true,"data_class":"synthetic","format":"json"}`)
 	first, duplicate := f.run(t, raw), f.run(t, raw)
 	if first.ResultStatus != "invalid" || !first.IsError() || first.Usage == nil ||
 		first.Usage.Credits == nil || first.Usage.Credits.Amount != "0.12" {
