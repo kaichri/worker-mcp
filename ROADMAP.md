@@ -52,8 +52,12 @@ ist mit `06dfd65` lokal qualifiziert und unabhängig gegengeprüft
 Worker-seitigen P1-Befunde W-P1-1..W-P1-8 geschlossen. Der Gesamtrelease v0.0.6
 bleibt NO-GO: CK-/NAS-/Deployment-Punkte außerhalb dieses Arbeitspakets, fehlende
 reale Codex-Credit-Messung, P2-Reste und ausstehender `-race`-Nachweis des finalen
-Stands; v0.0.6 ist weiter nicht produktiv, es gilt strikter Feature-Freeze und
-Arbeitspaket D ist nicht begonnen.
+Stands; v0.0.6 ist weiter nicht produktiv, es gilt strikter Feature-Freeze.
+Arbeitspaket D (CK-seitige Autorisierung und Gateway-Verträge: P0-2, P0-4, F8)
+ist mit CK `1a06517`, `b5ef943` und `3e84be1` (Implementierung) sowie `deb59f5`
+(CK-Dokumentation) lokal qualifiziert und unabhängig gegengeprüft
+([Bericht](docs/reviews/V0_0_6_AP_D_REPORT.md)); **GO für Arbeitspaket D**.
+Arbeitspaket E ist nicht begonnen.
 
 ### Delegationsstrategie (Stand 15.12.2026)
 

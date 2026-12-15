@@ -61,6 +61,32 @@ Punkte, fehlende reale Credit-Messung, P2-Reste, ausstehender `-race`-Nachweis
 des finalen Stands). Kein Push, kein Deployment, keine NAS-Arbeit, keine
 kostenpflichtigen Aufrufe; Arbeitspaket D nicht begonnen.
 
+**Arbeitspaket D — CK-Autorisierung und Gateway-Verträge (P0-2, P0-4, F8).**
+CK-Implementierung `1a06517`, Folgekorrekturen `b5ef943` (Admin-Autorisierung vor
+Write-Gate) und `3e84be1` (Timeout-Unwind-Klassifikation, Execute-Resend-Warnung),
+CK-Dokumentation `deb59f5`; [AP-D-Bericht](docs/reviews/V0_0_6_AP_D_REPORT.md).
+`worker_execute` füllt keine `data_class` mehr per Gateway-Default; eine
+ausgelassene Klasse bleibt implizit und wird nicht als explizit an Worker MCP
+gemeldet, explizite Cloud-Freigabe und Datenklasse werden unverändert übertragen,
+die bisherige Replay-Identität bleibt erhalten. Administrative Worker-Tools
+erfordern eigene, nicht beworbene OAuth-Scopes `mcp:admin:read`/`mcp:admin:write`,
+die nur zusammen mit `mcp:read` ausgegeben werden; reguläre `mcp:read`/`mcp:write`-
+Grants vermitteln keine Admin-Rechte, normale Master-Clients sehen nur
+`worker_execute` und `worker_status` (Precheck). Admin-Read/-Write sind über Scope,
+Token und Allowlist getrennt; Admin-Write bleibt standardmäßig deaktiviert und
+braucht `WORKER_MCP_ALLOW_ADMIN_WRITE=true`. Die Identität stammt nur aus
+verifizierten Claims; Grants desselben `(sub, client_id)` werden über ihre
+tatsächliche Scope-Grenze bewertet (Restgrenze dokumentiert). P0-4(2) war auf dem
+Ausgangsstand bereits behoben und wurde um den Timeout-Unwind-Randfall gehärtet.
+Gateway-Verträge der neun Tool-Namen wurden gegen Worker `46d19aa` geprüft;
+nullable `duration_ms`, `status=in_progress`, Fehlerklassifikation und Timeouts
+passen. CK-Suite 685 Tests grün (3 Plattform-Skips), Docker-Smoke 26/26, E2E mit
+echten Sockets 150/150 Prüfungen; unabhängige Gegenprüfungen: **GO**. **GO für
+Arbeitspaket D**; **Gesamtrelease v0.0.6 bleibt NO-GO** (CK-/NAS-/Deployment-
+Punkte, reale Cloud-/Qoder-Laufzeit, reale Codex-Credit-Messung, P2-Reste). Kein
+Push, kein Deployment, keine NAS-Arbeit, keine kostenpflichtigen Aufrufe;
+Arbeitspaket E nicht begonnen.
+
 ## v0.0.6 Phase 1 — Pool und Capability-Vertrag (Arbeitszweig, 14.12.2026)
 
 Nicht produktiv gesetzt; [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md).
