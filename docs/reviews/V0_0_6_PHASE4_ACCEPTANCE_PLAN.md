@@ -7,6 +7,11 @@ keine kostenpflichtigen Live-Tests. Jede Abnahmeaufgabe wird als JSONL-Zeile
 des [A/B-Formats](../benchmarks/AB.md) aufgezeichnet; Master-Tokens, die der
 Client nicht meldet, bleiben `master_tokens_unknown: true`.
 
+> **Nachtrag 15.12.2026:** Praktische Tests mit dem produktiven v0.0.5 sind als
+> erster qualitativer Akzeptanznachweis in
+> [DELEGATION](../DELEGATION.md#qualitativer-akzeptanznachweis) dokumentiert.
+> Sie ersetzen diesen v0.0.6-Abnahmeplan und die quantitative A/B-Messung nicht.
+
 ## Voraussetzungen
 
 1. v0.0.6 produktiv gesetzt (beide Container healthy), Phase-3-Verwaltungstools erreichbar.

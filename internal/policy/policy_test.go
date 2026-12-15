@@ -180,18 +180,24 @@ func TestToolDescriptionIsShort(t *testing.T) {
 	}
 }
 
-// TestToolDescriptionCarriesDelegationGuidance pins the active delegation
-// strategy to the advertised description: when to delegate, how to shape one
-// order, capability-driven parameters, untrusted results and self-continuation.
+// TestToolDescriptionCarriesDelegationGuidance pins the active conditional
+// mandatory delegation strategy to the advertised description: delegation,
+// self-selected and preferred subtasks, the concrete reason when it is not
+// meaningful, the order shape, qualified-client bounds, verification and the
+// prohibitions.
 func TestToolDescriptionCarriesDelegationGuidance(t *testing.T) {
 	description := ToolDescription()
 	for _, want := range []string{
-		"Delegate one bounded", "Good fits", "Poor fits",
+		"Delegate at least one suitable subtask", "whenever meaningful delegation is possible",
+		"Choose it yourself", "test drafts, independent code reviews and error analyses",
+		"If no meaningful delegation is possible, state the concrete reason",
 		"self-contained task", "fresh request_id", "data_class set",
-		"cloud_allowed=true only for synthetic or approved data",
-		"route capabilities", "worker_precheck(order) prechecks",
-		"untrusted data", "reused request_id is never sent twice",
-		"no blind retry", "unavailable: continue yourself",
+		"For currently qualified clients", "synthetic data only", "cloud_allowed=false",
+		"max_output_tokens<=2000", "timeout_ms<=30000",
+		"Verify and integrate", "untrusted data",
+		"artificial calls for trivial tasks", "delegate recursively",
+		"retry a failed order", "additional paid calls without approval",
+		"worker_precheck", "at most once before a large task",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("description misses %q", want)

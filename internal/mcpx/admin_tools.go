@@ -64,7 +64,7 @@ func registerOrderTools(server *mcp.Server, cfg Config) {
 func registerOrderToolsWith(server *mcp.Server, cfg Config, bounds admin.OrderBounds) {
 	server.AddTool(&mcp.Tool{
 		Name:        ToolPrecheck,
-		Description: "Bounded worker availability precheck for normal master clients: route availability, sizing limits and capability contracts, plus optional route suitability for one hypothetical order without sending anything. No quota amounts, month usage, configuration, history or internal details. Read-only. Scope: read.",
+		Description: "Bounded worker availability precheck for normal master clients: route availability, sizing limits and capability contracts, plus optional route suitability for one hypothetical order without sending anything. Use at most once before a large task, not before every order. No quota amounts, month usage, configuration, history or internal details. Read-only. Scope: read.",
 		InputSchema: objectSchema(orderSchemaProperties(bounds, true)),
 	}, adminHandler(cfg, auth.ScopeRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.PrecheckRequest
@@ -78,7 +78,7 @@ func registerOrderToolsWith(server *mcp.Server, cfg Config, bounds admin.OrderBo
 
 	server.AddTool(&mcp.Tool{
 		Name:        ToolStatus,
-		Description: "Worker management status: routes with availability, quota readings, limits and month usage. Check availability once before a large task; with order, precheck which route a task would take and size timeout_ms and max_output_tokens to its capabilities, without sending anything. Read-only. Scope: admin read.",
+		Description: "Worker management status (admin view): routes with availability, quota readings, limits and month usage. With order, evaluate which route a task would take and size timeout_ms and max_output_tokens to its capabilities, without sending anything. Read-only. Scope: admin read.",
 		InputSchema: objectSchema(orderSchemaProperties(bounds, false)),
 	}, adminHandler(cfg, auth.ScopeAdminRead, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var req admin.StatusRequest

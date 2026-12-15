@@ -6,6 +6,11 @@ Hauptziel: tatsächliche Reduktion des Token- und Credit-Verbrauchs der
 Master-Modelle bei gleichbleibender Qualität — die Messung ist aufgebaut, die
 ersten Messwerte entstehen erst im A/B-Pilot nach Betreiberfreigabe.
 
+> **Nachtrag 15.12.2026:** Nach praktischen Tests mit dem produktiven v0.0.5
+> wurde die Regel auf bedingte Pflichtdelegation umgestellt; kanonisch ist
+> [DELEGATION](../DELEGATION.md). Dieser Bericht beschreibt den Phase-4-Stand
+> vor diesem Nachtrag.
+
 ## Umfang
 
 | Bereich | Umsetzung |

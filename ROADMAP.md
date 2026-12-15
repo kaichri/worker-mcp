@@ -39,37 +39,44 @@ Server-Instructions, Skill und AGENTS.md-Regeln steht in
 | v0.0.6 · Phase 3 — Verwaltungs-API | Administration über das bestehende authentifizierte CK-MCP-Plugin: Status und Verfügbarkeit, Provider- und Modellübersicht, Provider aktivieren/deaktivieren, Routing-Prioritäten, Standardbudgets, Timeouts und Reasoning-Profile, Cloud-Kostenlimits und Kontingente, Auftragsübersicht und Fehlerdiagnose, Nutzungs- und Verbrauchsstatistiken | **Umgesetzt am 14.12.2026, Offline-Gesamtqualifikation abgeschlossen am 15.12.2026.** Sieben Tools (`worker_status`, `worker_providers_list`, `worker_provider_update`, `worker_config_get`, `worker_config_update`, `worker_usage_get`, `worker_history`) über den bestehenden MCP-Pfad; Lesen und Schreiben getrennt autorisiert (`worker:admin:read` / `worker:admin:write`), kein implizites Mitlesen, write zieht read nicht nach sich. Jede Änderung ist auditierbar (Ledger-Ereignis mit Klient, vorher/nachher, Freigabetext; CK-seitig Protokoll je Schreiboperation). Keine Secrets in Antworten. Keine zusätzlichen öffentlichen Endpunkte. Dynamic-Whitelist wirkt ohne Neustart; alle übrigen Felder werden mit `RESTART_REQUIRED_FIELD` abgelehnt, unbekannte mit `INVALID_FIELD`. Kostenlimit-Erhöhungen, Cloud-Freischaltung und Cloud-Pool-Aufnahme brauchen `operator_release`; die Persistenz in `WORKER_CONFIG_FILE` erfolgt vor der Laufzeit-Umschaltung, die Wiederherstellungsrichtung beim Neustart ist Datei gewinnt. Geladenes Modell, Runtime-Familie und erfragtes Kontextfenster lokaler Endpunkte erscheinen im Status ohne Billigung. Eignungseinschätzung einer Auftragsspur (`worker_status` mit `order`) spiegelt die dynamische Auswahl (Differenzialtest), sendet nichts. CK-MCP-Gateway mit zwei getrennt provisionierten Tokens, Roteaktion, einem Versuch ohne Retry; 22 Go-Pakete / 374 Tests und die Race-Suite grün, CK-Suite 645 Tests grün; SIGKILL-Neustart mit held-Reservierung und Ressourcenmessung im Bericht. [Phase-3-Bericht](docs/reviews/V0_0_6_PHASE3_REPORT.md) |
 | v0.0.6 · Phase 4 — Integration und Gesamtqualifikation | Aktive Delegationsstrategie in ChatGPT, Codex, Antigravity, Qoder, OpenClaw und lokalen Coding-Harnesses integrieren; dynamische AGENTS.md-Regeln; MCP-Tool-Beschreibung mit Einsatzempfehlungen, Server-Instructions und unterstützte Plugin-Skills (`SKILL.md`); Nutzung im Entwicklungsalltag messen: Tokenverbrauch, Provider-Kosten, Erfolgsquote, Laufzeiten, Delegationshäufigkeit; Master-Einsparungen aus verglichenen Aufgaben mit und ohne Worker | **Umgesetzt am 15.12.2026, offline qualifiziert; Live-Abnahme nach dem Deployment.** Tool-Beschreibung von `worker_execute` trägt Einsatzempfehlung, Auftragsform, Capability-Parameter und Ergebnisbehandlung (unter 900 Bytes, testfestgenagelt); Server-Instructions mit Entscheidungsregel, einmaligem Verfügbarkeits-Precheck, Verantwortungstrennung und Cloud-Gate (Worker und CK-Gateway, testfestgenagelt); Admin-Tools mit Nutzungshinweisen. Skills `worker-delegation` für Codex und Qoder installiert und kanonisch im Repository (`docs/integrations/worker-delegation-skill`); globale `~/.codex/AGENTS.md` und Projekt-`AGENTS.md` aktualisiert; nur nachgewiesene Client-Mechanismen behauptet (Instructions-Anzeige je Client in der Abnahme prüfen). Messung: JSONL-Aufzeichnungsformat und Auswerter `tools/ab` (Delegations- und Akzeptanzquote, Fehler, Master-Einsparung nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich unbekannt); Worker-Gegenwerte aus Ledger über `worker_usage_get`/`worker_history`. A/B-Pilot braucht separate Betreiberfreigabe. [Delegationsstrategie](docs/DELEGATION.md), [A/B-Plan](docs/benchmarks/AB.md), [Abnahmeplan ChatGPT/Codex](docs/reviews/V0_0_6_PHASE4_ACCEPTANCE_PLAN.md) |
 
-### Verbindliche Delegationsstrategie (gilt ab Umsetzung von Phase 4, Entwurf ab sofort)
+### Verbindliche Delegationsstrategie (aktualisiert am 15.12.2026)
 
-- Bei umfangreichen Aufgaben bevorzugt das Master-Modell geeignete Teilaufgaben
-  an verfügbare Worker: Implementierungsentwürfe, Unit-Tests und
-  Testfallgenerierung, unabhängige Code-Reviews, Fehler- und Loganalyse,
-  Refactoring, Dokumentation, technische Vergleiche und Analysen begrenzter
-  Codeabschnitte.
+- Bei umfangreichen Entwicklungsaufgaben muss mindestens eine geeignete
+  Teilaufgabe tatsächlich über `worker_execute` delegiert werden, sofern eine
+  sinnvolle Delegation möglich ist. Teilaufgaben selbstständig auswählen;
+  Testentwürfe, unabhängige Code-Reviews und Fehleranalysen bevorzugen. Keine
+  künstlichen Delegationen bei trivialen Aufgaben, keine rekursive Delegation.
 - Das Master-Modell bleibt verantwortlich für Architektur, Planung,
   Integration, Sicherheitsentscheidungen, Ergebnisvalidierung und produktive
   Änderungen. Ein Worker-Erfolg ist kein Auftrag zur Ausführung.
-- Bei umfangreichen Aufgaben wird mindestens eine geeignete Teilaufgabe
-  delegiert, sofern ein Worker verfügbar ist und ein tatsächlicher Nutzen
-  entsteht. Keine künstlichen Delegationen bei trivialen Aufgaben, keine
-  unnötigen Wiederholungen. Wird eine geeignete Aufgabe nicht delegiert, ist
-  der Grund nachvollziehbar zu benennen (Worker nicht erreichbar, Geheimhaltungs-
-  oder Datenklasse, Kosten-Nutzen, enger Kontextbezug).
-- Keine fest codierten Provider, Tokenbudgets oder Timeouts in AGENTS.md oder
-  Client-Regeln. Tokenbudgets, Timeouts und Reasoning bestimmen sich nach
-  Aufgabenprofil, Provider-Capabilities und qualifizierten Client-Grenzen;
-  technische Worker-Kapazität und tatsächliche Client-Transportgrenzen werden
-  getrennt behandelt, keine ungeprüfte Unterstützung langer Aufträge
-  vorausgesetzt.
-- Worker-Verfügbarkeit ist vor umfangreichen Aufgaben abrufbar (Phase 3
-  liefert den Status; bis dahin genügt ein kurzer Testaufruf). Bei nicht
-  verfügbaren Workern kehrt das Master-Modell sofort zum eigenen Lösen zurück.
-- Keine unerlaubten Cloud-Aufträge: Cloud nur bei freigegebener Datenklasse,
-  Betreiberfreigabe und ausreichendem Budget, nie als stiller Fallback.
-- Diese Strategie installiert keine Client-Konfiguration von selbst; die
-  Integration je Client (Tool-Beschreibung, Server-Instructions, Skill,
-  AGENTS.md global und projektspezifisch) ist Phase-4-Umfang mit eigener
-  Prüfung.
+  Ergebnisse sind selbstständig zu überprüfen und zu integrieren. Wenn keine
+  sinnvolle Delegation möglich ist, ist der konkrete Grund zu nennen.
+  Fehlgeschlagene Aufträge werden nicht wiederholt; zusätzliche kostenpflichtige
+  Aufrufe brauchen eine Freigabe.
+- Für die derzeit qualifizierten Clients ausschließlich synthetische Daten,
+  `cloud_allowed=false`, maximal 2.000 Output-Tokens und 30.000 ms Timeout,
+  jeweils ausdrücklich gesetzt. Größere Limits erst nach eigener Qualifikation
+  eines anderen Clientpfads; technische Worker-Kapazität und Client-
+  Transportgrenzen bleiben getrennt.
+- Worker-Verfügbarkeit ist höchstens einmal vor umfangreichen Aufgaben abrufbar
+  (`worker_status` über CK, `worker_precheck` direkt am Worker), nie vor jedem
+  Auftrag. Bei nicht verfügbaren Workern kehrt das Master-Modell sofort zum
+  eigenen Lösen zurück.
+- Keine unerlaubten Cloud-Aufträge: für die derzeit qualifizierten Clients
+  `cloud_allowed=false`; Cloud nur bei ausdrücklich freigegebener Datenklasse,
+  Betreiberfreigabe und ausreichendem Budget auf einem gesondert qualifizierten
+  Pfad, nie als stiller Fallback.
+- Die Integration je Client (Tool-Beschreibung, Server-Instructions, Skill,
+  AGENTS.md global und projektspezifisch, unterstützte globale DSH-Regeln) ist
+  Phase-4-Umfang mit eigener Prüfung und installiert keine Client-Konfiguration
+  von selbst.
+
+Praktische Tests mit dem produktiven v0.0.5 sind der erste qualitative
+Akzeptanznachweis: A (freiwillig) und B (bevorzugt) lösten keinen Aufruf aus,
+C–E (vorgeschriebene bzw. bedingte Pflichtdelegation, zuletzt als dauerhafte
+ChatGPT-Custom-Instruction ohne Worker-Erwähnung) waren erfolgreich. Sie
+belegen keine Token- oder Credit-Einsparungen; Details in
+[Delegationsstrategie](docs/DELEGATION.md#qualitativer-akzeptanznachweis).
 
 ### Erfolgskriterien v0.0.6 (angestrebte, noch zu qualifizierende Zielwerte)
 
