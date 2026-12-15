@@ -54,7 +54,8 @@ LABEL org.opencontainers.image.title="worker-mcp" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${SOURCE_SHA}" \
       worker-mcp.ledger-downgrade="3-to-2"
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates tzdata \
  && addgroup -g 10001 -S worker \
  && adduser -D -u 10001 -G worker -h /tmp -s /sbin/nologin worker \
  && install -d -o 10001 -g 10001 -m 0700 /data \
