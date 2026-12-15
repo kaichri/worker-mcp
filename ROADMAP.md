@@ -57,7 +57,13 @@ Arbeitspaket D (CK-seitige Autorisierung und Gateway-Verträge: P0-2, P0-4, F8)
 ist mit CK `1a06517`, `b5ef943` und `3e84be1` (Implementierung) sowie `deb59f5`
 (CK-Dokumentation) lokal qualifiziert und unabhängig gegengeprüft
 ([Bericht](docs/reviews/V0_0_6_AP_D_REPORT.md)); **GO für Arbeitspaket D**.
-Arbeitspaket E ist nicht begonnen.
+Arbeitspaket E (NAS-, Release- und Deployment-Voraussetzungen) ist mit Worker
+`ec4abac…`, CK `d455e6d…`, Update-Bundle `19d2c4e3…` und den finalen Images
+`ba361dbb…`/`834087b4…` lokal qualifiziert
+([Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md)); **GO für Arbeitspaket E**, aber
+**keine Produktionsfreigabe**: v0.0.5 bleibt aktiv, NAS-Update und
+Betreiberfreigaben stehen aus, die 48 ungepatchten CK-HIGH-Befunde sind der
+Betreiberentscheidung vorgelegt. Arbeitspaket F ist nicht begonnen.
 
 ### Delegationsstrategie (Stand 15.12.2026)
 

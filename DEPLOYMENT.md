@@ -10,6 +10,32 @@ Im beauftragten Umfang sind Status, Diagnose, Inventar und Planung lesend zuläs
 
 Der Agent ruft die CLI direkt mit Python auf. Für die Leseoperationen gelten `status`, `diagnose <Dienst>`, `profiles <Dienst>` und `backups <Dienst>`. Für `build`, `deploy`, `configure`, `backup`, `restore` und `rollback` gilt einheitlich `plan <Aktion> <Dienst> [--target <Ziel>]`, nach Zustimmung `apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>`. Restore rekonstruiert eine getrennte private Kopie. Ein Produktivdatenwechsel erfordert einen eigenen Abgleich. Ältere Anweisungen zur manuellen NAS-Verwaltung dienen nur der administrativen Wiederherstellung.
 
+## Aktueller Produktionsstand und Endkandidaten v0.0.6 (lesend, 16.12.2026)
+
+Über die zentrale passwortlose Verwaltung ausschließlich lesend ermittelt:
+
+| Dienst | Aktiver Container | Aktives Image | Revision | Zustand |
+| --- | --- | --- | --- | --- |
+| Worker MCP | `fe3ad0febe523d7028055670670ccb32e4602605f52f078952a102ee511a2416` | `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5` | `07063f3` (v0.0.5, dokumentiert) | healthy, 0 Restarts, kein Vorgänger; Modellstatus `unavailable` |
+| CK MCP | `b849b41b83e07b1aa7afc734abdeee193d79d93907938b81bc1fc2c4d1d43fdf` | `sha256:b5701f1493a9fa528222fbb7d8c5ec7e837325c7fe514cbc6e5efb4f5853beba` | keine belegte Revisionszuordnung; Kandidaten `55fccc7`/`dbae21b` (v0.0.5-App) oder `cc9707d` (Telegram-Forum, bereits in `main`) | healthy, 0 Restarts; Vorgänger `4c316db2…` mit `sha256:f03c96e5…` (`55fccc7`), exited/unhealthy |
+
+Die CK-Instanz wurde am 14.12.2026 über die zentrale Verwaltung erneut bereitgestellt (Vorgang `3bd2ef92…`; dabei entstand das vorhandene Backup `3bd2ef92…` für beide Dienste, 2 Archive, `verified.json`). Es ist nicht auf der NAS restore-getestet; ein isolierter Restore ist als eigener Vorgang vorbereitet. **Rückbauziel für v0.0.6 ist nach dem Deploy der dann laufende CK-Container `b849…`/`b5701f14…`, nicht der unattraktive, exited/unhealthy Vorgänger `f03c96e5…`.** Der Worker hat derzeit noch keinen eigenen Vorgänger; nach dem v0.0.6-Deploy wird `fe3ad0fe…`/`5b412765…` zum Worker-Rückbauziel.
+
+Die installierte NAS-Verwaltung hat den bekannten Bundle-Hash `492195ea2ae1c0db42aaa48e65d6fac3143969d56833707952904b5a11afb833` (Stand `dbae21b`). Ihre `operations.py` kennt **kein** `downgrade_worker_ledger`, und ihre gepinnten Dockerfiles sind die alten v0.0.5-Rezepte. Vor jedem `apply build`, `deploy`, `promote` oder `rollback` ist deshalb das einmalige, separat freizugebende Verwaltungsupdate erforderlich; `nas plan` warnt vorher, `nas apply` verweigert die genannten Aktionen. Ein `nas check`/`install` ist kein Update: der Bootstrap verweigert eine bestehende Installation.
+
+**Vorbereiteter Endstand.** Die finalen Images wurden lokal aus kanonischen, LF-normalisierten Git-Exporten gebaut; die NAS baut beim Deploy aus denselben Commits und gepinnten Dockerfiles eigene Images (eigene Image-IDs, wegen `apt-get upgrade`/`apk upgrade` potenziell abweichende OS-Paketstände). Maßgeblich sind die Image-IDs aus dem Apply-Ergebnis.
+
+| Dienst | Quellcommit | Dockerfile-SHA-256 | Lokales Referenzimage | Labels |
+| --- | --- | --- | --- | --- |
+| Worker MCP | `ec4abacda21f0d1ab55f7f92867ac071e45bd4ce` | `05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8` | `worker-mcp:v0.0.6` = `sha256:ba361dbbd72e1d4e2a603292822bade4979e719ddd5bc20187e1e88cf4f86622` | `revision=ec4abac…`, `version=git-ec4abacda21f`, `worker-mcp.ledger-downgrade=3-to-2` |
+| CK MCP | `d455e6da4fb8ccba0e4b5f09e9e31fcf1001692e` | `3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e` | `ck-mcp:v0.0.6` = `sha256:834087b477e3b236fdf054ff53fac28e16841b7eec9b8af078100f5644e71491` | `revision=d455e6d…`, `version=git-d455e6da4fb8` |
+
+Die archivierten v0.0.5-Rezepte (`ck-mcp` `299da8b6…`, `worker-mcp` `2244e449…`) bleiben ausschließlich für `nas qualify` gebunden. Das vorbereitete Verwaltungsupdate hat den Digest `19d2c4e3ffd0ac449e414ed113b2e4cc6354440d29891d7f1ee68e56de183ffa` (125.748 Byte); der frische Installer hat `4b29b8f7f58e37e46f728dee1ddfb0bad6c338408a8f36a4da6f6c560c79db26`. Nach dem Update zeigt `nas status` die acht installierten Artefakthashes (`control.py` `88467401…`, `operations.py` `63235690…`, `resources.py` `7b0ee505…`, `backup.py` `0ad4d1d6…`, `release.py` `08053864…`, `ck-mcp.Dockerfile` `3d3fb285…`, `worker-mcp.Dockerfile` `05ea2026…`, `openportfolio.Dockerfile` `9a68af03…`); alle Pläne sind danach neu zu erzeugen. Das Update wurde in Arbeitspaket E **nicht** ausgeführt.
+
+**Sicherheitsstand.** Ungefilterter Trivy-Scan der lokalen finalen Images (DB `2026-12-15T19:06:38Z`, ohne `--ignore-unfixed`): Worker **0 HIGH / 0 CRITICAL / 0 Secrets**; CK **48 HIGH / 0 CRITICAL / 0 Secrets** (198 Findings gesamt, 12 CVE-IDs, 19 Pakete, 0 FixedVersion; die früher gemeldeten 47 HIGH sind unverändert enthalten, neu ist `CVE-2026-91094` in `dpkg`). `--ignore-unfixed` verdeckt alle CK-Findings und ist keine Release-Aussage. Die Risikobewertung, die Korrektur der SQLite-Annahme und die Betreiberentscheidung stehen im [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md). Qoder, OpenRouter und administrative Schreibfunktionen bleiben deaktiviert; Admin-Tokens/Allowlists werden in diesem Release nicht neu gemountet.
+
+**Freigabegrenze.** Das Verwaltungsupdate, der Worker-Deploy, der CK-Deploy und jeder Rollback benötigen jeweils eine eigene ausdrückliche Betreiberfreigabe mit unverändertem Hash. Der Worker-Modellstatus ist aktuell `unavailable` und blockiert den Worker-Wechsel, bis der LAN-Katalog wieder `available` meldet. Keine produktive Migration, kein Restore und kein Push sind Bestandteil von Arbeitspaket E.
+
 ## Produktivumstieg auf v0.0.5 (13.12.2026)
 
 **Der Umschaltlauf `v005-20261213-184006-c3` ist abgeschlossen.** Beide Dienste laufen auf
@@ -27,6 +53,8 @@ Die Rückbau-Bilder sind das vor dem Wechsel gemessene Wurzelinventar der laufen
 Container, beide `running` und `healthy` mit jeweils null Neustarts. Die Kandidatenbilder
 stammen aus den Quellen der beiden freigegebenen Commits; Paketarchive, Prüfsummen und
 Baustufen sind in der Ablage unter Abschnitt „Nachweise“ belegt.
+
+**Lesender Nachtrag 16.12.2026.** Die Tabelle beschreibt den Umschaltstand vom 13.12.2026. Am 14.12.2026 wurde CK über die zentrale Verwaltung erneut bereitgestellt; aktuell läuft `b849b41b…` mit `sha256:b5701f14…`, während `f03c96e5…` nur noch als exited/unhealthy Vorgänger vorliegt. Der Worker läuft unverändert mit `sha256:5b412765…` (`07063f3`). Maßgeblich sind die Werte im Abschnitt „Aktueller Produktionsstand und Endkandidaten v0.0.6“.
 
 **Wirksame Grenzen nach dem Wechsel.** Der lokale Worker veröffentlicht 8.192
 Standard-Ausgabetokens und 16.384 als Maximum. **Für verwaltete Clients ist konservativ
@@ -450,28 +478,32 @@ Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt 
 
 **Verboten** sind `docker compose down -v`, unkontrolliertes Löschen, Force-Pull, destruktiver Reset, Überschreiben der Konfiguration und Änderungen an CK, OpenClaw, Plex oder JDownloader.
 
-## Rückweg von v0.0.6 auf v0.0.5 (Rezept, vorbereitet am 15.12.2026, nicht freigegeben)
+## Rückweg von v0.0.6 auf v0.0.5 (Rezept, vorbereitet am 16.12.2026, nicht freigegeben)
 
-Jeder NAS-Eingriff folgt der zentralen Verwaltung: Ziel, Revision, Ausfallzeit, betroffene Dienste, Sicherungsumfang und Rückweg vorab nennen und erst nach Freigabe einmalig mit unverändertem Hash ausführen. Die Rückbau-Reihenfolge ist die umgekehrte des gemeinsamen Release: zuerst CK MCP auf den Vorgänger, dann Worker MCP.
+Jeder NAS-Eingriff folgt der zentralen Verwaltung: Ziel, Revision, Ausfallzeit, betroffene Dienste, Sicherungsumfang und Rückweg vorab nennen und erst nach Freigabe einmalig mit unverändertem Hash ausführen. Die Rückbau-Reihenfolge ist die umgekehrte des gemeinsamen Release: zuerst CK MCP auf den Vorgänger, dann Worker MCP. **Voraussetzung ist das ausgeführte Verwaltungsupdate** (Abschnitt „Aktueller Produktionsstand und Endkandidaten v0.0.6“): die installierte Fassung `492195ea…` enthält den Ledger-Downgrade nicht und würde ein Schema-3-Ledger unverändert lassen.
+
+**Tatsächliche Rückbauziele.** Nach dem v0.0.6-Deploy ist der Worker-Vorgänger der bisherige Container `fe3ad0fe…` mit Image `sha256:5b412765…` (`07063f3`); der CK-Vorgänger ist der bisherige Container `b849…` mit Image `sha256:b5701f14…`. Das derzeit noch eingetragene CK-Vorgängerimage `f03c96e5…` (`55fccc7`) ist exited/unhealthy und taugt nicht als Rückbauziel; `b5701f14…` ist keinem Git-Commit belegt zugeordnet und wurde nicht als `55fccc7` verifiziert. Möglich sind `55fccc7`/`dbae21b` (v0.0.5-App) oder `cc9707d` (Telegram-Forum, bereits in `main`); je nach Stand kann das Rückbauziel zusätzliche CK-Tools enthalten oder verlieren. Nach dem Deploy wird der laufende Container automatisch zum verwalteten Vorgänger; die tatsächliche Ziel-ID ist vor jeder Freigabe über `nas status` und `plan rollback` zu bestätigen.
 
 **Ledger-Downgrade vor dem Altbetrieb.** Der v0.0.5-Binärstand liest kein Ledger-Schema 3. Die zentrale NAS-CLI (`nas-admin/local_cli.py`, `operations.rollback`) prüft deshalb am laufenden Worker-Container das Contract-Label `worker-mcp.ledger-downgrade:3-to-2` und führt nach dem Stoppen, aber vor dem Umbenennen und dem Start des Vorgängers aus:
 
 ```bash
 docker run --rm --network none --read-only --security-opt no-new-privileges \
   --user 10001:10001 --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-  --volume <worker-data-volume>:/data worker-mcp:v0.0.6-phase5b downgrade /data/worker.sqlite3
+  --volume <worker-data-volume>:/data <aktuelles-worker-image> downgrade /data/worker.sqlite3
 ```
 
-Der Befehl erstellt ein verifiziertes Backup, wandelt Schema 3 zurück auf Schema 2 und bricht bei jedem Fehler ab, bevor der Vorgänger startet. Images ohne das Label überspringen die Wandlung ausdrücklich. Nachweis: `scripts/schema_rollback_proof.py` mit den echten Binärständen 07063f3 (v0.0.5) und 7986133 (v0.0.6-Phase 5b).
+Der Befehl erstellt ein verifiziertes Backup, wandelt Schema 3 zurück auf Schema 2 und bricht bei jedem Fehler ab, bevor der Vorgänger startet. Die zentrale Verwaltung verwendet dafür automatisch das Image des aktuell laufenden Worker-Containers und prüft dessen Label `worker-mcp.ledger-downgrade:3-to-2`; Images ohne das Label überspringen die Wandlung ausdrücklich. Ein `held`/`unresolved`-Versuch, ein fehlendes/abweichendes Label oder ein Integritätsfehler führt zum kontrollierten Abbruch, bevor umbenannt oder gestartet wird; v0.0.6 bleibt dann gestoppt und kann über `recover` wieder gestartet werden. Nachweis: `scripts/schema_rollback_proof.py` mit den echten Binärständen `07063f3` (v0.0.5) und dem finalen Stand, sowie ein Docker-Test mit dem finalen Image `ba361dbb…` (Details im [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md)).
 
-**Hash-Aktualisierungen** (Werte aus dem lokalen Qualifikationslauf vom 15.12.2026 bzw. dem Betreiberarchiv):
+**Hash-Aktualisierungen** (Endstand 16.12.2026; lokal qualifizierte Referenzimages, NAS-Builds erhalten eigene Digests):
 
-- Neue lokale Release-Images: Worker `worker-mcp:v0.0.6-phase5b` = `sha256:a5e973a9690e3e2e2b131b475099357b5cee6368497126317e4a7ed019c6fdc8` (Revision d1ddc59, Label `3-to-2`, Runtime-Pakete per `apk upgrade` gegen die sieben Trivy-Befunde des Erstlaufs korrigiert), CK `ck-mcp:v0.0.6-phase5b` = `sha256:cedae3b2c36baf262f487455a0ff5d5675a1ef731fe4f76b2b6fca10590a164b`. NAS-Builds erhalten eigene Digests; der Abgleich erfolgt gegen diese Zusammensetzung und die Commit-IDs.
-- Rückweg-Ziele aus Lauf `v005-20261213-184006-c3`: Worker `07063f3` mit Image-Digest `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5`, CK `55fccc7` mit `sha256:f03c96e5d00b3e56f35c1e40141e9793ebf96c1e6e6e919fadc77b126932ba56`. Start über die Vorgänger-Compose-Definition mit explizitem Image-Tag, `--no-build --pull never`.
-- Keine Rotation der Token- und Entry-Paare: die Endpunktidentität des Workers bleibt unverändert. Die sieben Verwaltungswerkzeuge der CK-Seite existieren nur unter v0.0.6; auf v0.0.5 antworten sie strukturiert mit `NOT_CONFIGURED`, ohne Freigabeänderung.
+- Endkandidaten: Worker `worker-mcp:v0.0.6` = `sha256:ba361dbbd72e1d4e2a603292822bade4979e719ddd5bc20187e1e88cf4f86622` (Revision `ec4abac…`, Label `3-to-2`), CK `ck-mcp:v0.0.6` = `sha256:834087b477e3b236fdf054ff53fac28e16841b7eec9b8af078100f5644e71491` (Revision `d455e6d…`). NAS-Builds erhalten eigene Digests; der Abgleich erfolgt gegen diese Zusammensetzung und die Commit-IDs.
+- Rückweg-Ziele: Worker `07063f3` mit Image `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5`; CK tatsächlich laufend `sha256:b5701f1493a9fa528222fbb7d8c5ec7e837325c7fe514cbc6e5efb4f5853beba` (nicht `f03c96e5…`). Der Start erfolgt über die verwaltete Vorgängerdefinition; kein direkter Compose-Start mit `--no-build --pull never` an der zentralen Verwaltung vorbei.
+- Keine Rotation der Token- und Entry-Paare: die Endpunktidentität des Workers bleibt unverändert. Die sieben Worker-Verwaltungswerkzeuge der CK-Seite existieren nur unter v0.0.6; auf v0.0.5 fehlen sie und es wird kein `NOT_CONFIGURED` für nicht vorhandene Werkzeuge erwartet. Normale Master-Clients sehen auf v0.0.5 nur `worker_execute`; der begrenzte `worker_status`-Precheck existiert erst unter v0.0.6. Bestehende OAuth-Grants bleiben über den CK-Rückbau erhalten; welche weiteren CK-Werkzeuge sichtbar sind, hängt vom tatsächlich laufenden CK-Stand ab (bei `cc9707d` z. B. zusätzliche Telegram-Tools).
 - Die Override-Datei aus `WORKER_CONFIG_FILE` bleibt unverändert liegen: der v0.0.5-Stand liest sie nicht; beim Wiederaufstieg prüft `LoadStartup` jeden gespeicherten Schlüssel gegen die Konfiguration und bricht bei einem unbekannten Schlüssel laut ab.
 
-Danach die Schritte 9–11 des Update-Runbooks wiederholen, Ergebnis, Downgrade-Backup und Digests dokumentieren.
+**Vor jedem Rückbau** neue Aufträge schließen und laufende Aufträge abwarten; beim Worker keine `reserved`/`sent`/`held`-Versuche und keine `in_progress`/`unresolved`-Anfragen offen lassen. Der Ledger-Zustand ist über ein frisches Backup (oder einen separaten lesenden Nachweis) zu prüfen; bei `held`/`unresolved` wird der Rollback nach dem Stoppen des Workers vor Rename/Start kontrolliert abgebrochen. Der Worker bleibt dann **gestoppt** (`pending=rollback`), erst `recover` startet v0.0.6 wieder; zuerst ist der externe Kostenabgleich zu klären. Ein frisches Backup beider Dienste ist vor dem Wechsel vorzubereiten; der Deploy legt bereits ein Kaltbackup an. Restore ist ausschließlich eine isolierte Rekonstruktion in ein neues privates Verzeichnis (`plan restore <Dienst> --target <Backup-ID>`); ein Produktivdatenwechsel ist eine eigene Entscheidung und kein automatischer Teil des Image-Rollbacks. Zwischenzeitliche Aufträge, Credits, Sperren, Audit-Ereignisse und OAuth-Grants/Widerrufe bleiben beim reinen Image-Rollback erhalten. Das Downgrade-Backup liegt als `/data/worker.sqlite3.schema3-<nano>.backup` (Schema 3, `0600`) im Worker-Volume; die zentrale Verwaltung gibt den Pfad derzeit nicht in Status/Audit/Ergebnis aus. Name, Größe, Schema und `integrity_check` nach dem Rollback über einen separaten lesenden Volume-Zugriff prüfen und protokollieren.
+
+Danach die Schritte 9–11 des Update-Runbooks wiederholen, Ergebnis, Downgrade-Backup und Digests dokumentieren. Der vollständige Ablauf mit Rollback-Reihenfolge, Abbruchbedingungen, Restore-Probe und offenen Betreiberfreigaben steht im [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md). Die lesenden Aufrufe der zentralen Verwaltung protokollieren im root-privaten Audit; es gab keine mutierende Aktion.
 
 ## Betriebsabnahme
 

@@ -4,6 +4,31 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
+## v0.0.6 Finale Remediation — Arbeitspaket E (Arbeitszweig, 16.12.2026)
+
+Nicht produktiv gesetzt; [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md).
+Der tatsächliche Produktionsstand wurde ausschließlich lesend über die zentrale
+NAS-Verwaltung erfasst (Worker `07063f3`/`5b412765…`, CK aktuell
+`b5701f14…` mit unattraktivem Vorgänger `f03c96e5…`, Modellstatus
+`unavailable`, Backup `3bd2ef92…`). Rezepte sind in aktuelle und archivierte
+v0.0.5-Bindungen getrennt; CK trägt Revisionslabels; `status` weist installierte
+Artefakthashes aus; `build`/`deploy`/`promote`/`rollback` verweigern veraltete
+Verwaltung. Das einmalige NAS-Verwaltungsupdate `19d2c4e3…` (vorherige
+Installation `492195ea…`) ist mit Backup, Integritätsbaseline und automatischem
+Rückweg vorbereitet, aber **nicht ausgeführt**. Finale Images wurden aus
+kanonischen LF-Git-Exporten gebaut: Worker `ec4abac` = `ba361dbb…`, CK
+`d455e6d` = `834087b4…`; CK 16/16 App-Dateien bytegleich. Ungefilterte Scans:
+Worker 0 HIGH/CRITICAL/Secrets; CK **48 HIGH** (47 aus Phase 5c + CVE-2026-91094
+in `dpkg`), 0 CRITICAL, 0 Secrets, 0 Fixes. 81 NAS-Tests, 695 CK-Tests (3
+Plattform-Skips), Worker-Go-Suite und Linux-Race-Suite, Docker-Smokes 26/26 und
+10/10, Gateway-E2E 150/150, 17/17 Ledger-Proofs und 3/3 Rollback-Simulationen
+grün. **GO für Arbeitspaket E; keine Produktionsfreigabe**: v0.0.5 bleibt
+produktiv; NAS-Update, Betreiberfreigaben, Modellstatus `available`,
+Risikoentscheidung zu den 48 ungepatchten HIGH und erneute Prüfung der
+tatsächlich gebauten NAS-Images stehen aus. Kein Push, kein Deployment, keine
+NAS-Schreiboperation, keine kostenpflichtigen Aufrufe; Arbeitspaket F nicht
+begonnen.
+
 ## v0.0.6 Finale Remediation — Arbeitspakete A, B und C (Arbeitszweig, 15.12.2026)
 
 Nicht produktiv gesetzt; [AP-A-Bericht](docs/reviews/V0_0_6_FINALE_REMEDIATION_REPORT.md),
