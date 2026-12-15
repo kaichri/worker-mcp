@@ -464,6 +464,83 @@ func TestNegativeInputTokensNeverCompleteOrBookNegative(t *testing.T) {
 	})
 }
 
+// TestNegativeCostAndCreditsAreSanitized keeps the metadata honest when a
+// provider reports a negative amount: the invalid amount is dropped, the cost
+// or credit source becomes unknown instead of claiming "reported", valid token
+// counts are still booked, and the reservation stays bound without a resend.
+func TestNegativeCostAndCreditsAreSanitized(t *testing.T) {
+	t.Run("negative cost", func(t *testing.T) {
+		b := defaultBehavior()
+		b.CostNano = -200_000
+		f := newFixture(t, b)
+		raw := guardMaxOrder("neg-cost", "t", 128, true)
+		resp := f.run(t, raw)
+		if !resp.IsError() || resp.Error == nil || resp.Error.Code != provider.CodeInvalidResponse {
+			t.Fatalf("a negative cost must fail the order: %s", resp.JSON())
+		}
+		if resp.Usage == nil || resp.Usage.CostUSD != "" || resp.Usage.CostSource != "unknown" {
+			t.Fatalf("the negative cost must be dropped with an unknown source: %s", resp.JSON())
+		}
+		if resp.Usage.OutputTokens == nil || *resp.Usage.OutputTokens != 80 {
+			t.Fatalf("the valid output count was lost: %s", resp.JSON())
+		}
+		if !contains(resp.Uncertainties, "cost: unknown, reservation stays bound") {
+			t.Fatalf("missing uncertainty for the unknown cost: %v", resp.Uncertainties)
+		}
+		if f.prov.Calls() != 1 {
+			t.Fatalf("provider calls = %d, want 1", f.prov.Calls())
+		}
+		if state, _ := guardStates(t, f.path); state != ledger.StateHeld {
+			t.Fatalf("attempt state = %s, want held", state)
+		}
+		var reportedNano sql.NullInt64
+		guardQueryRow(t, f.path, `SELECT reported_nano FROM attempts ORDER BY id DESC LIMIT 1`, &reportedNano)
+		if reportedNano.Valid {
+			t.Fatalf("the negative cost was booked as %d", reportedNano.Int64)
+		}
+		replay := f.run(t, raw)
+		if !replay.Duplicate || replay.Error == nil || replay.Error.Code != execute.CodeUnresolved {
+			t.Fatalf("the held attempt must replay as unresolved: %s", replay.JSON())
+		}
+		if f.prov.Calls() != 1 {
+			t.Fatalf("the replay sent the order again: calls = %d", f.prov.Calls())
+		}
+	})
+
+	t.Run("negative credits", func(t *testing.T) {
+		b := creditBehavior()
+		b.CreditNano = -testCreditCost
+		f := newCreditFixture(t, b, testCreditMonth)
+		raw := order("neg-credits", "t")
+		resp := f.run(t, raw)
+		if !resp.IsError() || resp.Error == nil || resp.Error.Code != provider.CodeInvalidResponse {
+			t.Fatalf("negative credits must fail the order: %s", resp.JSON())
+		}
+		if !contains(resp.Uncertainties, "credits: unknown, reservation stays bound") {
+			t.Fatalf("the dropped credits must be reported as unknown: %v", resp.Uncertainties)
+		}
+		if resp.Usage == nil || resp.Usage.Credits != nil {
+			t.Fatalf("a negative credit amount must not be shown: %s", resp.JSON())
+		}
+		if f.prov.Calls() != 1 {
+			t.Fatalf("provider calls = %d, want 1", f.prov.Calls())
+		}
+		if state, _ := guardStates(t, f.path); state != ledger.StateHeld {
+			t.Fatalf("attempt state = %s, want held", state)
+		}
+		if booked := f.monthBookedCredits(t); booked != testCreditBound {
+			t.Fatalf("month credits booked = %d, want the bound %d", booked, testCreditBound)
+		}
+		replay := f.run(t, raw)
+		if !replay.Duplicate || replay.Error == nil || replay.Error.Code != execute.CodeUnresolved {
+			t.Fatalf("the held attempt must replay as unresolved: %s", replay.JSON())
+		}
+		if f.prov.Calls() != 1 {
+			t.Fatalf("the replay sent the order again: calls = %d", f.prov.Calls())
+		}
+	})
+}
+
 // TestOpenRouterRouteReportingOverTheLimitFailsAndBooksUsage is the W-P2-14(i)
 // case end to end: an OpenRouter route allows 5 output tokens, the provider
 // reports 12 in a complete-looking answer. The route must fail, book the

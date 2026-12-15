@@ -911,11 +911,13 @@ func sanitizeUsage(u *provider.Usage) provider.Usage {
 	}
 	if out.CostNanoUSD != nil && *out.CostNanoUSD < 0 {
 		out.CostNanoUSD = nil
+		out.CostSource = "unknown"
 	}
 	if out.Credits != nil {
 		credits := *out.Credits
 		if credits.Amount != nil && *credits.Amount < 0 {
 			credits.Amount = nil
+			credits.Source = "unknown"
 		}
 		out.Credits = &credits
 	}
