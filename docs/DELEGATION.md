@@ -173,7 +173,7 @@ unautorisierten Cloud-Aufrufe oder Doppelbuchungen.
 | --- | --- |
 | Delegationsquote geeigneter Teilaufgaben (Ziel ≥ 80 %) | Aufgabenaufzeichnung (JSONL), Felder `delegation_eligible`/`delegated` |
 | Akzeptanzquote der Worker-Ergebnisse (Ziel ≥ 90 %) | `worker_results_accepted`/`worker_results_total`, gegenprüfbar mit `worker_history` |
-| Tatsächliche Codex-Credit-Einsparung (mindestens 20 %, Ziel 35 %, ambitioniert 50 %) | gepaarte Aufzeichnung A/B; Auswerter rechnet nur über Paare mit bekannten Master-Tokens, sonst ausdrücklich „unknown“ |
+| Tatsächliche Codex-Credit-Einsparung (mindestens 20 %, Ziel 35 %, ambitioniert 50 %) | gepaarte Aufzeichnung A/B; Auswerter rechnet Master-Tokens und Codex-Credits getrennt über Paare mit bekannten Werten der jeweiligen Metrik, sonst ausdrücklich „unknown“, und behauptet wirtschaftliche Gültigkeit nur bei erfüllten Bedingungen (siehe [A/B-Plan](benchmarks/AB.md)) |
 | Zusätzlicher manueller Aufwand des Masters (möglichst keiner) | `master_correction_min`, `master_duration_s` |
 | Fehler, Timeouts, abgebrochene Delegationen | `worker_orders_failed`, `worker_orders_timed_out`, `delegations_aborted`; Diagnose über `worker_history` |
 | Unerlaubte Cloud-Aufträge (Ziel 0) | Ledger-Auswertung gegen Freigaben und Datenklassen |

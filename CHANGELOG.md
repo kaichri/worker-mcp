@@ -4,12 +4,14 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
-## v0.0.6 Finale Remediation — Arbeitspakete A und B (Arbeitszweig, 15.12.2026)
+## v0.0.6 Finale Remediation — Arbeitspakete A, B und C (Arbeitszweig, 15.12.2026)
 
 Nicht produktiv gesetzt; [AP-A-Bericht](docs/reviews/V0_0_6_FINALE_REMEDIATION_REPORT.md),
 [AP-B-Bericht](docs/reviews/V0_0_6_AP_B_REPORT.md),
+[AP-C-Bericht](docs/reviews/V0_0_6_AP_C_REPORT.md),
 [P2-Triage](docs/reviews/V0_0_6_FINALE_P2_TRIAGE.md). Strict feature freeze;
-W-P1-7 und W-P1-8 bleiben offen.
+alle bekannten Worker-seitigen P1-Befunde W-P1-1..W-P1-8 sind geschlossen; der
+Gesamtrelease v0.0.6 bleibt NO-GO.
 
 **Arbeitspaket A — Audit, Revisionen, Fremdkonfiguration (W-P1-1..W-P1-3).**
 Konfigurationsänderungen laufen als durabler Versuch mit eindeutiger
@@ -34,6 +36,30 @@ Output-Tokenzahl geprüft; fehlende Output-Usage führt zu
 nie zu `complete`. Gültige gemeldete Tokens und Kosten werden auch bei Fehler
 oder Unconfirmed einmalig gebucht; negative Werte werden verworfen und nie
 negativ gebucht. Kein Resend, keine Ersatzinferenz, keine Doppelbuchung.
+
+**Arbeitspaket C — Worker History und wirtschaftliche A/B-Auswertung
+(W-P1-7, W-P1-8).** `worker_history` scheitert nicht mehr an
+`duration_ms IS NULL` offener (`reserved`/`sent`) und nach `Recover`
+geschlossener (`released`/`held`) Versuche; unbekannte Dauer wird ausdrücklich
+als `null` serialisiert, eine gemessene Dauer `0` bleibt `0`. Nullable-Felder
+wurden geprüft, Filterung (inkl. `status=in_progress`) und Limit-Paginierung
+funktionieren mit offenen Buchungen, die Ergebnis-Sperre und der
+`request_id`/`client`-Vertrag gelten im Ledger; keine Schema- oder
+Abrechnungsdatenänderung. Der A/B-Auswerter behauptet eine wirtschaftlich
+gültige Einsparung je Metrik (Master-Tokens und Codex-Credits getrennt) nur bei
+vollständigen vergleichbaren Paaren, bekannten Master-Werten, paarweise
+akzeptierten Ergebnissen, bestandenem Qualitäts-Gate ohne Verschlechterung,
+paarweise sinnvoller Delegation, positiver Nettoeinsparung und explizit sauberer
+Integritäts-Evidenz (keine unautorisierten Cloud-Aufrufe, keine
+Doppelbuchungen). Arithmetik, Vergleichbarkeit, Qualität, Integrität und
+wirtschaftliche Gültigkeit werden getrennt ausgewiesen; negative Werte bleiben
+sichtbar; Credits werden nie aus Tokens oder Worker-Werten abgeleitet.
+Implementierung `06dfd65`; Qualifikation, unabhängige Gegenprüfungen und
+Restgrenzen im [AP-C-Bericht](docs/reviews/V0_0_6_AP_C_REPORT.md). **GO für
+Arbeitspaket C**; **Gesamtrelease v0.0.6 weiter NO-GO** (CK-/NAS-/Deployment-
+Punkte, fehlende reale Credit-Messung, P2-Reste, ausstehender `-race`-Nachweis
+des finalen Stands). Kein Push, kein Deployment, keine NAS-Arbeit, keine
+kostenpflichtigen Aufrufe; Arbeitspaket D nicht begonnen.
 
 ## v0.0.6 Phase 1 — Pool und Capability-Vertrag (Arbeitszweig, 14.12.2026)
 
