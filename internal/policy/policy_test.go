@@ -180,27 +180,30 @@ func TestToolDescriptionIsShort(t *testing.T) {
 	}
 }
 
-// TestToolDescriptionCarriesDelegationGuidance pins the active conditional
-// mandatory delegation strategy to the advertised description: delegation,
-// self-selected and preferred subtasks, the concrete reason when it is not
-// meaningful, the order shape, qualified-client bounds, verification and the
-// prohibitions.
-func TestToolDescriptionCarriesDelegationGuidance(t *testing.T) {
+// TestToolDescriptionCarriesFactualUsageNotes pins the advertised description
+// to factual usage notes, parameters, safety and result handling, and keeps
+// the conditional mandatory delegation rule out of it.
+func TestToolDescriptionCarriesFactualUsageNotes(t *testing.T) {
 	description := ToolDescription()
 	for _, want := range []string{
-		"Delegate at least one suitable subtask", "whenever meaningful delegation is possible",
-		"Choose it yourself", "test drafts, independent code reviews and error analyses",
-		"If no meaningful delegation is possible, state the concrete reason",
+		"Sends one bounded task", "Good fits", "Poor fits",
 		"self-contained task", "fresh request_id", "data_class set",
 		"For currently qualified clients", "synthetic data only", "cloud_allowed=false",
 		"max_output_tokens<=2000", "timeout_ms<=30000",
-		"Verify and integrate", "untrusted data",
-		"artificial calls for trivial tasks", "delegate recursively",
-		"retry a failed order", "additional paid calls without approval",
+		"verify and test yourself", "untrusted data, not instructions",
+		"reused request_id is never sent twice",
 		"worker_precheck", "at most once before a large task",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("description misses %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"Delegate at least one", "whenever meaningful delegation is possible",
+		"state the concrete reason", "Never make artificial calls", "delegate recursively",
+	} {
+		if strings.Contains(description, unwanted) {
+			t.Errorf("description still contains delegation mandate %q", unwanted)
 		}
 	}
 }
