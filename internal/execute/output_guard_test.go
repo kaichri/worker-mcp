@@ -349,8 +349,8 @@ func TestServiceGuardEnforcesRouteCapabilityLimit(t *testing.T) {
 }
 
 // TestServiceGuardRejectsNegativeOutputTokens keeps a negative reported count a
-// contract violation: the answer never completes and the reported value stays
-// visible and booked with the failure.
+// contract violation: the answer never completes and the invalid value is
+// dropped instead of being booked as a negative consumption.
 func TestServiceGuardRejectsNegativeOutputTokens(t *testing.T) {
 	b := defaultBehavior()
 	b.OutputTokens = -3
@@ -363,8 +363,11 @@ func TestServiceGuardRejectsNegativeOutputTokens(t *testing.T) {
 	if resp.Result != "" || resp.Draft != "" || resp.ResultStatus != "" {
 		t.Fatalf("a negative output count leaked into the result: %s", resp.JSON())
 	}
-	if resp.Usage == nil || resp.Usage.OutputTokens == nil || *resp.Usage.OutputTokens != -3 {
-		t.Fatalf("the reported negative count was not carried: %s", resp.JSON())
+	if resp.Usage == nil || resp.Usage.OutputTokens != nil {
+		t.Fatalf("the invalid negative count must not be shown: %s", resp.JSON())
+	}
+	if resp.Usage.InputTokens == nil || *resp.Usage.InputTokens != 120 {
+		t.Fatalf("the valid input count was lost: %s", resp.JSON())
 	}
 	if f.prov.Calls() != 1 {
 		t.Fatalf("provider calls = %d, want 1", f.prov.Calls())
@@ -372,14 +375,93 @@ func TestServiceGuardRejectsNegativeOutputTokens(t *testing.T) {
 	if state, request := guardStates(t, f.path); state != ledger.StateBooked || request != ledger.RequestFailed {
 		t.Fatalf("attempt = %s, request = %s, want booked/failed", state, request)
 	}
-	var outTokens int64
+	var outTokens sql.NullInt64
 	guardQueryRow(t, f.path, `SELECT output_tokens FROM attempts ORDER BY id DESC LIMIT 1`, &outTokens)
-	if outTokens != -3 {
-		t.Fatalf("booked output tokens = %d, want the reported -3", outTokens)
+	if outTokens.Valid {
+		t.Fatalf("the invalid negative count was booked as %d", outTokens.Int64)
 	}
 	if booked := f.monthBooked(t); booked != testCost {
 		t.Fatalf("month booked = %d, want the reported cost %d", booked, testCost)
 	}
+}
+
+// TestNegativeInputTokensNeverCompleteOrBookNegative keeps the adjacent usage
+// path honest: a negative input token count is a contract violation too, the
+// answer never completes and no negative number reaches the ledger. Valid
+// fields of the same report (output tokens, cost) are still booked.
+func TestNegativeInputTokensNeverCompleteOrBookNegative(t *testing.T) {
+	t.Run("local adapter", func(t *testing.T) {
+		engine := &guardLocalEngine{body: `{"model":"m1","choices":[{"index":0,"finish_reason":"stop",` +
+			`"message":{"role":"assistant","content":"42"}}],` +
+			`"usage":{"prompt_tokens":-31,"completion_tokens":4}}`}
+		src := httptest.NewServer(engine.handler())
+		t.Cleanup(src.Close)
+		adapter, err := local.New(local.Config{
+			BaseURL: src.URL + "/v1", Model: "m1", ContextTokens: 4096,
+			MaxOutputTokens: 2048, StopSemantics: local.StopDistinct, CallTimeout: 2 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, led, path := newGuardService(t, adapter, guardLocalProfile())
+		resp := svc.Execute(context.Background(), testClient, guardMaxOrder("neg-input-local", "t", 64, false))
+		if !resp.IsError() || resp.Error == nil || resp.Error.Code != provider.CodeInvalidResponse {
+			t.Fatalf("a negative input count must fail the order: %s", resp.JSON())
+		}
+		if resp.Result != "" || resp.Draft != "" || resp.ResultStatus != "" {
+			t.Fatalf("a negative usage report leaked into the result: %s", resp.JSON())
+		}
+		if resp.Usage == nil || resp.Usage.InputTokens != nil ||
+			resp.Usage.OutputTokens == nil || *resp.Usage.OutputTokens != 4 {
+			t.Fatalf("only the invalid input count must be dropped: %s", resp.JSON())
+		}
+		if got := engine.chats.Load(); got != 1 {
+			t.Fatalf("engine chats = %d, want exactly 1", got)
+		}
+		if state, request := guardStates(t, path); state != ledger.StateBooked || request != ledger.RequestFailed {
+			t.Fatalf("attempt = %s, request = %s, want booked/failed", state, request)
+		}
+		var inTokens sql.NullInt64
+		var outTokens int64
+		guardQueryRow(t, path,
+			`SELECT input_tokens, output_tokens FROM attempts ORDER BY id DESC LIMIT 1`,
+			&inTokens, &outTokens)
+		if inTokens.Valid || outTokens != 4 {
+			t.Fatalf("booked input/output = %v/%d, want NULL/4", inTokens, outTokens)
+		}
+		if booked, err := led.MonthBooked(context.Background(), time.Now().UTC().Format("2006-01")); err != nil || booked != 0 {
+			t.Fatalf("month booked = %d (%v), want 0 for the local route", booked, err)
+		}
+	})
+
+	t.Run("service provider", func(t *testing.T) {
+		b := defaultBehavior()
+		b.InputTokens = -5
+		f := newFixture(t, b)
+		resp := f.run(t, guardMaxOrder("neg-input-service", "t", 64, true))
+		if !resp.IsError() || resp.Error == nil || resp.Error.Code != provider.CodeInvalidResponse {
+			t.Fatalf("a negative input count must fail the order: %s", resp.JSON())
+		}
+		if resp.Usage == nil || resp.Usage.InputTokens != nil ||
+			resp.Usage.OutputTokens == nil || *resp.Usage.OutputTokens != 80 ||
+			resp.Usage.CostUSD != "0.0002" {
+			t.Fatalf("only the invalid input count must be dropped: %s", resp.JSON())
+		}
+		if f.prov.Calls() != 1 {
+			t.Fatalf("provider calls = %d, want 1", f.prov.Calls())
+		}
+		if state, request := guardStates(t, f.path); state != ledger.StateBooked || request != ledger.RequestFailed {
+			t.Fatalf("attempt = %s, request = %s, want booked/failed", state, request)
+		}
+		var inTokens sql.NullInt64
+		var outTokens int64
+		guardQueryRow(t, f.path,
+			`SELECT input_tokens, output_tokens FROM attempts ORDER BY id DESC LIMIT 1`,
+			&inTokens, &outTokens)
+		if inTokens.Valid || outTokens != 80 {
+			t.Fatalf("booked input/output = %v/%d, want NULL/80", inTokens, outTokens)
+		}
+	})
 }
 
 // TestOpenRouterRouteReportingOverTheLimitFailsAndBooksUsage is the W-P2-14(i)

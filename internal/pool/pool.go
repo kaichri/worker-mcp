@@ -342,8 +342,7 @@ func (p *Pool) routeReasons(r Route, in policy.Input, states map[string]routeSta
 		!capabilities.SupportsEffort(in.ReasoningEffort) {
 		reasons = append(reasons, "reasoning_effort")
 	}
-	if needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens; capabilities.ContextTokens > 0 &&
-		needed > capabilities.ContextTokens {
+	if !contextFits(r, in, capabilities) {
 		reasons = append(reasons, "context")
 	}
 	if capabilities.MaxOutputTokens > 0 && in.MaxOutputTokens > capabilities.MaxOutputTokens {
@@ -365,9 +364,33 @@ func (p *Pool) routeReasons(r Route, in policy.Input, states map[string]routeSta
 	return reasons
 }
 
-// contextMarginTokens is the margin for the system prompt and the chat
-// template that the selection context estimate must cover. It matches the
-// margin the local adapter adds to its own input estimate.
+// contextFits reports whether the order fits the context bound the route
+// declares. A provider whose context guard depends on the serialized payload
+// implements ContextSizer and is asked directly, so selection, precheck and
+// status use the same bound the adapter enforces before the wire. Providers
+// without a context guard keep the conservative byte estimate; that estimate
+// cannot be smaller than the raw text, but it is only a fallback.
+func contextFits(r Route, in policy.Input, capabilities provider.Capabilities) bool {
+	if capabilities.ContextTokens <= 0 {
+		return true
+	}
+	if sizer, ok := r.Provider.(provider.ContextSizer); ok {
+		need, bounded := sizer.ContextRequirement(provider.Request{
+			Task: in.Task, Context: in.Context, ModelID: r.Model,
+			MaxOutputTokens: in.MaxOutputTokens, Format: in.Format,
+			ReasoningEffort: in.ReasoningEffort,
+		})
+		if bounded {
+			return need <= capabilities.ContextTokens
+		}
+	}
+	needed := len(in.Task) + len(in.Context) + contextMarginTokens + in.MaxOutputTokens
+	return needed <= capabilities.ContextTokens
+}
+
+// contextMarginTokens is the fallback margin for the system prompt and the
+// chat template when a provider has no ContextSizer. It matches the margin the
+// local adapter adds to its own input estimate.
 const contextMarginTokens = 64
 
 // allStaleNegative reports whether every candidate's only state basis is a

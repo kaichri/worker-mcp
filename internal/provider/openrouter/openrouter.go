@@ -157,6 +157,20 @@ func (a *Adapter) Capabilities() provider.Capabilities {
 	return caps
 }
 
+// ContextRequirement mirrors the pre-wire context guard of Infer: serialized
+// payload plus the configured input overhead, output bound and reasoning
+// output bound. It lets the pool use the bound the adapter actually enforces.
+func (a *Adapter) ContextRequirement(req provider.Request) (int, bool) {
+	if a.cfg.ContextTokens <= 0 {
+		return 0, false
+	}
+	encoded, err := json.Marshal(a.payload(req))
+	if err != nil {
+		return 0, false
+	}
+	return len(encoded) + a.cfg.InputOverheadTokens + req.MaxOutputTokens + a.cfg.ReasoningOutputBound, true
+}
+
 // validReasoningEffort lists the effort levels OpenRouter accepts on the
 // reasoning parameter.
 func validReasoningEffort(effort string) bool {
@@ -488,10 +502,14 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(parsed.Choices) != 1 {
 		return failure(provider.CodeInvalidResponse, "provider", "expected exactly one choice")
 	}
+	if field := res.Usage.NegativeTokenField(); field != "" {
+		return failure(provider.CodeInvalidResponse, "engine",
+			"provider reported a negative "+field+" count")
+	}
 	// The reported output count must fit the smaller of the order limit and the
-	// confirmed route limit. A count over either bound, or a negative count, is
-	// a contract violation: the answer fails with its reported usage booked and
-	// is never presented as complete.
+	// confirmed route limit. A count over either bound is a contract violation:
+	// the answer fails with its reported usage booked and is never presented as
+	// complete.
 	if res.Usage.OutputTokens != nil {
 		limit := 0
 		if req.MaxOutputTokens > 0 {
@@ -499,10 +517,6 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		}
 		if a.cfg.MaxOutputTokens > 0 && (limit == 0 || a.cfg.MaxOutputTokens < limit) {
 			limit = a.cfg.MaxOutputTokens
-		}
-		if *res.Usage.OutputTokens < 0 {
-			return failure(provider.CodeInvalidResponse, "engine",
-				"provider reported a negative output token count")
 		}
 		if limit > 0 && *res.Usage.OutputTokens > int64(limit) {
 			return failure(provider.CodeInvalidResponse, "engine",

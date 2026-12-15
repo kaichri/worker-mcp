@@ -254,6 +254,18 @@ func (a *Adapter) Capabilities() provider.Capabilities {
 	return caps
 }
 
+// ContextRequirement mirrors the pre-wire context guard of Infer: it
+// serializes the same payload and adds the same template margin. It lets the
+// pool ask this route itself whether an order fits, instead of approximating
+// the serialized size from the raw task and context bytes.
+func (a *Adapter) ContextRequirement(req provider.Request) (int, bool) {
+	encoded, err := json.Marshal(a.payload(req, a.currentModel()))
+	if err != nil {
+		return 0, false
+	}
+	return len(encoded) + chatTemplateTokens + req.MaxOutputTokens, true
+}
+
 // Name is the provider name used in the ledger.
 func (a *Adapter) Name() string { return "local" }
 
@@ -580,11 +592,14 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 	if len(parsed.Choices) != 1 {
 		return failure(provider.CodeInvalidResponse, "engine", "expected exactly one choice")
 	}
+	if field := res.Usage.NegativeTokenField(); field != "" {
+		return failure(provider.CodeInvalidResponse, "engine",
+			"engine reported a negative "+field+" count")
+	}
 	// An engine that reports more output than the smaller of the order limit
-	// and the confirmed route limit allows has broken the declared contract, as
-	// has an engine that reports a negative count. The answer stays a failure
-	// with its reported tokens booked; the result is never presented as
-	// complete.
+	// and the confirmed route limit allows has broken the declared contract.
+	// The answer stays a failure with its reported tokens booked; the result is
+	// never presented as complete.
 	if res.Usage.OutputTokens != nil {
 		limit := 0
 		if req.MaxOutputTokens > 0 {
@@ -592,10 +607,6 @@ func (a *Adapter) Infer(ctx context.Context, req provider.Request) (provider.Res
 		}
 		if a.cfg.MaxOutputTokens > 0 && (limit == 0 || a.cfg.MaxOutputTokens < limit) {
 			limit = a.cfg.MaxOutputTokens
-		}
-		if *res.Usage.OutputTokens < 0 {
-			return failure(provider.CodeInvalidResponse, "engine",
-				"engine reported a negative output token count")
 		}
 		if limit > 0 && *res.Usage.OutputTokens > int64(limit) {
 			return failure(provider.CodeInvalidResponse, "engine",

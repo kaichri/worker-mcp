@@ -445,7 +445,7 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	result, inferErr := prov.Infer(orderCtx, req)
 	caps := provider.CapabilitiesOf(prov)
 	if inferErr == nil {
-		inferErr = outputContractViolation(caps, in, result)
+		inferErr = usageContractViolation(caps, in, result)
 	}
 	duration := s.elapsed(started)
 	if inferErr != nil {
@@ -453,6 +453,12 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 		code, scope, sent := provider.CodeInternal, "provider", true
 		if errors.As(inferErr, &perr) {
 			code, scope, sent = perr.Code, perr.Scope, perr.Sent
+		}
+		// A negative reported count or amount is not a consumption value. Drop
+		// it before it reaches the ledger or the answer, so an invalid report
+		// can never book a negative usage.
+		if perr != nil {
+			perr = sanitizeProviderError(perr)
 		}
 		state := ledger.StateHeld
 		if !sent {
@@ -679,16 +685,13 @@ func (s *Service) Execute(ctx context.Context, client string, raw json.RawMessag
 	return s.logAndReturn(client, in, route, prov.Name(), resp, started, code)
 }
 
-// outputContractViolation checks the output token count a provider reported
-// after the dispatch against the order limit and the route capability. A
-// reported count over either limit, or a negative count, is a contract
-// violation: it enters the failure path so the reported consumption is booked
-// and the answer is never presented as complete. A missing count is not a
+// usageContractViolation checks the usage a provider reported after the
+// dispatch. A negative count or amount is a contract violation, as is an output
+// token count over the order limit or the route capability. Any violation
+// enters the failure path so valid reported consumption is booked and the
+// answer is never presented as complete. A missing output count is not a
 // violation here; classifyResult keeps such an answer unconfirmed instead.
-func outputContractViolation(caps provider.Capabilities, in policy.Input, result provider.Result) error {
-	if result.Usage.OutputTokens == nil {
-		return nil
-	}
+func usageContractViolation(caps provider.Capabilities, in policy.Input, result provider.Result) error {
 	violation := &provider.Error{
 		Code:             provider.CodeInvalidResponse,
 		Scope:            "engine",
@@ -697,9 +700,21 @@ func outputContractViolation(caps provider.Capabilities, in policy.Input, result
 		FinishReason:     result.FinishReason,
 		Usage:            &result.Usage,
 	}
-	if *result.Usage.OutputTokens < 0 {
-		violation.Detail = "engine reported a negative output token count"
+	if field := result.Usage.NegativeTokenField(); field != "" {
+		violation.Detail = "engine reported a negative " + field + " count"
 		return violation
+	}
+	if result.Usage.CostNanoUSD != nil && *result.Usage.CostNanoUSD < 0 {
+		violation.Detail = "engine reported a negative cost"
+		return violation
+	}
+	if result.Usage.Credits != nil && result.Usage.Credits.Amount != nil &&
+		*result.Usage.Credits.Amount < 0 {
+		violation.Detail = "engine reported negative credits"
+		return violation
+	}
+	if result.Usage.OutputTokens == nil {
+		return nil
 	}
 	limit := in.MaxOutputTokens
 	if caps.MaxOutputTokens > 0 && (limit <= 0 || caps.MaxOutputTokens < limit) {
@@ -866,6 +881,45 @@ func perrFinishReason(perr *provider.Error) string {
 		return ""
 	}
 	return perr.FinishReason
+}
+
+// sanitizeProviderError copies a provider failure with a sanitized usage, so
+// invalid negative reports are dropped before settlement and before the answer
+// is rendered. The original error stays untouched for the provider layer.
+func sanitizeProviderError(perr *provider.Error) *provider.Error {
+	if perr == nil || perr.Usage == nil {
+		return perr
+	}
+	clean := *perr
+	usage := sanitizeUsage(perr.Usage)
+	clean.Usage = &usage
+	return &clean
+}
+
+// sanitizeUsage drops negative counts and amounts: they are not consumption
+// values and must never reduce a ledger sum. A dropped value stays unknown.
+func sanitizeUsage(u *provider.Usage) provider.Usage {
+	out := *u
+	if out.InputTokens != nil && *out.InputTokens < 0 {
+		out.InputTokens = nil
+	}
+	if out.OutputTokens != nil && *out.OutputTokens < 0 {
+		out.OutputTokens = nil
+	}
+	if out.ReasoningTokens != nil && *out.ReasoningTokens < 0 {
+		out.ReasoningTokens = nil
+	}
+	if out.CostNanoUSD != nil && *out.CostNanoUSD < 0 {
+		out.CostNanoUSD = nil
+	}
+	if out.Credits != nil {
+		credits := *out.Credits
+		if credits.Amount != nil && *credits.Amount < 0 {
+			credits.Amount = nil
+		}
+		out.Credits = &credits
+	}
+	return out
 }
 
 // reportedUSD returns the USD amount that a failed call still reported, or nil

@@ -87,6 +87,21 @@ type Usage struct {
 	Credits         *CreditUsage
 }
 
+// NegativeTokenField names the first token field that carries a negative
+// count, or the empty string. A negative count is never a valid consumption
+// and must not be presented as one.
+func (u Usage) NegativeTokenField() string {
+	switch {
+	case u.InputTokens != nil && *u.InputTokens < 0:
+		return "input_tokens"
+	case u.OutputTokens != nil && *u.OutputTokens < 0:
+		return "output_tokens"
+	case u.ReasoningTokens != nil && *u.ReasoningTokens < 0:
+		return "reasoning_tokens"
+	}
+	return ""
+}
+
 // ReportedReasoning accepts only a subset of a known total completion count.
 func ReportedReasoning(total *int64, details json.RawMessage) *int64 {
 	var breakdown struct {
@@ -162,6 +177,14 @@ type Provider interface {
 	Estimate(req Request) (Estimate, error)
 	Quota(ctx context.Context) (QuotaState, error)
 	Infer(ctx context.Context, req Request) (Result, error)
+}
+
+// ContextSizer is implemented by providers whose context guard depends on the
+// serialized request. ContextRequirement reports the token need of one order
+// and whether the route enforces a bounded context at all, so that selection,
+// precheck and status can use the same context bound the adapter enforces.
+type ContextSizer interface {
+	ContextRequirement(req Request) (tokens int, bounded bool)
 }
 
 // RouteInfo identifies the route an order was dispatched to. The model is the
