@@ -23,6 +23,26 @@ Jede Stufe benötigt einen eigenen dokumentierten Teststand. Alle Zahlen sind Vo
 | v0.1 · Netz | LAN- und WAN-Erreichbarkeit wie beim bestehenden CK MCP | Verbindliche Anforderung, keine optionale Erweiterung. [Netzabnahme](DEPLOYMENT.md) vollständig bestanden: Zugriff aus LAN und externem Netz über Port 443, gültiges HTTPS-Zertifikat, korrekte Authentifizierung, Ablehnung fehlender oder ungültiger Zugangsdaten, keine direkte externe Erreichbarkeit interner Ports, funktionierende NAT-Loopback-Lösung, Zugriff bei ausgeschaltetem Windows-PC, unveränderte Funktion des bestehenden CK MCP, unveränderte Budget- und Sicherheitsgrenzen. |
 | v0.1 · Nutzen | [A/B](docs/benchmarks/AB.md) | Keine relevante Verschlechterung der Ergebnisqualität und mindestens 20 % belegte tatsächliche Codex-Credit-Einsparung, Ziel 35 %, ambitioniertes Ziel 50 %; möglichst kein zusätzlicher manueller Aufwand; keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Ohne Nachweis keine wirtschaftliche Abnahme oder Ausweitung des Regelbetriebs. |
 
+## Aktiver Versionsplan ab v0.0.6
+
+**Stand 16.12.2026:** Das MVP v0.0.6 ist produktiv und veröffentlicht. Vorrang haben jetzt Betrieb, Codex-Erprobung und die tatsächliche Credit-Einsparung. Die folgenden Zwischenversionen sind ein bedarfsabhängiger Plan, keine Liefertermine oder Freigabe zur sofortigen Umsetzung. Die historischen Arbeitspakete und Nachweise weiter unten bleiben erhalten; bei abweichenden älteren Aussagen gilt der aktuelle Stand hier.
+
+| Version | Schwerpunkt | Geplanter Umfang und Abnahme |
+| --- | --- | --- |
+| v0.0.6 | Produktives MVP und Betrieb | Qwen/Basalt, GLM/Project Maya, automatischer Modellwechsel, OpenRouter/DeepInfra mit festem DeepSeek-1214-Pin, Cloud-Sperre und Kostenabrechnung produktiv geprüft. Offen: 24-h-Beobachtung, Codex-Live-Abnahme sobald Credits verfügbar, erste praktische Credit-Messung. Lokale Antworten sind formal `OUTPUT_UNCONFIRMED` und als Entwürfe zu prüfen. |
+| v0.0.7 | Bedienbarkeit | OpenRouter-Preset `@preset/worker-cloud` und sicherer Modellwechsel über CK MCP; bestehende Modell-, Capability-, Kosten- und Datenschutzprüfungen erhalten. Sichere Freischaltung der vorhandenen Verwaltungs-API für ChatGPT: Provider-Reihenfolge (lokal-first/cloud-first), einzelne oder alle Routen aktivieren/deaktivieren, Verbrauch und Historie. Precheck für ChatGPT und Codex. Keine administrativen Schreibrechte für Codex; reale OAuth-Grant-Trennung und typisierte NAS-Konfiguration vor Freischaltung nachweisen. |
+| v0.0.8 | Qualität und Effizienz | Lokale Abschlusssemantik (`OUTPUT_UNCONFIRMED`) nur anhand nachgewiesener Provider-Fähigkeiten verbessern; größere Output-Budgets und längere Client-Timeouts bedarfsgerecht qualifizieren; 32K/64K-Aufträge nur bei nachgewiesener Eignung von Route und Client prüfen. Delegationsaufwand anhand realer Nutzung reduzieren. |
+| v0.0.9 | Optionale Provider und Hardware | Qoder nur bei nachgewiesenem Nutzen und nach Behebung von W-P2-8 sowie Kontingent-, Egress-, Hardware- und Live-Qualifikation aktivieren. Zusätzliche lokale OpenAI-kompatible Endpunkte (Mac Studio M5 Ultra und DGX Spark) erst bei Verfügbarkeit und Bedarf integrieren; vorhandene Adapter nutzen. |
+| v0.1.0 | Produktions- und wirtschaftliche Abnahme | Bestehende v0.1-Abnahmekriterien für Betrieb, Netz, Restore, Sicherheit und Dogfooding erfüllen. Tatsächliche Codex-Credit-Einsparung mittels vergleichbarer A/B-Aufgaben belegen: mindestens 20 %, Ziel 35 %, ambitioniertes Ziel 50 %, ohne relevante Qualitätsverschlechterung. Delegationsquote ≥ 80 % und fachlich akzeptable Ergebnisse ≥ 90 % als angestrebte Messwerte; keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. |
+
+### Prioritäten und Feature-Freeze
+
+- Jetzt ausschließlich v0.0.6 produktiv nutzen, 24-h-Beobachtung und Codex-Live-Abnahme abschließen sowie erste wirtschaftliche Messungen durchführen. Persönliche Delegationsanweisungen zunächst nur in Codex anpassen; keine zusätzlichen AGENTS-Regeln oder Skills.
+- Befristete CK-Sicherheitsrisikoakzeptanz rechtzeitig überprüfen; Worker-Client-Tokens vor dem 12.01.2027 rotieren. Zwingende Sicherheits- und Betriebswartung bleibt zulässig.
+- Keine neue Funktionsversion beginnen, bevor praktische Erfahrungen und erste belastbare Messungen den nächsten Entwicklungsaufwand rechtfertigen. Preset und administrative Steuerung haben unter den optionalen Erweiterungen Vorrang.
+- Qoder bleibt deaktiviert und nachrangig; zusätzliche Hardware erst bei Verfügbarkeit. Keine neuen Master-Clients, keine generischen NAS-Adminrechte, keine weitere Architektur-Neugestaltung.
+- Jede Erweiterung separat freigeben, minimal implementieren und gezielt qualifizieren. Keine erneuten umfassenden Reviews ohne konkreten Anlass. Die Wirtschaftlichkeitsmessung beginnt bereits im Betrieb von v0.0.6 und wird nicht auf v0.1.0 verschoben.
+
 ## v0.0.6 · Verbindliche Erweiterung: Aktive Nutzung, Cloud, Verwaltung, Gesamtqualifikation
 
 **Befund vom 14.12.2026:** `worker_execute` ist über CK MCP in ChatGPT und Codex
