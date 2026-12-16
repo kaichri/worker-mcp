@@ -4,6 +4,79 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
+## v0.0.6 Endkandidat — freie Provider-Reihenfolge und Laufzeitsteuerung (Arbeitszweig, 16.12.2026)
+
+Nicht produktiv gesetzt; v0.0.5 bleibt produktiv. [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md);
+[Admin-Aktivierung](docs/reviews/V0_0_6_ADMIN_ACTIVATION_QUALIFICATION.md);
+[Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md);
+[Abschlussbericht](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
+Endkandidat Worker `919caec` (Image `sha256:e39c0aac…`, Config-Digest
+`sha256:f08c7960…`, Payload `2ae11011…`/98 Dateien, Dockerfile `05ea2026…`
+unverändert, Labels `revision=919caec…`, `version=git-919caec2b692`,
+`worker-mcp.ledger-downgrade=3-to-2`); CK unverändert `d455e6d`/`834087b4…`.
+Der bisherige Worker-Kandidat `ec4abac`/`ba361dbb…` ist überholt.
+
+**Freie Provider-Reihenfolge.** Die harte Lokal-vor-Cloud-Stufe in
+`SelectOrder`/`Suitability` ist entfernt; lokale, OpenRouter- und Qoder-Routen
+bilden eine Kandidatenliste, sortiert nach `PRIORITY` aufsteigend, `COST_RANK`
+aufsteigend, Qualität absteigend und Name. Im Loader gelten ohne explizite
+`WORKER_ROUTE_<NAME>_PRIORITY` die Standardprioritäten lokal 10, OpenRouter 20,
+Qoder 30; jede explizite Priorität überschreibt sie frei, Cloud-first ist reine
+Konfiguration. Cloud-Gates (`ENABLED=true` + `POOL=true`, `cloud_allowed=true`,
+explizite `data_class`), Budget/Kontingent, Capability-Filter, Blöcke und
+`operator_release` bleiben unverändert; höhere Priorität umgeht
+`cloud_allowed=false` nie. Je Auftrag genau eine Auswahl vor dem Dispatch; keine
+Ersatzinferenz, kein Retry und keine Doppelbuchung nach erfolgtem oder unklarem
+Dispatch. `Suitability`, Precheck und Execute nutzen denselben Kandidatenraum
+und dieselbe Sortierung.
+
+**Laufzeitsteuerung.** Über die bestehende Admin-API (keine neuen Tools) sind
+einzelne Routen zu deaktivieren/reaktivieren, alle Routen zu deaktivieren, aus
+vollständig deaktiviertem Zustand zu reaktivieren und beliebige Reihenfolgen
+inkl. Cloud-first zu setzen; dynamische Felder wirken ohne Neustart. Mit
+gesetztem, beschreibbarem `WORKER_CONFIG_FILE` sind Änderungen über Neustart
+persistent (`persisted:true`), sonst `persisted:false`. Bei allen Routen aus
+bleiben MCP/Status/Admin funktionsfähig; `worker_execute` endet vor dem Dispatch
+mit `NO_ELIGIBLE_MODEL`. Qoder bleibt im ersten Deployment aus; vorbestehendes
+W-P2-8 (Qoder-Probe `unavailable` im echten Prozess) ist dokumentierte
+Laufzeitgrenze, nicht Teil des Patches.
+
+**Tests und Scan.** `go test ./...`: 23 Pakete ok, 2 ohne Tests, 0 Fehler. Neue
+Pool-/Config-/Execute-Szenarien (Standard 10/20/30, OpenRouter→lokal→Qoder,
+Qoder→OpenRouter→lokal, Cloud-first, Cloud-Gate ohne `cloud_allowed`, alle
+Routen aus, Precheck/Execute-Konsistenz, kein Fallback/keine Doppelbuchung) sind
+grün. Linux-Race-Suite (voller kanonischer Export `919caec`, Docker
+`golang:1.27.5`, `--network none`): 23 Pakete ok, davon 2 ohne Tests;
+526 Top-Level- + 470 Subtest-Prüfungen bestanden, 0 Fehler,
+**0 Race-Warnungen** (47,36 s). Ungefilterter Trivy-Scan des neuen Images
+`e39c0aac…`: **0 Vulnerabilities / 0 Secrets**; CycloneDX-SBOM 38 Komponenten;
+Worker-Docker-Smoke 10/10. Der Docker-Downgrade-Test mit dem neuen Image ist
+bestanden (Schema 3→2, Backup/Integrität, v0.0.5 liest Schema 2, `held` Exit 1
+ohne Backup/Änderung); Ledger-/Downgrade-Code unverändert, 17/17-Proofs gelten
+weiter. Laufzeitqualifikation über den echten Worker-Prozess und die bestehende
+Admin-API: [Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md)
+— GREEN gegen `919caec` **23/23 Checks bestanden** (Exit 0, 8,6 s), RED gegen
+`136a9c9` **14/23 mit 9 erwarteten Rot-Checks**; Loopback-Stubs, zwei echte
+Neustarts, keine bezahlten Aufrufe.
+
+**Admin und Abgrenzung.** Die administrative Freischaltung (ChatGPT
+Admin-Read/Write, Codex nur Ausführung/Precheck) ist **vorbereitet, nicht
+ausgeführt**; Admin-Write bleibt aus; Konfigurationsweg für CK-Secret-Mounts/Env
+und OAuth-Admin-Grant-Fähigkeit des ChatGPT-Connectors sind offen. Keine
+Aufweichung der OAuth-/Sicherheitsgrenzen. **Reduzierte Lieferung:**
+Qoder-/OpenRouter-Live-Qualifikation und reale Codex-Credit-Einsparung sind
+nicht geliefert; v0.0.5 bleibt produktiv, Deployment und reale Abnahme stehen
+aus.
+
+**Dokumentationskorrekturen (Final-Review §3.2).** In [DEPLOYMENT.md](DEPLOYMENT.md)
+verbindlich zusammengeführt: H_w/H_prom_w ist Schema-2-Backup; fehlendes
+Downgrade-Label überspringt die Wandlung (nur abweichender Labelwert bricht ab);
+Backup prüft nur `sent`/`reserved` (separate lesende Ledger-Prüfung Pflicht);
+Stage-0-Abnahme über Exit 0 + `nas status`; Precheck im ersten Deployment
+`NOT_CONFIGURED`; Container-Labels erben vom Vorgänger; Evidenz-Staleness
+(`555b4192…`, 62-stelliger Hash, überholter Snapshot). Die AP-E-/AP-D-Berichte
+tragen klar markierte Addenda; die historischen Berichte bleiben erhalten.
+
 ## v0.0.6 Finale Remediation — Arbeitspaket E (Arbeitszweig, 16.12.2026)
 
 Nicht produktiv gesetzt; [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md).

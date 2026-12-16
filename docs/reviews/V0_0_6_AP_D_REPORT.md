@@ -465,3 +465,37 @@ im Abnahmeprotokoll festzuhalten:
 - Reale ChatGPT-/Codex-Identitätsgrenzen und reale Cloud-/Qoder-Laufzeit bleiben der späteren Deployment-Abnahme vorbehalten. Die nicht-blockierenden Befunde F1 (LOW, MCP-Bool-Coercion), O1 (INFO, inerte Refresh-Verengung) und D1 (Worker-first-Rollout) sind dokumentiert; sie ändern die AP-D-Bewertung nicht.
 
 **Keine Gesamtfreigabe für v0.0.6.** Der Gesamtrelease bleibt **NO-GO**; Arbeitspaket E ist nicht begonnen. Kein Push, kein Deployment, keine NAS-Arbeit, keine kostenpflichtigen Aufrufe. **STOP.**
+
+## 11 · Korrektur- und Addendum-Hinweis (16.12.2026, nach finalem Gesamtreview)
+
+**Klar markiertes Addendum; der historische Berichtstext oben bleibt als Stand vom 15.12.2026 erhalten.** Verbindliche Quelle ist der [finale Gesamtreview](V0_0_6_FINAL_RELEASE_REVIEW.md) §3.2/§3.5 sowie [DEPLOYMENT.md](../../DEPLOYMENT.md).
+
+1. **Precheck im ersten/Standard-Deployment `NOT_CONFIGURED`.** Die AP-D-Nachweise
+   (33-Toolsicht für normale Master-Grants, E2E-Matrizen, funktionierender
+   `worker_status`-Precheck) setzen einen gemounteten Precheck-Token
+   (`WORKER_MCP_PRECHECK_TOKEN_FILE`) bzw. eine separat aktivierte
+   Precheck-Konfiguration voraus. Im ersten Deployment ist **kein** Precheck-/
+   Admin-Token gemountet: `worker_status` ist sichtbar, liefert aber
+   `NOT_CONFIGURED`; der Precheck ist dort nicht funktional. Die AP-D-Aussagen
+   zur Scope-/Tool-Trennung und zu Admin-Write-Default bleiben gültig; die
+   Erwartung eines funktionierenden Prechecks gilt nur mit separat aktiviertem
+   Precheck. Die administrative Freischaltung (ChatGPT Admin-Read/Write, Codex
+   nur Ausführung/Precheck, Admin-Write aus) ist **vorbereitet, nicht
+   ausgeführt**; Konfigurationsweg für CK-Secret-Mounts/Env und
+   OAuth-Admin-Grant-Fähigkeit des ChatGPT-Connectors sind offen, B10 ist NO-GO
+   (siehe [Admin-Qualifikation](V0_0_6_ADMIN_ACTIVATION_QUALIFICATION.md)),
+   keine Aufweichung der OAuth-/Sicherheitsgrenzen.
+2. **Freie Provider-Reihenfolge statt fester Lokal-Vorrangstufe.** Mit dem
+   Endkandidaten `919caec` ist die harte Lokal-vor-Cloud-Stufe in
+   `SelectOrder`/`Suitability` entfernt; lokale, OpenRouter- und Qoder-Routen
+   bilden eine Kandidatenliste (Standard 10/20/30, Cloud-first rein
+   konfigurativ). Die AP-D-Schlussfolgerungen zum Cloud-Gate bleiben unverändert
+   gültig: Cloud nur mit `ENABLED=true` + `POOL=true` + `cloud_allowed=true` +
+   expliziter `data_class`, unabhängig von der Priorität; keine Ersatzinferenz
+   nach Dispatch.
+3. **Release-Stand.** Der im Bericht genannte Worker-Stand `46d19aa` bzw. der
+   frühere Kandidat `ec4abac`/`ba361dbb…` ist überholt; Endkandidat ist Worker
+   `919caec2b692ee27fc117ac7a9fde2d4ec030fdf` (Image `sha256:e39c0aac…`), CK
+   unverändert `d455e6d`/`834087b4…`. v0.0.5 bleibt produktiv; Deployment und
+   reale ChatGPT-/Codex-Abnahme stehen aus. Reale Cloud-/Qoder-Laufzeit und
+   reale Codex-Credit-Einsparung sind nicht geliefert (reduzierte Lieferung).

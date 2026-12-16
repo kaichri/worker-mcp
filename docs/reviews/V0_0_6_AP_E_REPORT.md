@@ -653,3 +653,82 @@ tatsächlich gebauten NAS-Images. Die 48 ungepatchten HIGH-Befunde sind
 ausdrücklich zur Betreiberentscheidung vorgelegt; eine Befundfreiheit besteht
 nicht. Arbeitspaket F wurde nicht begonnen. Kein Push, kein Deployment, keine
 NAS-Schreiboperation, keine kostenpflichtigen Aufrufe. **STOP.**
+
+## 11 · Korrektur- und Addendum-Hinweis (16.12.2026, nach finalem Gesamtreview)
+
+**Klar markiertes Addendum; der historische Berichtstext oben bleibt als Stand
+vom 16.12.2026 erhalten.** Verbindliche Quelle für die folgenden Korrekturen ist
+der [finale Gesamtreview](V0_0_6_FINAL_RELEASE_REVIEW.md) §3.2 sowie die
+zusammengeführte Fassung in [DEPLOYMENT.md](../../DEPLOYMENT.md) (Abschnitt
+„Verbindliche Korrekturen aus dem finalen Gesamtreview (§3.2)“). Wo der Text
+oben abweicht, gilt die Korrektur.
+
+1. **H_w/H_prom_w ist ein Schema-2-Backup, kein Schema-3-Backup.** Abschnitt 6.2
+   (Stage 1) nennt die Restore-Probe auf `H_w` „Schema 3“. Das Deploy-/Promote-
+   Backup `H_w` wird **vor** dem Worker-Switch erstellt und enthält Schema 2
+   (`07063f3`), keine `events`-Tabelle; Schema 3 entsteht erst mit dem Start des
+   v0.0.6-Workers. `H_w` daher als Schema-2-Backup prüfen (Integrität,
+   Zeilenzahlen, `held=0`, keine offenen Requests, OAuth-Signaturschlüssel).
+   Schema 3/Events auf einem frischen Backup **nach** Stage 1 oder auf dem
+   Kaltbackup des CK-Promote (`H_c`/`H_prom_c`) prüfen.
+2. **Fehlendes Downgrade-Label überspringt die Wandlung.** Abschnitt 6.1/6.2
+   legt nahe, ein fehlendes Label führe zum kontrollierten Abbruch. Tatsächlich
+   liefert `downgrade_worker_ledger` bei fehlendem Label `None`, und der
+   Rollback startet den Vorgänger **ohne Schema-3→2-Umwandlung**; nur ein
+   **anderer Labelwert** als `3-to-2` bricht ab. Bei einem v0.0.6-Container mit
+   Schema 3 wäre der Start von v0.0.5 auf Schema 3 ein Fehler. Vor jedem
+   Worker-Rollback das Label `worker-mcp.ledger-downgrade=3-to-2` am laufenden
+   Container per read-only `docker inspect`/Rettungszugang bestätigen; fehlt es,
+   kein CLI-Rollback ohne Rettungsplan.
+3. **Backup prüft nur `sent`/`reserved`, nicht `held`/`unresolved`.** Abschnitt
+   6.1 beschreibt die Backup-Prüfung als Prüfung „offener Worker-Aufträge“. Der
+   Backup-Launcher prüft SQLite-Integrität, OAuth-Signaturschlüssel und nur
+   `attempts.state IN ('sent','reserved')`; `held`, `unresolved` und
+   `in_progress` werden nicht abgelehnt. Eine **separate lesende
+   Ledger-Prüfung** (Backup-Snapshot/Restore-Kopie oder read-only
+   Volume-Zugang) ist Pflicht; Backup-Erfolg ist kein Nachweis.
+4. **Stage-0-Abnahme.** Abschnitt 6.2 erwartet Audit `admin-update started` +
+   `ok` und Sicherung `admin-update-*` über die CLI. Der Client leitet stdout in
+   eine root-Reportdatei um; `NAS_OPS_UPDATED` und der Backup-Name sind über die
+   CLI nicht sichtbar. Abnahme über Exit 0 + `nas status` (`artifacts` = acht
+   Soll-Hashes, `integrity`/`qualified` true, `pending: null`, unveränderte
+   Container/Generation); Audit und Backup über den Rettungszugang.
+   `nas update --check` verifiziert die Alt-Hashes nicht; das tut erst `update`
+   beim Apply.
+5. **Precheck im ersten Deployment `NOT_CONFIGURED`.** Abschnitt 6.2 nennt dies
+   bereits korrekt; verbindlich bleibt: ohne gemountetes
+   `WORKER_MCP_PRECHECK_TOKEN_FILE` ist `worker_status` sichtbar, liefert aber
+   `NOT_CONFIGURED`. Die AP-D-Erwartung eines funktionierenden Prechecks gilt
+   nur mit separat aktiviertem Precheck (B10, vorbereitet, nicht ausgeführt).
+6. **Container-Labels erben vom Vorgänger.** Abschnitt 4.3 ist korrekt: der neue
+   Container erbt die Labels des Vorgängers; maßgeblich sind Image-ID und
+   Image-Labels, das Downgrade-Label muss separat am Container bestätigt werden.
+7. **Evidenz-Staleness.** `APE_QUALIFICATION_REPORT.md` nennt noch das alte
+   CK-Image `555b4192…` (`07a1b7a`); final ist `834087b4…` (`d455e6d`).
+   `verify-summary.json` enthält einen 62-stelligen Dockerfile-Hash; korrekt ist
+   `3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e`. Der
+   Deployment-Snapshot ist teilweise überholt; die Deployment-`README.md` regelt
+   den Vorrang. Diese Punkte sind keine Code-Blocker, müssen aber vor
+   Verwendung als Freigabe-Evidenz bereinigt werden.
+8. **Neuer Endkandidat `919caec`.** Die Bild-/Payload-Angaben zu
+   `ec4abac`/`ba361dbb…` in diesem Bericht sind historisch. Endkandidat ist
+   Worker `919caec2b692ee27fc117ac7a9fde2d4ec030fdf` (Image
+   `sha256:e39c0aac…`, Config-Digest `f08c7960…`, Payload `2ae11011…`/98
+   Dateien); CK bleibt `d455e6d`/`834087b4…`. Mit `919caec` ist die freie
+   Provider-Reihenfolge umgesetzt (Standardprioritäten lokal 10, OpenRouter 20,
+   Qoder 30; Cloud-first rein konfigurativ; Cloud-Gates unverändert). Pläne mit
+   Ziel `ec4abac…` sind ungültig. Für den Endkandidaten belegt: Go-Suite
+   (23 Pakete ok, 2 ohne Tests, 0 Fehler), Linux-Race-Suite (23 Pakete ok,
+   davon 2 ohne Tests; 526 Top-Level + 470 Subtests bestanden, 0 Fehler,
+   0 Race-Warnungen), ungefilterter Trivy-Scan **0 Vulnerabilities /
+   0 Secrets** (SBOM 38 Komponenten), Worker-Docker-Smoke 10/10,
+   Docker-Downgrade-Test mit `e39c0aac…` bestanden (Schema 3→2, Backup/
+   Integrität, v0.0.5 liest Schema 2, `held` Exit 1 ohne Backup/Änderung;
+   Ledger-/Downgrade-Code unverändert, 17/17-Proofs gelten weiter).
+   Laufzeitqualifikation: [Provider-Order-Qualifikation](V0_0_6_PROVIDER_ORDER_QUALIFICATION.md)
+   (GREEN gegen `919caec` 23/23 Checks bestanden, RED gegen `136a9c9` 14/23 mit
+   9 erwarteten Rot-Checks; Loopback-Stubs, keine bezahlten Aufrufe); siehe auch
+   [DEPLOYMENT.md](../../DEPLOYMENT.md).
+9. **Reduzierte Lieferung.** Qoder-/OpenRouter-Live-Qualifikation und reale
+   Codex-Credit-Einsparung sind nicht geliefert; v0.0.5 bleibt produktiv, die
+   Betreiberfreigaben und die reale Abnahme stehen aus.
