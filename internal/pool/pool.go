@@ -3,10 +3,11 @@
 // and a snapshot of the pool state: route metadata, last availability probes
 // and the active ledger route blocks. Selection runs once, before inference:
 // after a dispatched or unclear order the pool never selects again and never
-// sends a second attempt. Suitable local routes always win; a cloud route is
-// considered only for an order that carries cloud_allowed and only when no
-// local route matches, which is an allowed pre-dispatch decision and not a
-// fallback.
+// sends a second attempt. Local, OpenRouter and Qoder routes are candidates in
+// one list, ordered by priority (lower wins), cost rank, quality and name. A
+// cloud route is considered only for an order that carries cloud_allowed and
+// an explicit data class, whatever its priority; that is an allowed
+// pre-dispatch decision and not a fallback.
 package pool
 
 import (
@@ -46,9 +47,9 @@ type Route struct {
 	// means the route is only reachable through dynamic selection.
 	Profile string
 	// Pool marks the route as a member of the dynamic default pool. A cloud
-	// pool route is considered only for orders with cloud_allowed and only
-	// when no local route matches; without that flag the selection stays
-	// cloud-free.
+	// pool route is considered only for orders with cloud_allowed and an
+	// explicit data class; without that authorization the selection stays
+	// cloud-free, whatever the route's priority is.
 	Pool bool
 	// Model is the configured primary model, used for ledger booking and for
 	// route blocks. An allowlist route may answer with another allowed model.
@@ -204,11 +205,13 @@ func defaultProbe(ctx context.Context, r Route) (provider.QuotaState, error) {
 // route passes the same eligibility filters as a dynamic candidate; otherwise
 // the order is refused with ErrNoRoute, exactly as the execute path would
 // refuse it. The default profile dynamically selects among the available pool
-// members. Local routes are preferred: a cloud pool route is a candidate only
-// for an order that carries cloud_allowed, and only when no local route
-// matches the order. There is no selection after a dispatch: execute runs
-// exactly one attempt, so a failed or unclear inference never falls back to
-// another route.
+// members. Local, OpenRouter and Qoder routes compete in one candidate list
+// ordered by priority (lower wins), cost rank, quality and name; the standard
+// priorities are local 10, OpenRouter 20 and Qoder 30. Priority never bypasses
+// the cloud gate: a cloud pool route is a candidate only for an order that
+// carries cloud_allowed and an explicit data class. There is no selection
+// after a dispatch: execute runs exactly one attempt, so a failed or unclear
+// inference never falls back to another route.
 func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provider, provider.RouteInfo, error) {
 	p.mu.RLock()
 	routeName, pinned := p.byProfile[in.Profile]
@@ -259,7 +262,8 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 			c := candidate{route: r, quality: qualityRank[r.Quality]}
 			if r.Provider.Cloud() {
 				// The order must explicitly authorize cloud before a cloud route
-				// becomes a candidate at all.
+				// becomes a candidate at all. A higher priority never unlocks
+				// an order without cloud_allowed and an explicit data class.
 				if in.CloudAllowed && in.DataClassExplicit {
 					cloud = append(cloud, c)
 				}
@@ -270,11 +274,12 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 		return local, cloud
 	}
 	local, cloud := collect()
-	// A stale negative state must not decide the local-versus-cloud tier: when
-	// the local tier rests entirely on stale-negative states and cloud
-	// candidates exist, verify the stale exclusions once before the decision.
-	// The probes are bounded pre-flight reads, and a recovered local route wins
-	// over cloud exactly as a freshly available one would.
+	// A stale negative state must not decide the order: when every local
+	// candidate rests on a stale-negative state and cloud candidates exist,
+	// verify the stale exclusions once before the decision. The probes are
+	// bounded pre-flight reads; they never override the configured priority,
+	// because the refreshed candidates are sorted by the same criteria as any
+	// other candidate.
 	localRouteNames := make([]Route, 0, len(local))
 	for _, c := range local {
 		localRouteNames = append(localRouteNames, c.route)
@@ -294,13 +299,10 @@ func (p *Pool) SelectOrder(ctx context.Context, in policy.Input) (provider.Provi
 			local, cloud = collect()
 		}
 	}
-	tier := local
-	if len(tier) == 0 {
-		// A cloud route is only an alternative when no suitable local route is
-		// available. That decision happens here, once, before any dispatch;
-		// there is no second selection after a failed order.
-		tier = cloud
-	}
+	// Local and cloud candidates compete in one list. The cloud gate already
+	// ran in collect(); priority, cost rank, quality and name alone decide the
+	// order here.
+	tier := append(local, cloud...)
 	if len(tier) == 0 {
 		return nil, provider.RouteInfo{}, ErrNoRoute
 	}
@@ -435,10 +437,13 @@ type Suitability struct {
 // The evaluation uses the same shared eligibility filter as the selection,
 // plus the pool membership for dynamic candidates, so that a disabled or
 // non-member route is visible with its reason instead of disappearing.
-// Selected marks the route the selection would pick; a pinned route is
-// selected only when it passes every filter, because the selection refuses it
-// otherwise. A stale negative state stays eligible: the per-order pre-flight
-// verifies it, exactly as the selection does.
+// Selected marks the route the selection would pick: all eligible pool routes,
+// local and cloud, compete in one list with the same priority, cost rank,
+// quality and name ordering as SelectOrder. A cloud route is eligible only
+// with cloud_allowed and an explicit data class; priority never unlocks it. A
+// pinned route is selected only when it passes every filter, because the
+// selection refuses it otherwise. A stale negative state stays eligible: the
+// per-order pre-flight verifies it, exactly as the selection does.
 func (p *Pool) Suitability(in policy.Input) []Suitability {
 	p.mu.RLock()
 	states := make(map[string]routeState, len(p.states))
@@ -455,7 +460,6 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		r   Route
 	}
 	suitable := make([]Suitability, 0, len(routes))
-	localEligible := 0
 	var tier []cand
 	now := p.cfg.Now()
 	for _, r := range routes {
@@ -499,25 +503,14 @@ func (p *Pool) Suitability(in policy.Input) []Suitability {
 		suitable = append(suitable, s)
 		if dynamic && s.Eligible {
 			tier = append(tier, cand{idx: len(suitable) - 1, r: r})
-			if !r.Provider.Cloud() {
-				localEligible++
-			}
 		}
 	}
 	if pinned {
 		return suitable
 	}
-	// A cloud candidate is only a tier alternative when no local candidate
-	// remains, exactly as in the dynamic selection.
-	if localEligible > 0 {
-		filtered := tier[:0]
-		for _, c := range tier {
-			if !c.r.Provider.Cloud() {
-				filtered = append(filtered, c)
-			}
-		}
-		tier = filtered
-	}
+	// All eligible pool routes are in one tier, exactly as in the dynamic
+	// selection. The cloud gate already ran through routeReasons; priority,
+	// cost rank, quality and name decide which route is selected.
 	if len(tier) > 0 {
 		sort.SliceStable(tier, func(i, j int) bool {
 			a, b := tier[i].r, tier[j].r

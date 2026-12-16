@@ -309,6 +309,58 @@ func TestRoutesModeDefaultsCloudRoutesToDisabled(t *testing.T) {
 	}
 }
 
+// TestRoutesModeStandardPriorities pins the standard provider order in the
+// loader: local 10, OpenRouter 20, Qoder 30 when no explicit priority is set.
+// Explicit PRIORITY values remain free and override the per-kind default, so
+// any provider order can be configured without touching code.
+func TestRoutesModeStandardPriorities(t *testing.T) {
+	e := localRouteEnv()
+	e["WORKER_ROUTES"] = "local, openrouter, qoder"
+	e["WORKER_ROUTE_LOCAL_BASE_URL"] = "http://127.0.0.1:8080/v1"
+	e["WORKER_ROUTE_LOCAL_MODEL"] = "basalt-1"
+	e["WORKER_ROUTE_LOCAL_CONTEXT_TOKENS"] = "262144"
+	e["WORKER_ROUTE_OPENROUTER_KIND"] = "openrouter"
+	e["WORKER_ROUTE_OPENROUTER_ENABLED"] = "false"
+	e["WORKER_ROUTE_QODER_KIND"] = "qoder"
+	e["WORKER_ROUTE_QODER_ENABLED"] = "false"
+
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Route{}
+	for _, r := range cfg.Routes {
+		byName[r.Name] = r
+	}
+	want := map[string]int{"local": 10, "openrouter": 20, "qoder": 30}
+	for name, priority := range want {
+		r, ok := byName[name]
+		if !ok {
+			t.Fatalf("route %q missing from %+v", name, cfg.Routes)
+		}
+		if r.Priority != priority {
+			t.Errorf("route %q default priority = %d, want %d", name, r.Priority, priority)
+		}
+	}
+
+	// Cloud-first and any other order are pure configuration: explicit
+	// priorities override the defaults in both directions.
+	e["WORKER_ROUTE_LOCAL_PRIORITY"] = "30"
+	e["WORKER_ROUTE_OPENROUTER_PRIORITY"] = "10"
+	e["WORKER_ROUTE_QODER_PRIORITY"] = "20"
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, r := range cfg.Routes {
+		got[r.Name] = r.Priority
+	}
+	if got["local"] != 30 || got["openrouter"] != 10 || got["qoder"] != 20 {
+		t.Fatalf("explicit priorities = %v, want local 30, openrouter 10, qoder 20", got)
+	}
+}
+
 // TestRoutesModeRejectsBadRouteNamesAndDuplicateEndpoints covers the route
 // table hygiene.
 func TestRoutesModeRejectsBadRouteNames(t *testing.T) {

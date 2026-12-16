@@ -56,6 +56,38 @@ func route(name, profile string, member bool, quality string, p provider.Provide
 	}
 }
 
+// routePriority builds a route with an explicit priority. The free provider
+// order tests use it to arrange the same three provider kinds in different
+// orders without changing anything else.
+func routePriority(name, profile string, member bool, quality string, priority int, p provider.Provider) pool.Route {
+	r := route(name, profile, member, quality, p)
+	r.Priority = priority
+	return r
+}
+
+// freeOrderRoutes builds one local, one OpenRouter and one Qoder route with
+// full capability contracts. The map carries the stubs by route name so that
+// every test can check that selection never called Infer.
+func freeOrderRoutes(priorities map[string]int) ([]pool.Route, map[string]*stub) {
+	caps := provider.Capabilities{
+		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
+		ContextTokens:    262144,
+		MaxOutputTokens:  4096,
+		ReasoningEfforts: []string{"low", "medium", "high"},
+	}
+	stubs := map[string]*stub{
+		"local":      {name: "local", caps: caps},
+		"openrouter": {name: "openrouter", cloud: true, caps: caps},
+		"qoder":      {name: "qoder", cloud: true, caps: caps},
+	}
+	routes := []pool.Route{
+		routePriority("local", "local", true, policy.QualityStandard, priorities["local"], stubs["local"]),
+		routePriority("openrouter", "openrouter", true, policy.QualityHigh, priorities["openrouter"], stubs["openrouter"]),
+		routePriority("qoder", "qoder", true, policy.QualityHigh, priorities["qoder"], stubs["qoder"]),
+	}
+	return routes, stubs
+}
+
 func order(minQuality, effort string) policy.Input {
 	in := policy.Input{
 		RequestID: "r-1", Profile: "default", MinQuality: minQuality,
@@ -291,36 +323,240 @@ func TestSelectNeverUsesUnreleasedCloudRoutes(t *testing.T) {
 	}
 }
 
-// TestSelectPrefersLocalBeforeCloud covers the tier rule: a suitable local
-// route always wins over an authorized cloud route, and a cloud route is only
-// considered for an order that carries cloud_allowed. The cloud decision is
-// part of the pre-dispatch selection; there is no fallback afterwards.
-func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
-	basalt := &stub{name: "basalt", caps: provider.Capabilities{
-		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
-		ContextTokens:    262144,
-		ReasoningEfforts: []string{"low", "high"},
-	}}
-	maya := &stub{name: "maya", caps: provider.Capabilities{
-		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
-		ContextTokens:    262144,
-		ReasoningEfforts: []string{"low", "high"},
-	}}
-	openrouter := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{
-		FinishReasons:    map[string]provider.FinishSemantics{"stop": provider.FinishDistinct},
-		ContextTokens:    262144,
-		ReasoningEfforts: []string{"low", "high"},
-	}}
-	quoder := &stub{name: "qoder", cloud: true, caps: provider.Capabilities{
-		MaxOutputTokens:  4096,
-		ReasoningEfforts: []string{"low", "medium", "high"},
-	}}
+// TestFreeProviderOrdering covers the free provider order: local, OpenRouter
+// and Qoder are candidates in one list, sorted only by priority, cost rank,
+// quality and name. The standard 10/20/30 order is local -> openrouter ->
+// qoder; the same routes can be arranged in any other order, including
+// cloud-first, and the next route takes over only before the dispatch when the
+// preferred route is not available.
+func TestFreeProviderOrdering(t *testing.T) {
+	cases := []struct {
+		name       string
+		priorities map[string]int
+		want       []string
+	}{
+		{
+			name:       "standard local openrouter qoder",
+			priorities: map[string]int{"local": 10, "openrouter": 20, "qoder": 30},
+			want:       []string{"local", "openrouter", "qoder"},
+		},
+		{
+			name:       "openrouter local qoder",
+			priorities: map[string]int{"openrouter": 10, "local": 20, "qoder": 30},
+			want:       []string{"openrouter", "local", "qoder"},
+		},
+		{
+			name:       "qoder openrouter local",
+			priorities: map[string]int{"qoder": 10, "openrouter": 20, "local": 30},
+			want:       []string{"qoder", "openrouter", "local"},
+		},
+		{
+			name:       "cloud-first openrouter before local",
+			priorities: map[string]int{"openrouter": 5, "local": 30, "qoder": 40},
+			want:       []string{"openrouter", "local", "qoder"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed := order(policy.QualityStandard, "")
+			allowed.CloudAllowed = true
+			allowed.DataClassExplicit = true
+			for step, want := range tc.want {
+				down := map[string]bool{}
+				for _, name := range tc.want[:step] {
+					down[name] = true
+				}
+				routes, stubs := freeOrderRoutes(tc.priorities)
+				pl, err := pool.New(pool.Config{
+					Routes:         routes,
+					DefaultProfile: "default",
+					Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
+						if down[r.Name] {
+							return provider.QuotaState{}, errors.New("host is off")
+						}
+						return provider.QuotaState{}, nil
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				pl.ProbeAll(context.Background())
+				prov, info, err := pl.SelectOrder(context.Background(), allowed)
+				if err != nil || info.Route != want {
+					t.Fatalf("step %d: selected %q (%v), want %q (err %v)", step, info.Route, prov, want, err)
+				}
+				if prov != stubs[want] {
+					t.Fatalf("step %d: provider mismatch for route %q", step, want)
+				}
+				for name, s := range stubs {
+					if s.InferCalls() != 0 {
+						t.Fatalf("step %d: selection called Infer on %s", step, name)
+					}
+				}
+			}
+			// With every route down the order is refused before any dispatch.
+			routes, stubs := freeOrderRoutes(tc.priorities)
+			pl, err := pool.New(pool.Config{
+				Routes:         routes,
+				DefaultProfile: "default",
+				Probe: func(context.Context, pool.Route) (provider.QuotaState, error) {
+					return provider.QuotaState{}, errors.New("down")
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl.ProbeAll(context.Background())
+			if _, _, err := pl.SelectOrder(context.Background(), allowed); !errors.Is(err, pool.ErrNoRoute) {
+				t.Fatalf("all routes down: err = %v, want ErrNoRoute", err)
+			}
+			for name, s := range stubs {
+				if s.InferCalls() != 0 {
+					t.Fatalf("all routes down: Infer called on %s", name)
+				}
+			}
+		})
+	}
+}
+
+// TestCloudFirstNeverBypassesCloudGate covers the decisive safety rule for a
+// higher cloud priority: a cloud route is still a candidate only when the
+// order carries cloud_allowed and an explicit data class. Without both the
+// selection stays local or refuses; priority numbers never unlock cloud.
+func TestCloudFirstNeverBypassesCloudGate(t *testing.T) {
+	priorities := map[string]int{"openrouter": 10, "qoder": 20, "local": 30}
+	routes, stubs := freeOrderRoutes(priorities)
+	pl, err := pool.New(pool.Config{
+		Routes:         routes,
+		DefaultProfile: "default",
+		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+
+	// Without cloud_allowed the local route wins although both cloud routes
+	// have a higher priority.
+	noCloud := order(policy.QualityStandard, "")
+	prov, info, err := pl.SelectOrder(context.Background(), noCloud)
+	if err != nil || info.Route != "local" || prov != stubs["local"] {
+		t.Fatalf("cloud-first without cloud_allowed selected %q (%v, err %v)", info.Route, prov, err)
+	}
+	// cloud_allowed without an explicit data class also stays local.
+	implicit := order(policy.QualityStandard, "")
+	implicit.CloudAllowed = true
+	implicit.DataClassExplicit = false
+	if _, info, err := pl.SelectOrder(context.Background(), implicit); err != nil || info.Route != "local" {
+		t.Fatalf("cloud-first without explicit data class selected %q (err %v)", info.Route, err)
+	}
+	// Suitability reports every cloud route as ineligible for that order.
+	for _, s := range pl.Suitability(noCloud) {
+		if s.Cloud && (s.Eligible || s.Selected) {
+			t.Fatalf("cloud route %q eligible without cloud_allowed: %+v", s.Route, s)
+		}
+	}
+	// The local route is down: without cloud_allowed the order is refused
+	// instead of falling into the higher-priority cloud tier.
+	downLocal, _ := freeOrderRoutes(priorities)
+	plDown, err := pool.New(pool.Config{
+		Routes:         downLocal,
+		DefaultProfile: "default",
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
+			if r.Name == "local" {
+				return provider.QuotaState{}, errors.New("host is off")
+			}
+			return provider.QuotaState{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plDown.ProbeAll(context.Background())
+	if _, _, err := plDown.SelectOrder(context.Background(), noCloud); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("local down, no cloud_allowed: err = %v, want ErrNoRoute", err)
+	}
+	// With cloud_allowed and an explicit data class the cloud-first order is
+	// real: openrouter (10) beats qoder (20) and local (30).
+	allowed := noCloud
+	allowed.CloudAllowed = true
+	allowed.DataClassExplicit = true
+	if prov, info, err := plDown.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("cloud-first allowed selected %q (%v, err %v)", info.Route, prov, err)
+	}
+}
+
+// TestFreeOrderPreservesSecondarySortCriteria keeps the tie-breakers behind
+// the priority: cost rank first, then quality, then the deterministic name.
+func TestFreeOrderPreservesSecondarySortCriteria(t *testing.T) {
+	healthy := func(context.Context, pool.Route) (provider.QuotaState, error) {
+		return provider.QuotaState{}, nil
+	}
+	build := func(t *testing.T, routes []pool.Route) *pool.Pool {
+		t.Helper()
+		pl, err := pool.New(pool.Config{Routes: routes, DefaultProfile: "default", Probe: healthy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl.ProbeAll(context.Background())
+		return pl
+	}
+	pick := func(t *testing.T, pl *pool.Pool) string {
+		t.Helper()
+		_, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Route
+	}
+
+	// Same priority: the lower cost rank wins even over a higher quality.
+	pl := build(t, []pool.Route{
+		func() pool.Route {
+			r := routePriority("expensive", "expensive", true, policy.QualityHigh, 10, &stub{name: "expensive"})
+			r.CostRank = 2
+			return r
+		}(),
+		func() pool.Route {
+			r := routePriority("cheap", "cheap", true, policy.QualityStandard, 10, &stub{name: "cheap"})
+			r.CostRank = 1
+			return r
+		}(),
+	})
+	if got := pick(t, pl); got != "cheap" {
+		t.Fatalf("cost rank tie-break selected %q, want cheap", got)
+	}
+
+	// Same priority and cost rank: the higher quality wins.
+	pl = build(t, []pool.Route{
+		routePriority("standard", "standard", true, policy.QualityStandard, 10, &stub{name: "standard"}),
+		routePriority("high", "high", true, policy.QualityHigh, 10, &stub{name: "high"}),
+	})
+	if got := pick(t, pl); got != "high" {
+		t.Fatalf("quality tie-break selected %q, want high", got)
+	}
+
+	// Same priority, cost rank and quality: the name is the deterministic
+	// final tie-breaker.
+	pl = build(t, []pool.Route{
+		routePriority("beta", "beta", true, policy.QualityStandard, 10, &stub{name: "beta"}),
+		routePriority("alpha", "alpha", true, policy.QualityStandard, 10, &stub{name: "alpha"}),
+	})
+	if got := pick(t, pl); got != "alpha" {
+		t.Fatalf("name tie-break selected %q, want alpha", got)
+	}
+}
+
+// TestNoPoolMemberRefusesWithoutSending covers a fully disabled pool: routes
+// that are configured but not pool members never become candidates, and the
+// order is refused before any dispatch.
+func TestNoPoolMemberRefusesWithoutSending(t *testing.T) {
+	local := &stub{name: "local", caps: provider.Capabilities{ContextTokens: 262144}}
+	cloud := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{ContextTokens: 262144}}
 	pl, err := pool.New(pool.Config{
 		Routes: []pool.Route{
-			route("basalt", "basalt", true, policy.QualityStandard, basalt),
-			route("maya", "maya", true, policy.QualityStandard, maya),
-			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
-			route("qoder", "qoder", true, policy.QualityHigh, quoder),
+			routePriority("local", "local", false, policy.QualityStandard, 10, local),
+			routePriority("openrouter", "openrouter", false, policy.QualityHigh, 20, cloud),
 		},
 		DefaultProfile: "default",
 		Probe:          func(context.Context, pool.Route) (provider.QuotaState, error) { return provider.QuotaState{}, nil },
@@ -328,58 +564,95 @@ func TestSelectPrefersLocalBeforeCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Basalt is available: the default order stays on it even though the cloud
-	// routes claim a higher quality and the order allows cloud.
-	if _, info, err := pl.SelectOrder(context.Background(), order(policy.QualityStandard, "")); err != nil || info.Route != "basalt" {
-		t.Fatalf("a suitable local route must win over cloud: %v, %v", info, err)
-	}
-	// The local PC is off: with cloud_allowed the released cloud routes are the
-	// alternative, decided by priority and cost rank.
-	plLocal, err := pool.New(pool.Config{
-		Routes: []pool.Route{
-			route("basalt", "basalt", true, policy.QualityStandard, &downStub{&stub{}}),
-			route("maya", "maya", true, policy.QualityStandard, &downStub{&stub{}}),
-			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
-			route("qoder", "qoder", true, policy.QualityHigh, quoder),
-		},
-		DefaultProfile: "default",
-		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
-			if r.Provider.Cloud() {
-				return provider.QuotaState{}, nil
-			}
-			return provider.QuotaState{}, errors.New("host is off")
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	plLocal.ProbeAll(context.Background())
+	pl.ProbeAll(context.Background())
 	allowed := order(policy.QualityStandard, "")
 	allowed.CloudAllowed = true
-	if _, info, err := plLocal.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
-		t.Fatalf("the released cloud routes were not considered without a local route: %v, %v", info, err)
+	if _, _, err := pl.SelectOrder(context.Background(), allowed); !errors.Is(err, pool.ErrNoRoute) {
+		t.Fatalf("fully disabled pool: err = %v, want ErrNoRoute", err)
 	}
-	// The same pool without cloud_allowed stays cloud-free and refuses.
-	if _, _, err := plLocal.SelectOrder(context.Background(), order(policy.QualityStandard, "")); !errors.Is(err, pool.ErrNoRoute) {
-		t.Fatalf("an order without cloud_allowed reached a cloud route: err = %v", err)
+	for _, s := range pl.Suitability(allowed) {
+		if s.Eligible || s.Selected {
+			t.Fatalf("route %q eligible although it is not a pool member: %+v", s.Route, s)
+		}
 	}
-	// Cloud routes also stay candidates only after the filters: an effort the
-	// qoder route does not claim and the local routes are gone leaves no route.
-	unknownEffort := order(policy.QualityStandard, "ultra")
-	unknownEffort.CloudAllowed = true
-	if _, _, err := plLocal.SelectOrder(context.Background(), unknownEffort); !errors.Is(err, pool.ErrNoRoute) {
-		t.Fatalf("a cloud route without the claimed effort was selected: err = %v", err)
+	if local.InferCalls() != 0 || cloud.InferCalls() != 0 {
+		t.Fatalf("a fully disabled pool sent an inference call")
 	}
-	// A min_quality above the local tier is refused as long as cloud stays
-	// unauthorized, even though the released cloud routes claim high quality.
-	if _, _, err := plLocal.SelectOrder(context.Background(), order(policy.QualityHigh, "")); !errors.Is(err, pool.ErrNoRoute) {
-		t.Fatalf("min_quality above the local tier must not fall through to cloud: err = %v", err)
+}
+
+// TestSuitabilitySelectionAgreementAcrossFreeOrders keeps the precheck/status
+// view and the actual selection in agreement under every configured order:
+// whatever Suitability marks as selected is the route SelectOrder returns,
+// including cloud-first and cloud_allowed=false.
+func TestSuitabilitySelectionAgreementAcrossFreeOrders(t *testing.T) {
+	standard := map[string]int{"local": 10, "openrouter": 20, "qoder": 30}
+	cloudFirst := map[string]int{"openrouter": 10, "qoder": 20, "local": 30}
+	qoderFirst := map[string]int{"qoder": 10, "openrouter": 20, "local": 30}
+	cases := []struct {
+		name       string
+		priorities map[string]int
+		down       []string
+		cloud      bool
+		want       string
+	}{
+		{"standard local first", standard, nil, true, "local"},
+		{"standard local down openrouter", standard, []string{"local"}, true, "openrouter"},
+		{"standard two down qoder", standard, []string{"local", "openrouter"}, true, "qoder"},
+		{"openrouter first", cloudFirst, nil, true, "openrouter"},
+		{"openrouter first openrouter down qoder", cloudFirst, []string{"openrouter"}, true, "qoder"},
+		{"openrouter first cloud down local", cloudFirst, []string{"openrouter", "qoder"}, true, "local"},
+		{"qoder first", qoderFirst, nil, true, "qoder"},
+		{"cloud-first without cloud_allowed stays local", cloudFirst, nil, false, "local"},
+		{"cloud-first without cloud_allowed local down refuses", cloudFirst, []string{"local"}, false, ""},
 	}
-	// With cloud_allowed the same order is served by the high cloud routes.
-	allowedHigh := allowed
-	allowedHigh.MinQuality = policy.QualityHigh
-	if _, info, err := plLocal.SelectOrder(context.Background(), allowedHigh); err != nil || info.Route != "openrouter" {
-		t.Fatalf("min_quality high with cloud_allowed: %v, %v", info, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			down := map[string]bool{}
+			for _, name := range tc.down {
+				down[name] = true
+			}
+			routes, _ := freeOrderRoutes(tc.priorities)
+			pl, err := pool.New(pool.Config{
+				Routes:         routes,
+				DefaultProfile: "default",
+				Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
+					if down[r.Name] {
+						return provider.QuotaState{}, errors.New("host is off")
+					}
+					return provider.QuotaState{}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl.ProbeAll(context.Background())
+			in := order(policy.QualityStandard, "")
+			in.CloudAllowed = tc.cloud
+			in.DataClassExplicit = true
+
+			var claimed []string
+			for _, s := range pl.Suitability(in) {
+				if s.Selected {
+					claimed = append(claimed, s.Route)
+				}
+			}
+			_, info, err := pl.SelectOrder(context.Background(), in)
+			if tc.want == "" {
+				if !errors.Is(err, pool.ErrNoRoute) {
+					t.Fatalf("selection = %q (err %v), want ErrNoRoute", info.Route, err)
+				}
+				if len(claimed) != 0 {
+					t.Fatalf("selection found nothing but suitability claimed %v", claimed)
+				}
+				return
+			}
+			if err != nil || info.Route != tc.want {
+				t.Fatalf("selection = %q (err %v), want %q", info.Route, err, tc.want)
+			}
+			if len(claimed) != 1 || claimed[0] != tc.want {
+				t.Fatalf("suitability claimed %v, selection chose %q", claimed, tc.want)
+			}
+		})
 	}
 }
 
@@ -404,8 +677,8 @@ func TestStaleNegativeStateIsVerifiedBeforeCloudFallback(t *testing.T) {
 	localDown := true
 	pl, err := pool.New(pool.Config{
 		Routes: []pool.Route{
-			route("basalt", "basalt", true, policy.QualityStandard, basalt),
-			route("openrouter", "openrouter", true, policy.QualityHigh, openrouter),
+			routePriority("basalt", "basalt", true, policy.QualityStandard, 10, basalt),
+			routePriority("openrouter", "openrouter", true, policy.QualityHigh, 20, openrouter),
 		},
 		DefaultProfile: "default",
 		StaleAfter:     50 * time.Millisecond,
@@ -473,6 +746,75 @@ func TestStaleNegativeStateIsVerifiedBeforeCloudFallback(t *testing.T) {
 		if item.Route == "basalt" && (!item.Stale || !item.Available) {
 			t.Fatalf("stale available route not marked: %+v", item)
 		}
+	}
+}
+
+// TestStaleProbeDoesNotOverridePriority proves the boundary of the stale
+// pre-probe: it may verify a stale negative route before the decision, but it
+// never changes the configured order. A cloud-first order keeps selecting the
+// cloud route even when the probe recovers the lower-priority local route.
+func TestStaleProbeDoesNotOverridePriority(t *testing.T) {
+	local := &stub{name: "local", caps: provider.Capabilities{ContextTokens: 262144}}
+	cloud := &stub{name: "openrouter", cloud: true, caps: provider.Capabilities{ContextTokens: 262144}}
+	base := time.Now()
+	offset := time.Duration(0)
+	now := func() time.Time { return base.Add(offset) }
+	probeCalls := 0
+	localDown := true
+	pl, err := pool.New(pool.Config{
+		Routes: []pool.Route{
+			routePriority("openrouter", "openrouter", true, policy.QualityHigh, 10, cloud),
+			routePriority("local", "local", true, policy.QualityStandard, 30, local),
+		},
+		DefaultProfile: "default",
+		StaleAfter:     50 * time.Millisecond,
+		Now:            now,
+		Probe: func(_ context.Context, r pool.Route) (provider.QuotaState, error) {
+			if r.Provider.Cloud() {
+				return provider.QuotaState{}, nil
+			}
+			probeCalls++
+			if localDown {
+				return provider.QuotaState{}, errors.New("host is off")
+			}
+			return provider.QuotaState{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl.ProbeAll(context.Background())
+	allowed := order(policy.QualityStandard, "")
+	allowed.CloudAllowed = true
+
+	// Fresh negative local state: the cloud-first route wins and the local
+	// route is not probed again.
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("fresh negative local state selected %q (err %v), want openrouter", info.Route, err)
+	}
+	if probeCalls != 1 {
+		t.Fatalf("fresh negative local state was probed again: %d calls", probeCalls)
+	}
+
+	// Stale negative local state, still down: the pre-probe runs once and the
+	// cloud-first route remains the selection.
+	offset = 100 * time.Millisecond
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("stale negative local state selected %q (err %v), want openrouter", info.Route, err)
+	}
+	if probeCalls != 2 {
+		t.Fatalf("stale negative local state was not verified: %d calls", probeCalls)
+	}
+
+	// The probe recovers the local route, but the configured priority still
+	// decides: openrouter (10) stays ahead of local (30).
+	localDown = false
+	offset = 200 * time.Millisecond
+	if _, info, err := pl.SelectOrder(context.Background(), allowed); err != nil || info.Route != "openrouter" {
+		t.Fatalf("a recovered lower-priority local route overrode the priority: %q (err %v)", info.Route, err)
+	}
+	if probeCalls != 3 {
+		t.Fatalf("stale negative local state was not verified: %d calls", probeCalls)
 	}
 }
 

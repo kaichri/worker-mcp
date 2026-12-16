@@ -55,9 +55,11 @@ type Config struct {
 
 // Route is one configured inference route of the multi-route mode. Every
 // enabled route gets a pinned profile with its own name; the default profile
-// dynamically selects among the routes that are pool members. A cloud route
-// participates in that selection only for orders with cloud_allowed and only
-// when no local route matches.
+// dynamically selects among the routes that are pool members. Local,
+// OpenRouter and Qoder routes compete in one list; the standard priorities are
+// local 10, OpenRouter 20 and Qoder 30, and every explicit PRIORITY overrides
+// them. A cloud route participates in that selection only for orders with
+// cloud_allowed and an explicit data class; priority never bypasses that gate.
 type Route struct {
 	Name     string
 	Kind     string
@@ -533,9 +535,11 @@ func validEffort(effort string) bool {
 
 // loadRoutes parses the multi-route configuration. Every enabled route gets a
 // pinned profile named after the route; the default profile becomes the
-// dynamic pool profile. Cloud routes are disabled by default: enabling one is
-// the explicit operator release. The dynamic selection stays cloud-free unless
-// the order itself carries cloud_allowed.
+// dynamic pool profile. Local, OpenRouter and Qoder routes all join one
+// candidate list; without an explicit PRIORITY the standard order is local 10,
+// OpenRouter 20 and Qoder 30. Cloud routes are disabled by default: enabling
+// one is the explicit operator release. The dynamic selection stays cloud-free
+// unless the order itself carries cloud_allowed and an explicit data class.
 func loadRoutes(get func(string) string, names []string, lim policy.Limits, monthCredits int64,
 	profile policy.Profile, errs *[]string) ([]Route, policy.Profile) {
 	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Sprintf(format, args...)) }
@@ -593,7 +597,7 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 			bad("%sQUALITY must be low, standard or high", prefix)
 			r.Quality = policy.QualityStandard
 		}
-		if v, ok := integer(get, prefix+"PRIORITY", 100, errs); ok {
+		if v, ok := integer(get, prefix+"PRIORITY", defaultRoutePriority(r.Kind), errs); ok {
 			r.Priority = int(v)
 		}
 		if v, ok := integer(get, prefix+"COST_RANK", 0, errs); ok {
@@ -700,6 +704,23 @@ func loadRoutes(get func(string) string, names []string, lim policy.Limits, mont
 	sort.Strings(efforts)
 	profile.ReasoningEfforts = efforts
 	return routes, profile
+}
+
+// defaultRoutePriority is the standard provider order of a route kind: local
+// 10, OpenRouter 20, Qoder 30. Every explicit WORKER_ROUTE_<NAME>_PRIORITY
+// overrides it, so the complete provider order is a configuration decision;
+// the priority never changes the cloud authorization gate. Unknown kinds use
+// 100 and are rejected by the loader below.
+func defaultRoutePriority(kind string) int64 {
+	switch kind {
+	case RouteKindLocal:
+		return 10
+	case RouteKindOpenRouter:
+		return 20
+	case RouteKindQoder:
+		return 30
+	}
+	return 100
 }
 
 func loadTokens(get func(string) string) ([]auth.Entry, error) {

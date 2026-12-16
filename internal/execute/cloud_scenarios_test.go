@@ -19,11 +19,12 @@ import (
 )
 
 // The cloud scenarios cover the dynamic selection of phase 2 end to end: the
-// local tier wins whenever it is suitable, a released cloud route serves only
-// orders that authorize cloud and carry a permitted data class, and after one
-// dispatched order there is no second attempt, no fallback and no double
-// booking. Every provider call that a scenario does not expect fails the test
-// through the call counters.
+// configured priority and cost rank decide across local and cloud routes (the
+// standard order is local 10, OpenRouter 20, Qoder 30), a released cloud route
+// serves only orders that authorize cloud and carry a permitted data class,
+// and after one dispatched order there is no second attempt, no fallback and
+// no double booking. Every provider call that a scenario does not expect
+// fails the test through the call counters.
 
 const (
 	cloudBound  = int64(5_000_000)
@@ -209,12 +210,13 @@ func qoderExhaustedBehavior() mock.Behavior {
 	return b
 }
 
-// TestScenarioBasaltAvailableServesLocally is the first qualification case: an
-// available local engine serves every order, with and without cloud_allowed.
+// TestScenarioBasaltAvailableServesLocally is the first qualification case: in
+// the standard order (local 10, OpenRouter 20) an available local engine
+// serves every order, with and without cloud_allowed.
 func TestScenarioBasaltAvailableServesLocally(t *testing.T) {
 	f := newScenario(t, testMonth, []pool.Route{
-		localRoute("basalt", policy.QualityStandard, 100, 0, localBehavior()),
-		cloudRoute("openrouter", policy.QualityHigh, 10, 0, openRouterBehavior()),
+		localRoute("basalt", policy.QualityStandard, 10, 0, localBehavior()),
+		cloudRoute("openrouter", policy.QualityHigh, 20, 0, openRouterBehavior()),
 	}).probeAll()
 
 	resp := f.run(t, localOrder("r-basalt-1", "draft"))
@@ -409,8 +411,8 @@ func TestScenarioTimeoutAndUnclearDispatch(t *testing.T) {
 		return b
 	}
 	f := newScenario(t, testMonth, []pool.Route{
-		localRoute("basalt", policy.QualityStandard, 100, 0, timeoutBehavior()),
-		cloudRoute("openrouter", policy.QualityHigh, 10, 0, openRouterBehavior()),
+		localRoute("basalt", policy.QualityStandard, 10, 0, timeoutBehavior()),
+		cloudRoute("openrouter", policy.QualityHigh, 20, 0, openRouterBehavior()),
 	}).probeAll()
 
 	raw := cloudOrder("r-timeout-1", "draft")
