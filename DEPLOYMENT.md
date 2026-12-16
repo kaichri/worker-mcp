@@ -10,7 +10,47 @@ Im beauftragten Umfang sind Status, Diagnose, Inventar und Planung lesend zuläs
 
 Der Agent ruft die CLI direkt mit Python auf. Für die Leseoperationen gelten `status`, `diagnose <Dienst>`, `profiles <Dienst>` und `backups <Dienst>`. Für `build`, `deploy`, `configure`, `backup`, `restore` und `rollback` gilt einheitlich `plan <Aktion> <Dienst> [--target <Ziel>]`, nach Zustimmung `apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>`. Restore rekonstruiert eine getrennte private Kopie. Ein Produktivdatenwechsel erfordert einen eigenen Abgleich. Ältere Anweisungen zur manuellen NAS-Verwaltung dienen nur der administrativen Wiederherstellung.
 
-## Aktueller Produktionsstand und Endkandidaten v0.0.6 (lesend, 16.12.2026)
+## Produktivstand v0.0.6 (16.12.2026)
+
+**v0.0.6 ist produktiv gesetzt und minimal abgenommen.** Die Umschaltung erfolgte
+über die zentrale NAS-Verwaltung nach ausdrücklicher Betreiberfreigabe; jede
+Schreibaktion war hashgebunden. Keine Implementierungsänderung, kein weiterer
+Review und keine zusätzlichen Inferenztests nach der Abnahme.
+
+| Dienst | Aktiver Container | Aktives NAS-Image | Revision | Zustand |
+| --- | --- | --- | --- | --- |
+| Worker MCP | `c865f71a89ff209d7e1e095fd5e8a89704b4e85261bdef4c929edcd4c0d7abd6` | `sha256:4327f31eb2afc008c2956a74b4dde701461ea25c6bdf157186e4bc49934f8d49` | `919caec2b692ee27fc117ac7a9fde2d4ec030fdf` | healthy, 0 Restarts, 0 OOM, `mounts_match=true`; Vorgänger `3d864f56c7a1…` (v0.0.5-Image mit Routen-Env) |
+| CK MCP | `60e03cc9b56bbf5ba9e0053a5891304fd42612a389c400ce8508344faac99132` | `sha256:b36e313aafa68cce4373999b9a9862a54e97adbd904ba4cc5a8ca0fc022c9c7a` | `d455e6da4fb8ccba0e4b5f09e9e31fcf1001692e` | healthy, 0 Restarts, OAuth `[401,200,200]`; Vorgänger `b849b41b83e0…` (v0.0.5-Image `b5701f14…`) |
+| OpenClaw | `4aad0d7f5c50c576f91c2d776095a5d701a82d34db7815a374ccc08519e1a894` | `sha256:27b4542156d3701cbfd013c538ec2548545973c13cc714144350ae80125d425c` | unverändert | healthy, 0 Restarts, `mounts_match=true` |
+
+**NAS-Verwaltung.** Update `b08c55796ab2cf1ea634c84feffdf8d7642d2425fab80a306cc0c8cb67e6cc5b`
+(145.468 B, CK-Commit `d5ada50`) wurde angewandt; `integrity/qualified=true`,
+`pending=null`, Generation 11. Die acht installierten Artefakthashes sind über
+`nas status` ausweisbar. Das Update ergänzt die Worker-Routen-Konfiguration
+(`WORKER_ROUTES`, `WORKER_ROUTE_*`, Budgets, `WORKER_CONFIG_FILE`,
+`WORKER_PROFILE_QUALITY=""`), den Routen-`model_probe`, nicht-geheime
+Diagnosefelder (`configuration`, `openrouter_key`, `ledger`) sowie den
+read-only `nas export-image` für Scan/SBOM/Label-Nachweis. Tests: 95 passed.
+
+**Deployment- und Sicherungsnachweise.**
+
+- Admin-Update `b08c5579…`; Worker-Backup/ Restore-Probe Schema 2 `5d636a29…`/`dc5cbc09…`.
+- Routen-Konfiguration `cf9c66a0…` (zunächst auf v0.0.5 angewandt; Routen-Env dort inert; Rollback-Ziel bleibt v0.0.5).
+- Worker-Build `b179d9ed…` → Image `4327f31e…`; Promote mit Kaltbackup `85f39190…`; danach Schema-3-Backup `e2045806…` und Restore-Probe `0000aac0…`.
+- CK-Build `bcc0e868…` → Image `b36e313a…`; Promote mit Kaltbackup `2ed8ee30…` (Schema 3).
+- Ungefilterte Scans der tatsächlichen NAS-Images (Trivy 0.77.0, DB `2026-12-15T19:06:38Z`, ohne `--ignore-unfixed`): Worker **0 Vulnerabilities / 0 Secrets**, CycloneDX 38 Komponenten; CK **47 HIGH / 0 CRITICAL / 0 Secrets**, 192 Findings gesamt, 18 HIGH-Pakete, 0 HIGH-Fixes, CycloneDX 129 Komponenten. Die CK-HIGH-Menge entspricht der lokalen Referenz (48 HIGH) ohne `CVE-2026-91094`; kein neues HIGH/CRITICAL. Betreiber hat das CK-HIGH-Risiko ausdrücklich akzeptiert.
+- Image-Labels verifiziert: Worker `revision=919caec…`, `version=git-919caec2b692`, `worker-mcp.ledger-downgrade=3-to-2`; CK `revision=d455e6d…`, `version=git-d455e6da4fb8`.
+- Vollständige Nachweise, Scan-Rohdaten, Pläne und Abnahmeprotokoll: private Ablage `D:\worker-ck-deployment\v0.0.6\mvp` (nicht in Git).
+
+**Provider und Budgets.** Aktiv: `qwen` (Basalt, Priorität 10, `Qwen3.8-Flash-Next NVIDIA-NVFP4`, Kontext 262144), `glm` (Project Maya, Priorität 10, `glm-5.3-flash`, Kontext 132096), `openrouter` (Priorität 20, `deepseek/deepseek-v4.1-flash-1214` über `deepinfra`, ZDR, fester Pin). Qoder ist nicht konfiguriert und vollständig deaktiviert. Budgets: `WORKER_REQUEST_LIMIT_USD=0.05`, `WORKER_MONTH_LIMIT_USD=10`; `WORKER_CONFIG_FILE=/data/worker-overrides-v006.json`. OpenRouter-Key-Datei `/run/secrets/openrouter_api_key` (UID/GID 10001, Modus 0400, Inhalt nicht in Git/Logs); Key-Limit 20 USD mit täglichem Reset. Admin-/Precheck-Freischaltung bleibt aus; CK-Konfiguration und OAuth-Sitzungen blieben unverändert.
+
+**Produktive Minimalabnahme.** Qwen (ChatGPT): `QWEN_OK`, `local`/`basalt`, 1 Versuch, 0 USD; GLM (ChatGPT): `GLM_OK`, `local`, 1 Versuch, 0 USD; Wechsel Qwen→GLM ohne Worker-/CK-Neustart. OpenRouter (ChatGPT, lokale Modelle aus): `status=ok`, `result_status=complete`, `CLOUD_OK`, `openrouter`/`DeepInfra`, 1 Versuch, `cost_usd=0.000014308`, `reserved_usd=0.000363776`. `cloud_allowed=false` ohne lokale Modelle: `NO_ELIGIBLE_MODEL`, `not_sent`, 0 Versuche, keine Kosten. Ledger danach: `completed 18`, `failed 9`, `attempts booked 24 / released 3`, `reservations booked 2` (Monats-/Request-Fenster des einen Cloud-Auftrags), `active_blocks=0`; OpenRouter-Usage `9.09739798 → 9.097412288` USD (Delta exakt `0.000014308`). **Bekannte Einschränkungen:** lokale Antworten formal `OUTPUT_UNCONFIRMED` wegen konservativer `stop`-Semantik; Codex-Abnahme mangels Credits ausstehend; fester OpenRouter-Pin (Preset `worker-cloud` nicht konsumiert); Qoder und Admin-Steuerung aus; keine nachgewiesene Codex-Credit-Einsparung; 24-h-Beobachtung und Token-Rotation vor 12.01.2027 offen.
+
+**Rückbauziel und -bedingungen.** Worker-Vorgänger ist `3d864f56c7a1…` (v0.0.5-Image `sha256:5b412765…` mit Routen-Env; der ursprüngliche v0.0.5-Container `fe3ad0fe…` ist archiviert). CK-Vorgänger ist `b849b41b83e0…` (v0.0.5-Image `sha256:b5701f14…`). Reihenfolge: CK zuerst, Worker danach. Vor einem Worker-Rollback Label `worker-mcp.ledger-downgrade=3-to-2` am laufenden Container/Image bestätigen; Schema-3-Backups `e2045806…`/`2ed8ee30…` und Restore-Probe `0000aac0…` vorhanden. Keine automatische Datenwiederherstellung; zwischenzeitliche Ledger-/OAuth-Daten sind vor einem Restore abzugleichen. Details und Einzelhashes in der privaten Ablage.
+
+## Historischer Planungsstand v0.0.6 (16.12.2026, vor Produktivsetzung)
+
+> Dieser Abschnitt beschreibt den Vor-Deployment-Stand (Endkandidat, offene Gates). Maßgeblich für den aktuellen Betrieb ist der vorstehende Abschnitt „Produktivstand v0.0.6“.
 
 Über die zentrale passwortlose Verwaltung ausschließlich lesend ermittelt:
 
@@ -85,7 +125,7 @@ Container, beide `running` und `healthy` mit jeweils null Neustarts. Die Kandida
 stammen aus den Quellen der beiden freigegebenen Commits; Paketarchive, Prüfsummen und
 Baustufen sind in der Ablage unter Abschnitt „Nachweise“ belegt.
 
-**Lesender Nachtrag 16.12.2026.** Die Tabelle beschreibt den Umschaltstand vom 13.12.2026. Am 14.12.2026 wurde CK über die zentrale Verwaltung erneut bereitgestellt; aktuell läuft `b849b41b…` mit `sha256:b5701f14…`, während `f03c96e5…` nur noch als exited/unhealthy Vorgänger vorliegt. Der Worker läuft unverändert mit `sha256:5b412765…` (`07063f3`). Maßgeblich sind die Werte im Abschnitt „Aktueller Produktionsstand und Endkandidaten v0.0.6“.
+**Lesender Nachtrag 16.12.2026 (historisch).** Die Tabelle beschreibt den Umschaltstand vom 13.12.2026. Am 14.12.2026 wurde CK über die zentrale Verwaltung erneut bereitgestellt; damals lief `b849b41b…` mit `sha256:b5701f14…`, während `f03c96e5…` nur noch als exited/unhealthy Vorgänger vorlag. Der Worker lief unverändert mit `sha256:5b412765…` (`07063f3`). Maßgeblich ist heute der Abschnitt „Produktivstand v0.0.6“.
 
 **Wirksame Grenzen nach dem Wechsel.** Der lokale Worker veröffentlicht 8.192
 Standard-Ausgabetokens und 16.384 als Maximum. **Für verwaltete Clients ist konservativ
@@ -511,9 +551,9 @@ Entschieden am 13.12.2026: CK MCP wird der gemeinsame Zugang. Der Worker bleibt 
 
 ## Rückweg von v0.0.6 auf v0.0.5 (Rezept, vorbereitet am 16.12.2026, nicht freigegeben)
 
-Jeder NAS-Eingriff folgt der zentralen Verwaltung: Ziel, Revision, Ausfallzeit, betroffene Dienste, Sicherungsumfang und Rückweg vorab nennen und erst nach Freigabe einmalig mit unverändertem Hash ausführen. Die Rückbau-Reihenfolge ist die umgekehrte des gemeinsamen Release: zuerst CK MCP auf den Vorgänger, dann Worker MCP. **Voraussetzung ist das ausgeführte Verwaltungsupdate** (Abschnitt „Aktueller Produktionsstand und Endkandidaten v0.0.6“): die installierte Fassung `492195ea…` enthält den Ledger-Downgrade nicht und würde ein Schema-3-Ledger unverändert lassen.
+Jeder NAS-Eingriff folgt der zentralen Verwaltung: Ziel, Revision, Ausfallzeit, betroffene Dienste, Sicherungsumfang und Rückweg vorab nennen und erst nach Freigabe einmalig mit unverändertem Hash ausführen. Die Rückbau-Reihenfolge ist die umgekehrte des gemeinsamen Release: zuerst CK MCP auf den Vorgänger, dann Worker MCP. **Voraussetzung ist das ausgeführte Verwaltungsupdate** (Abschnitt „Produktivstand v0.0.6“): die installierte Fassung `b08c5579…` enthält den Ledger-Downgrade und die MVP-Erweiterungen; die historische Fassung `492195ea…` enthielte ihn nicht und würde ein Schema-3-Ledger unverändert lassen.
 
-**Tatsächliche Rückbauziele.** Nach dem v0.0.6-Deploy ist der Worker-Vorgänger der bisherige Container `fe3ad0fe…` mit Image `sha256:5b412765…` (`07063f3`); der CK-Vorgänger ist der bisherige Container `b849…` mit Image `sha256:b5701f14…`. Das derzeit noch eingetragene CK-Vorgängerimage `f03c96e5…` (`55fccc7`) ist exited/unhealthy und taugt nicht als Rückbauziel; `b5701f14…` ist keinem Git-Commit belegt zugeordnet und wurde nicht als `55fccc7` verifiziert. Möglich sind `55fccc7`/`dbae21b` (v0.0.5-App) oder `cc9707d` (Telegram-Forum, bereits in `main`); je nach Stand kann das Rückbauziel zusätzliche CK-Tools enthalten oder verlieren. Nach dem Deploy wird der laufende Container automatisch zum verwalteten Vorgänger; die tatsächliche Ziel-ID ist vor jeder Freigabe über `nas status` und `plan rollback` zu bestätigen.
+**Tatsächliche Rückbauziele (nach v0.0.6-Deploy).** Worker-Vorgänger ist der Container `3d864f56c7a1…` mit Image `sha256:5b412765…` (v0.0.5, Routen-Env; der ursprüngliche v0.0.5-Container `fe3ad0fe…` ist archiviert). CK-Vorgänger ist der Container `b849b41b83e0…` mit Image `sha256:b5701f14…`; das frühere CK-Vorgängerimage `f03c96e5…` (`55fccc7`) ist exited/unhealthy und kein Rückbauziel. `b5701f14…` ist keinem Git-Commit belegt zugeordnet und wurde nicht als `55fccc7` verifiziert; möglich sind `55fccc7`/`dbae21b` (v0.0.5-App) oder `cc9707d` (Telegram-Forum, bereits in `main`). Vor jedem Rollback Ziel-IDs über `nas status` und `plan rollback` bestätigen, beim Worker das Image-Label `worker-mcp.ledger-downgrade=3-to-2` prüfen und die Schema-3-Backups `e2045806…`/`2ed8ee30…` sowie die Restore-Probe `0000aac0…` berücksichtigen.
 
 **Ledger-Downgrade vor dem Altbetrieb.** Der v0.0.5-Binärstand liest kein Ledger-Schema 3. Die zentrale NAS-CLI (`nas-admin/local_cli.py`, `operations.rollback`) prüft deshalb am laufenden Worker-Container das Contract-Label `worker-mcp.ledger-downgrade:3-to-2` und führt nach dem Stoppen, aber vor dem Umbenennen und dem Start des Vorgängers aus:
 

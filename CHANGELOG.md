@@ -4,9 +4,46 @@ Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dien
 ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
 den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
 
-## v0.0.6 Endkandidat — freie Provider-Reihenfolge und Laufzeitsteuerung (Arbeitszweig, 16.12.2026)
+## v0.0.6 — produktiv gesetzt und MVP-abgenommen (16.12.2026)
 
-Nicht produktiv gesetzt; v0.0.5 bleibt produktiv. [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md);
+**Produktivstand.** Worker MCP `919caec` wurde aus dem Commit gebaut (NAS-Image
+`sha256:4327f31eb2afc008c2956a74b4dde701461ea25c6bdf157186e4bc49934f8d49`,
+Container `c865f71a…`, healthy, 0 Restarts); CK MCP `d455e6d` läuft als
+NAS-Image `sha256:b36e313a…` (Container `60e03cc9…`, healthy, OAuth
+`[401,200,200]`). Die NAS-Verwaltung wurde mit Update `b08c5579…` (Commit
+`d5ada50`) aktualisiert; `integrity/qualified=true`, `pending=null`. OpenClaw
+blieb unverändert.
+
+**Provider und Betrieb.** Aktiv sind `qwen` (Basalt, Priorität 10) und `glm`
+(Project Maya, Priorität 10) sowie `openrouter` (Priorität 20, fester Pin
+`deepseek/deepseek-v4.1-flash-1214` über `deepinfra`, ZDR). Qoder ist
+deaktiviert. Budgets: 0,05 USD pro Request, 10 USD Monat; OpenRouter-Key-Limit
+20 USD mit täglichem Reset. Admin-/Precheck-Freischaltung bleibt aus.
+
+**Minimalabnahme.** ChatGPT→CK→Worker: Qwen lieferte `QWEN_OK`, GLM `GLM_OK`
+(jeweils ein Versuch, 0 USD); der Wechsel Qwen→GLM erfolgte ohne Worker-/CK-
+Neustart. OpenRouter lieferte `CLOUD_OK` (`status=ok`, `complete`, DeepInfra,
+1 Versuch, `cost_usd=0.000014308`, OpenRouter-Usage-Delta identisch). Ein
+Auftrag mit `cloud_allowed=false` ohne lokale Modelle wurde mit
+`NO_ELIGIBLE_MODEL`/`not_sent`/0 Versuchen kontrolliert abgelehnt. Keine
+Doppelabrechnung oder Ersatzinferenz; Ledger `completed 18`, `failed 9`,
+`attempts booked 24 / released 3`, `reservations booked 2` (Monats-/Request-
+Fenster des einen Cloud-Auftrags). Codex-Abnahme ist mangels Credits
+ausstehend.
+
+**Bekannte Einschränkungen.** Lokale Antworten sind wegen der konservativen
+`stop`-Semantik formal `OUTPUT_UNCONFIRMED` (Inhalt korrekt); der OpenRouter-
+Modell-Pin ist fest; Qoder und administrative ChatGPT-Steuerung bleiben
+deaktiviert; eine reale Codex-Credit-Einsparung ist nicht nachgewiesen;
+befristete CK-Sicherheitsrisikoakzeptanz (47 HIGH/0 CRITICAL/0 Secrets im
+NAS-Image, kein neues HIGH gegenüber der lokalen Referenz) und die
+Token-Rotation vor dem 12.01.2027 bleiben dokumentierte Betriebspunkte.
+[DEPLOYMENT.md](DEPLOYMENT.md) · [HANDOFF.md](HANDOFF.md) · [ROADMAP.md](ROADMAP.md)
+
+## v0.0.6 Endkandidat — freie Provider-Reihenfolge und Laufzeitsteuerung (historischer Arbeitszweigstand vor Produktivsetzung, 16.12.2026)
+
+Historischer Zwischenstand; produktiv gesetzt und abgenommen ist der Stand im
+Abschnitt oben. [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md);
 [Admin-Aktivierung](docs/reviews/V0_0_6_ADMIN_ACTIVATION_QUALIFICATION.md);
 [Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md);
 [Abschlussbericht](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
