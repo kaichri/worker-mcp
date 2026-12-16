@@ -1,5 +1,33 @@
 # Worker MCP
 
+## English overview
+
+Worker MCP is a self-hosted Go service for bounded inference delegation from an MCP client to an explicitly configured model provider. A coordinating agent delegates focused drafts or analyses and independently verifies the result. The worker does not execute commands, edit files, control GPUs or recursively delegate work.
+
+- **Protocol:** one authenticated Streamable HTTP MCP tool, `worker_execute`, with explicit limits, request identifiers and bounded responses.
+- **Providers:** mock and a configured local OpenAI-compatible endpoint. OpenRouter and Qoder paths require separate qualification and approval; Qoder is not an enabled production route. No automatic retries or fallback.
+- **Accounting:** SQLite ledger, per-request limits and separate accounting units where applicable.
+- **Deployment:** separate Docker service with optional integration through [Synology MCP Server](https://github.com/kaichri/synology-mcp-server) on a dedicated network. The documented NAS deployment has no independent public Worker endpoint.
+
+**Status:** early-stage software; v0.0.5 is reported deployed by the maintainer. The intended reduction in premium-model usage is a project goal, not a demonstrated general saving.
+
+### Get started safely
+
+Use the Go version declared in [go.mod](go.mod). In an isolated checkout, run:
+
+```bash
+go vet ./...
+go test ./...
+```
+
+Dependencies may require an initial download. Use synthetic data, the mock provider, a dedicated expiring test token and separate data volumes for initial evaluation. Follow [DEPLOYMENT.md](DEPLOYMENT.md) and [config.env.example](config.env.example); never reuse production credentials or ledgers.
+
+Read [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and [ROADMAP.md](ROADMAP.md) for details. Contributions are welcome: [contribution guidelines](CONTRIBUTING.md), [license](LICENSE), and [public release checklist](docs/public-release-checklist.md).
+
+---
+
+## Deutsche Projektdokumentation
+
 **v0.0.5 ist produktiv gesetzt.** Ergebnisvertrag, verhandelte Ausgabelimits und Reasoning je Auftrag laufen auf der DS423+; verwaltete Clients arbeiten konservativ mit 2.000 Tokens und 30 Sekunden. [Umschaltung und Rückweg](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026) · [Änderungsgeschichte](CHANGELOG.md) · [Übergabe](HANDOFF.md) · [Gesamtreview v0.0.5](docs/reviews/V0_0_5_RELEASE_REVIEW.md) · [Nachprüfung v0.0.3](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md) · [Providerentscheidung](docs/poc/PHASE_0B4.md) · [Roadmap](ROADMAP.md).
 
 **v0.0.6 ist im Arbeitszweig umgesetzt und lokal qualifiziert, aber nicht produktiv.** Der Endkandidat (Worker `919caec`, Image `sha256:e39c0aac…`, CK unverändert `d455e6d`/`834087b4…`) bringt die **freie Provider-Reihenfolge**: lokale, OpenRouter- und Qoder-Routen bilden eine gemeinsame Kandidatenliste, sortiert nach `PRIORITY` aufsteigend, `COST_RANK` aufsteigend, Qualität absteigend und Name. Ohne explizite Priorität gilt lokal 10, OpenRouter 20, Qoder 30; jede explizite `WORKER_ROUTE_<NAME>_PRIORITY` überschreibt das, Cloud-first ist reine Konfiguration. Cloud-Gates (`ENABLED=true` + `POOL=true`, `cloud_allowed=true`, explizite `data_class`), Budget/Kontingent, Capability-Filter, Blöcke und `operator_release` bleiben unverändert; eine höhere Priorität umgeht `cloud_allowed=false` nie; nach erfolgtem oder unklarem Dispatch gibt es keine Ersatzinferenz, keinen Retry und keine Doppelbuchung. Einzelne Routen, alle Routen und beliebige Reihenfolgen lassen sich über die bestehende Admin-API ohne Neustart steuern; mit `WORKER_CONFIG_FILE` bleiben sie über einen Neustart erhalten. Qoder und OpenRouter bleiben im ersten Deployment aus; die administrative Freischaltung (ChatGPT Admin-Read/Write, Codex nur Ausführung/Precheck) ist **vorbereitet, nicht ausgeführt**, Admin-Write bleibt aus. v0.0.5 bleibt produktiv, bis Deployment und reale Abnahme bestanden sind; Qoder-/OpenRouter-Live-Qualifikation und reale Codex-Credit-Einsparung sind nicht Teil dieser Lieferung. [Deployment](DEPLOYMENT.md) · [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md) · [Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md) · [Abschlussbericht](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).

@@ -1,5 +1,14 @@
 # Sicherheitsgrenzen
 
+## Reporting a vulnerability (English)
+
+Report security vulnerabilities privately via the [Security tab](https://github.com/kaichri/worker-mcp/security), using private vulnerability reporting if enabled. Otherwise contact the maintainer privately through publicly listed GitHub contact information, or open a minimal non-sensitive issue requesting a private channel.
+
+Include the affected revision, impact, prerequisites and a minimal synthetic reproduction. Do not publish credentials, exploitable private infrastructure details, personal information or live production logs. Do not test against someone else's NAS, models or accounts. No paid provider calls or production tests are authorized by this policy. The maintainer will coordinate investigation and disclosure where possible; no response-time SLA is promised.
+
+This reporting policy supplements the technical security boundaries below; it does not certify the software or replace an independent security audit.
+
+
 **Grundregel** — Jeder Auftrag braucht eine authentifizierte Identität, einen erlaubten Zweck, ein zulässiges Datenziel und eine belastbare Kostengrenze. Bei Unklarheit ablehnen.
 
 ## Client → Worker
