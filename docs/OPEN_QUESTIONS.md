@@ -1,18 +1,18 @@
-# Annahmen und offene Entscheidungen
+# Assumptions and Open Decisions
 
-Die folgenden praktischen Nachweise sind offen. [Bewertung des Reviews](reviews/PHASE_0A_REVIEW_RESOLUTION.md). Keine Account-, Hardware- oder Produktionsprüfung in 0A.
+The following practical evidence is outstanding. [Review assessment](reviews/PHASE_0A_REVIEW_RESOLUTION.md). No account, hardware or production checks in 0A.
 
-| Zeitpunkt und Verantwortlicher | Zu klären | Bis dahin |
+| Timing and owner | To clarify | Until then |
 | --- | --- | --- |
-| Vor Live-PoC · Betreiber | Ist die Weitergabe eigener Aufgaben über einen dauerhaften MCP-Dienst mit Lite und PAT erlaubt? Gelten Automationslimits, ist ein Organisationskonto erforderlich und darf die CLI ins private Image? | Qoder offline halten |
-| 0B · Betreiber und Astra | Nutzerannahmen zu 4,90 USD im ersten Monat, rund 4.000 Credits inklusive Check-ins, MiniMax M4 0,16× und MiMo V2.6 Pro 0,10× sowie weiteren IDs, Ablauf und Abzugsreihenfolge prüfen. Gibt es nachweislich keine Overages? | Keine Preis- oder Modellvorgaben im Core |
-| 0B · Astra | Ist ohne Inferenz ein frischer Katalog verfügbar? Sind tatsächliche Modell-ID, Nebenaufrufe, Restquote, harte Kostenobergrenze und Abbruch verifizierbar? | Unsichere Route sperren |
-| 0B · Astra und unabhängige Prüfung | Genügen SDK-Toolverbot und OS-Isolation unter DSM? Funktionieren CLI, libc, SDK und flüchtiges HOME im AMD64-Image? | Nur unabhängigen OpenRouter-Pfad prüfen |
-| 0B · Betreiber | Welche OpenRouter-Ziele, Budgets, Schlüsselgrenzen und Datenschutzbedingungen sind erlaubt? Ist ein minimaler Billing-Lesezugang verfügbar? | Keine Cloud-Nutzung ohne Nachweis |
-| 0B.1 bis v0.0.1 · Astra | Codex-Stub mit TLS, Bearer und Reconnect, SDK- und Protokollversion, SQLite-Treiber, Schema, Fristen, Tokenberechnung und Testidentitäten festlegen | Versionsmatrix und Offline-Tests vorbereiten |
-| Vor v0.1 · Betreiber | Repository-Sichtbarkeit, NAS-Pfad, freier Port, Engine-/Compose-Version, DNS, Zertifikate, OAuth-Aussteller, Scopes und Erreichbarkeit aus allen drei Clients bestätigen | Keine produktiven Änderungen |
-| Vor v0.1 · Betreiber und Astra | RAM-Reserve, Wartungsfenster, Aufbewahrung, Backupziel, erlaubter Datenverlust und Wiederanlaufzeit festlegen. Ist Premium-Quota isoliert messbar? | Ressourcen und Sparziele als Hypothesen behandeln |
+| Before live PoC · operator | Is forwarding personal tasks through a persistent MCP service with Lite and PAT permitted? Are automation limits applicable, is an organization account required, and may the CLI be included in the private image? | Keep Qoder offline |
+| 0B · operator and Astra | Verify user assumptions: USD 4.90 in the first month, approximately 4,000 credits including check-ins, MiniMax M4 0.16× and MiMo V2.6 Pro 0.10×, other IDs, expiration and deduction order. Can the absence of overages be proven? | No pricing or model defaults in the core |
+| 0B · Astra | Is a fresh catalog available without inference? Can actual model ID, ancillary calls, remaining quota, hard cost ceiling and cancellation be verified? | Block uncertain routes |
+| 0B · Astra and independent review | Are SDK tool prohibitions and OS isolation sufficient under DSM? Do CLI, libc, SDK and ephemeral HOME work in the AMD64 image? | Test only the independent OpenRouter path |
+| 0B · operator | Which OpenRouter targets, budgets, key limits and privacy conditions are permitted? Is minimal billing read access available? | No cloud usage without evidence |
+| 0B.1 through v0.0.1 · Astra | Define Codex stub with TLS, bearer and reconnect, SDK and protocol version, SQLite driver, schema, deadlines, token calculation and test identities | Prepare version matrix and offline tests |
+| Before v0.1 · operator | Confirm repository visibility, NAS path, available port, engine/Compose version, DNS, certificates, OAuth issuer, scopes and reachability from all three clients | No production changes |
+| Before v0.1 · operator and Astra | Define RAM reserve, maintenance window, retention, backup destination, permissible data loss and recovery time. Can premium quota be measured in isolation? | Treat resource and savings objectives as hypotheses |
 
-Vor 0B.2 und 0B.3 je Pfad klären, wie die vorgeschlagenen [Kostenlimits](poc/PROVIDER.md) einschließlich Nebenaufrufen technisch abgesichert werden. Unbekannte Gesamtbelastung schließt Live-Tests aus. Vor der Hauptmessung Quota-Auflösung, unabhängige Prüfer und repräsentativen Aufgabenmix festlegen.
+Before 0B.2 and 0B.3, clarify how the proposed [cost limits](poc/PROVIDER.md), including ancillary calls, are technically enforced for each path. Unknown total cost rules out live tests. Before the main measurement, define quota resolution, independent reviewers and a representative task mix.
 
-Bei fehlender Qualifikation beider Anbieter Live-Entwicklung anhalten und Ursachen reviewen. Keine automatische Ausweitung von Rechten oder Kosten.
+If neither provider is qualified, stop live development and review the causes. No automatic expansion of privileges or costs.
