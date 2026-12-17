@@ -1,6 +1,6 @@
 # Worker MCP
 
-## English overview
+## Overview
 
 Worker MCP is a self-hosted Go service for bounded inference delegation from an MCP client to an explicitly configured model provider. A coordinating agent delegates focused drafts or analyses and independently verifies the result. The worker does not execute commands, edit files, control GPUs or recursively delegate work.
 
@@ -26,56 +26,63 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and [ROADMA
 
 ---
 
-## Deutsche Projektdokumentation
+<a id="deutsche-projektdokumentation"></a>
 
-**v0.0.6 ist seit 16.12.2026 produktiv gesetzt und minimal abgenommen.** Worker `919caec` (NAS-Image `sha256:4327f31e…`, Container `c865f71a…`) und CK `d455e6d` (NAS-Image `sha256:b36e313a…`, Container `60e03cc9…`) laufen healthy; OpenClaw blieb unverändert. Die **freie Provider-Reihenfolge** ist aktiv: `qwen` und `glm` lokal mit Priorität 10, `openrouter` mit Priorität 20 (`deepseek/deepseek-v4.1-flash-1214` über `deepinfra`, ZDR, fester Pin), Qoder deaktiviert. Cloud-Gates (`ENABLED=true` + `POOL=true`, `cloud_allowed=true`, explizite `data_class`), Budget/Kontingent, Capability-Filter, Blöcke und `operator_release` bleiben unverändert; keine Ersatzinferenz, kein Retry und keine Doppelbuchung nach Dispatch. Budgets: 0,05 USD pro Request, 10 USD Monat; OpenRouter-Key-Limit 20 USD mit täglichem Reset. Die administrative Freischaltung (ChatGPT Admin-Read/Write, Codex nur Ausführung/Precheck) bleibt **deaktiviert**. **Bekannte Einschränkungen:** lokale Antworten sind wegen der konservativen `stop`-Semantik formal `OUTPUT_UNCONFIRMED` (Inhalt korrekt; Master prüft Vollständigkeit); Codex-Abnahme ist mangels Credits ausstehend; OpenRouter nutzt einen festen Modell-Pin (Preset `worker-cloud` wird nicht konsumiert); Qoder bleibt aus; eine reale Codex-Credit-Einsparung ist nicht nachgewiesen. [Deployment](DEPLOYMENT.md) · [Release Notes](docs/reviews/V0_0_6_RELEASE_NOTES.md) · [Änderungsgeschichte](CHANGELOG.md) · [Übergabe](HANDOFF.md) · [Roadmap](ROADMAP.md) · [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md) · [Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md) · [Abschlussbericht](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
+## Project documentation
 
-v0.0.3 brachte die lokale Modellintegration über einen statischen Endpunkt mit Modellidentität aus der Antwort und ohne Abrechnung in USD oder Credits. v0.0.4 brachte das erste Synology-Deployment und den Zugang ausschließlich über CK MCP.
+**v0.0.6 has been deployed to production and has passed minimum acceptance testing since December 16, 2026.** Worker `919caec` (NAS image `sha256:4327f31e…`, container `c865f71a…`) and CK `d455e6d` (NAS image `sha256:b36e313a…`, container `60e03cc9…`) are healthy; OpenClaw remained unchanged. **Configurable provider ordering** is active: local `qwen` and `glm` with priority 10, `openrouter` with priority 20 (`deepseek/deepseek-v4.1-flash-1214` via `deepinfra`, ZDR, fixed model pin), and Qoder disabled. Cloud gates (`ENABLED=true` + `POOL=true`, `cloud_allowed=true`, explicit `data_class`), budgets and quotas, capability filters, route blocks and `operator_release` remain unchanged; no replacement inference, retry or duplicate booking after dispatch. Budgets: USD 0.05 per request, USD 10 per month; OpenRouter key limit USD 20 with a daily reset. Administrative access (ChatGPT admin read/write, Codex execution/precheck only) remains **disabled**. **Known limitations:** local responses are formally `OUTPUT_UNCONFIRMED` because of the conservative interpretation of `stop` (content is correct; the master checks completeness); Codex acceptance is pending due to exhausted credits; OpenRouter uses a fixed model pin (the `worker-cloud` preset is not consumed); Qoder remains disabled; actual Codex credit savings have not been demonstrated. [Deployment](DEPLOYMENT.md) · [Release notes](docs/reviews/V0_0_6_RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Handoff](HANDOFF.md) · [Roadmap](ROADMAP.md) · [Final review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md) · [Provider ordering qualification](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md) · [Completion report](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
 
-Worker MCP dient primär der messbaren Reduktion des Codex-Credit-Verbrauchs bei gleichbleibender Entwicklungsqualität; ChatGPT bleibt ein zusätzlicher Anwendungsfall. Geeignete Aufgaben werden früh delegiert. Worker liefern Entwürfe und Analysen. Dateien, Befehle, Tests, Integration und Freigabe bleiben beim Master. Auch ein erfolgreicher Worker-Aufruf ist kein Auftrag zur Ausführung seiner Vorschläge.
+v0.0.3 introduced local model integration through a static endpoint, using the model identity from the response without billing in USD or credits. v0.0.4 introduced the first Synology deployment and access exclusively through CK MCP.
 
-**Projektziel** — Mindestens 20 % tatsächliche Codex-Credit-Einsparung bei gleichbleibender Entwicklungsqualität, Ziel 35 %, ambitioniertes Ziel 50 %; möglichst kein zusätzlicher manueller Aufwand; keine unautorisierten Cloud-Aufrufe oder Doppelbuchungen. Die bisherigen ChatGPT-Tests A–E belegen ausschließlich die qualitative Akzeptanz der Delegationsstrategie; tatsächliche Einsparungen sind noch nicht nachgewiesen. Technische Machbarkeit und wirtschaftlicher Nachweis werden getrennt bewertet.
+Worker MCP primarily aims to measurably reduce Codex credit consumption while maintaining development quality; ChatGPT remains an additional use case. Suitable tasks are delegated early. Workers deliver drafts and analyses. Files, commands, tests, integration and approval remain the responsibility of the master. Even a successful worker call is not an instruction to execute its suggestions.
 
-**Kleinster technischer Nachweis** — Codex delegiert einen synthetischen Testentwurf über `worker_execute` an genau ein manuell qualifiziertes Modell. Ein Auftrag, ein Versuch, ein Kostenrahmen. Qoder und OpenRouter bleiben optionale Worker-Provider, nicht Master-Clients; beide können aus Sicherheits- oder Kostengründen gesperrt bleiben. Der erste echte Aufruf ist [dokumentiert](docs/benchmarks/V0_0_1_FIRST_DELEGATION_RESULTS.md) und erfolgt.
+**Project goal** — At least 20% actual Codex credit savings at unchanged development quality; target 35%, stretch target 50%; as little additional manual effort as possible; no unauthorized cloud calls or duplicate bookings. The previous ChatGPT tests A–E establish only qualitative acceptance of the delegation strategy; actual savings have not yet been demonstrated. Technical feasibility and economic evidence are evaluated separately.
 
-## Historischer Stand v0.0.1
+**Smallest technical proof** — Codex delegates a synthetic test draft through `worker_execute` to exactly one manually qualified model. One order, one attempt, one cost limit. Qoder and OpenRouter remain optional worker providers, not master clients; both can remain blocked for security or cost reasons. The first actual call has taken place and is [documented](docs/benchmarks/V0_0_1_FIRST_DELEGATION_RESULTS.md).
 
-Ein Go-Prozess stellt genau ein MCP-Tool bereit: `worker_execute`. Der Endpunkt ist Streamable HTTP unter `/mcp`, authentifiziert, mit Host- und Origin-Prüfung. Ein Auftrag ist ein serieller Versuch mit reserviertem Kostenrahmen in einem SQLite-Ledger. Der Core kennt keine Modellnamen; der Provider ist konfiguriert, in der Qualifikation der Mock.
+<a id="historischer-stand-v001"></a>
 
-Kein abrechenbarer Aufruf, kein Deployment, kein Push. Der OpenRouter-Adapter ist nur gegen lokale Testserver geprüft.
+## Historical state of v0.0.1
 
-**Route in v0.0.3** — Gebaut sind `mock`, `local`, `openrouter` und `qoder`. `local` spricht genau einen statischen OpenAI-kompatiblen Endpunkt an, prüft die Modellidentität aus der Antwort, rechnet weder in USD noch in Credits ab und fällt nicht auf eine Cloud-Route zurück. Qoder bleibt deaktiviert, OpenRouter unverändert.
+A Go process provides exactly one MCP tool: `worker_execute`. The endpoint uses Streamable HTTP at `/mcp`, with authentication and Host and Origin checks. An order is a single serial attempt with a reserved cost limit in a SQLite ledger. The core has no knowledge of model names; the provider is configured, and the mock provider is used for qualification.
 
-| Prüfung | Befehl |
+No billable call, deployment or push. The OpenRouter adapter was tested only against local test servers.
+
+**Routing in v0.0.3** — The implemented providers are `mock`, `local`, `openrouter` and `qoder`. `local` contacts exactly one static OpenAI-compatible endpoint, checks the model identity in the response, bills neither USD nor credits, and does not fall back to a cloud route. Qoder remains disabled and OpenRouter unchanged.
+
+| Check | Command |
 | --- | --- |
-| Format, Analyse, Tests | `gofmt -l .`, `go vet ./...`, `go test ./...` |
-| Race | `docker build --target race .` |
+| Formatting, analysis, tests | `gofmt -l .`, `go vet ./...`, `go test ./...` |
+| Race detector | `docker build --target race .` |
 | Container | `docker compose up -d --build` |
-| Lokale Route nativ | `WORKER_PROVIDER=local worker-mcp serve`, danach `python scripts/mcp_smoke.py --url http://127.0.0.1:18083/mcp --token "$TOKEN" --data-class synthetic --max-output-tokens 512` |
-| Protokoll | `python scripts/mcp_smoke.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
-| Codex-Protokoll | `python scripts/codex_mcp_check.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
+| Native local route | `WORKER_PROVIDER=local worker-mcp serve`, then `python scripts/mcp_smoke.py --url http://127.0.0.1:18083/mcp --token "$TOKEN" --data-class synthetic --max-output-tokens 512` |
+| Protocol | `python scripts/mcp_smoke.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
+| Codex protocol | `python scripts/codex_mcp_check.py --url http://127.0.0.1:18082/mcp --token "$TOKEN"` |
 
-Ein Client-Token entsteht mit `docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:<Tag> token <client> [stunden] [scopes]`. Die Zeile `entry=...` gehört in die Token-Datei unter `secrets/`, das Token selbst nicht ins Repository.
+Generate a client token with `docker run --rm --entrypoint /usr/local/bin/worker-mcp worker-mcp:<Tag> token <client> [stunden] [scopes]`. The `entry=...` line belongs in the token file under `secrets/`; the token itself must not be committed to the repository. The command's `[stunden]` argument denotes hours.
 
-Ein Zugang, ein Worker: Erreichbar ist der Worker im Netz `ck-worker-internal` unter `http://worker-mcp:8080/mcp` und auf `127.0.0.1:18082` der NAS; eine öffentliche Adresse hat er nicht. Aktive Master-Clients sind ausschließlich Codex und ChatGPT; ChatGPT bleibt an CK MCP angebunden und ruft über CK MCP als internen Client das einzige Werkzeug auf. DeepSeek Harness, Qoder, Antigravity und OpenClaw benötigen keine Worker-Client-Integration. Einzelheiten in [Deployment](DEPLOYMENT.md), Abschnitt „Gemeinsamer Zugang über CK MCP“.
+One access path, one worker: the worker is reachable on the `ck-worker-internal` network at `http://worker-mcp:8080/mcp` and on the NAS at `127.0.0.1:18082`; it has no public address. Active master clients are exclusively Codex and ChatGPT; ChatGPT remains connected to CK MCP and calls the execution tool through CK MCP as an internal client. DeepSeek Harness, Qoder, Antigravity and OpenClaw need no worker client integration. See the [deployment guide](DEPLOYMENT.md), section “Shared access through CK MCP” (original heading: “Gemeinsamer Zugang über CK MCP”).
 
-| Leserfrage | Dokument |
+| Reader's question | Document |
 | --- | --- |
-| Wie wird entschieden und abgerechnet? | [Architektur](ARCHITECTURE.md) und [Entscheidungen](docs/adr/0001-kern.md) |
-| Welche Grenzen gelten? | [Sicherheit](SECURITY.md) und [Arbeitsregeln](AGENTS.md) |
-| Was muss auf der DS423+ funktionieren? | [Deployment und Wiederherstellung](DEPLOYMENT.md) |
-| Was ist umgesetzt und geprüft? | [Implementierungsbericht](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) und [Review-Auftrag](docs/reviews/V0_0_1_DEEPSEEK_HANDOFF.md) |
-| Was prüfen wir als Nächstes? | [Roadmap](ROADMAP.md), [offene Fragen](docs/OPEN_QUESTIONS.md) und [A/B-Versuch](docs/benchmarks/AB.md) |
-| Wann ist die Version gut genug? | [Roadmap](ROADMAP.md) und [A/B-Versuch](docs/benchmarks/AB.md) |
-| Wie wurden die 16 Befunde bewertet? | [DeepSeek Flash](docs/reviews/PHASE_0A_DEEPSEEK_REVIEW.md) und [Entscheidungen](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md) |
-| Was wird übergeben? | [Übergabe](HANDOFF.md) und [Quellen](docs/QUELLEN.md) |
+| How are decisions made and usage accounted for? | [Architecture](ARCHITECTURE.md) and [decisions](docs/adr/0001-kern.md) |
+| What limits apply? | [Security](SECURITY.md) and [working rules](AGENTS.md) |
+| What must work on the DS423+? | [Deployment and recovery](DEPLOYMENT.md) |
+| What has been implemented and tested? | [Implementation report](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) and [review assignment](docs/reviews/V0_0_1_DEEPSEEK_HANDOFF.md) |
+| What do we examine next? | [Roadmap](ROADMAP.md), [open questions](docs/OPEN_QUESTIONS.md) and [A/B experiment](docs/benchmarks/AB.md) |
+| When is the version good enough? | [Roadmap](ROADMAP.md) and [A/B experiment](docs/benchmarks/AB.md) |
+| How were the 16 findings evaluated? | [DeepSeek Flash](docs/reviews/PHASE_0A_DEEPSEEK_REVIEW.md) and [decisions](docs/reviews/PHASE_0A_REVIEW_RESOLUTION.md) |
+| What is handed over? | [Handoff](HANDOFF.md) and [sources](docs/QUELLEN.md) |
 
-Dieses Repository enthält die Implementierung bis v0.0.6 (produktiv gesetzt am 16.12.2026), die gesicherte Planung und isolierte Testprogramme für Phase 0B. Die produktiven Launcher, Nachweise und Rückbauanleitungen liegen bewusst nicht hier, sondern dauerhaft in der privaten Ablage des Betreibers (siehe [Deployment](DEPLOYMENT.md), Abschnitt „Produktivstand v0.0.6“). Die freigegebenen Kontozugriffe für A und C sind abgeschlossen. Keine Beispielwerte als Messergebnisse verwenden. Ohne ausdrücklichen Auftrag keine Implementierung, keine Live-Tests, keine Provider-Aufrufe, keine Veröffentlichung und keine NAS-Arbeiten.
-### Ergebnisvertrag ab v0.0.5 Phase 1
+This repository contains the implementation through v0.0.6 (deployed to production on December 16, 2026), the recorded planning and isolated test programs for Phase 0B. The production launchers, evidence and rollback instructions are deliberately not included here; they are retained permanently in the operator's private storage (see [Deployment](DEPLOYMENT.md), section “Production state of v0.0.6” (original heading: “Produktivstand v0.0.6”)). The authorized account access for A and C has been completed. Do not treat example values as measurement results. Without explicit authorization, do not implement changes, run live tests, invoke providers, publish changes or perform NAS operations.
 
-`status: ok` setzt `result_status: complete` und einen bestätigten Abschluss (`finish_reason: stop`) voraus. Bei `format: json` muss `result` außerdem genau einen syntaktisch gültigen JSON-Wert enthalten. Das Feld bleibt ein String.
+<a id="ergebnisvertrag-ab-v005-phase-1"></a>
 
-`result_status` ist bei einem unbrauchbaren Modellergebnis `truncated` (Limit erreicht), `invalid` (leerer Inhalt oder ungültiges JSON) oder `unconfirmed` (Abschlussgrund fehlt oder bestätigt keinen vollständigen Abschluss, oder die tatsächliche Ausgabelänge ist nicht durch gemeldete Output-Tokens bestätigt). Diese Ergebnisse haben `status: error`; `unconfirmed` bewahrt den Text nur als `draft`. Ein Provider- oder Validierungsfehler kann ohne `result_status` vorliegen.
+### Result contract starting with v0.0.5 Phase 1
 
-`provider_dispatch` bezieht sich auf die Zustellung an den Provider. `not_sent` bedeutet, dass kein Inferenzauftrag zugestellt wurde. `possibly_sent` kennzeichnet unbestätigte Zustellung nach einem Versandversuch. `sent` kennzeichnet einen bestätigten Versand. Für Altaufträge oder laufende Duplikate kann der Status `unknown` sein. Berichteter Verbrauch bleibt von der Ergebnisqualität getrennt. Bei einem Duplikat beziehen sich Verbrauch und Versand auf den ursprünglichen Auftrag.
-Details zu den konfigurierbaren Limits, zum Template-Abgleich und zum geplanten isolierten Benchmark stehen im [Phase-2-Protokoll](docs/benchmarks/V0_0_5_PHASE2.md).
+`status: ok` requires `result_status: complete` and confirmed completion (`finish_reason: stop`). With `format: json`, `result` must also contain exactly one syntactically valid JSON value. The field remains a string.
+
+For an unusable model response, `result_status` is `truncated` (limit reached), `invalid` (empty content or invalid JSON), or `unconfirmed` (the finish reason is absent or does not confirm complete output, or the actual output length is not confirmed by reported output tokens). These results have `status: error`; `unconfirmed` preserves the text only as a `draft`. A provider or validation error may occur without a `result_status`.
+
+`provider_dispatch` describes delivery to the provider. `not_sent` means that no inference request was delivered. `possibly_sent` indicates unconfirmed delivery after a send attempt. `sent` indicates confirmed dispatch. For legacy orders or in-progress duplicates, the status may be `unknown`. Reported usage remains separate from response quality. For a duplicate, usage and dispatch refer to the original order.
+Details on configurable limits, template matching and the planned isolated benchmark are documented in the [Phase 2 protocol](docs/benchmarks/V0_0_5_PHASE2.md).
