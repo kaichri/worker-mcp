@@ -1,351 +1,358 @@
-# Änderungsgeschichte
+# Changelog
 
-Alle nennenswerten Änderungen an Worker MCP, neueste zuerst. Die Spalte „Dienststand“
-ist der Stand auf der DS423+, nicht der Stand im Arbeitszweig. Detailnachweise stehen in
-den verlinkten Berichten; Zahlen sind nur dort vermerkt, wo sie gemessen wurden.
+All notable changes to Worker MCP, most recent first. The “service state”
+column describes the state on the DS423+, not the working branch. Detailed
+evidence is in the linked reports; figures are listed only where measured.
 
-## v0.0.6 — produktiv gesetzt und MVP-abgenommen (16.12.2026)
+## v0.0.6 — deployed to production and MVP acceptance completed (December 16, 2026)
 
-**Produktivstand.** Worker MCP `919caec` wurde aus dem Commit gebaut (NAS-Image
+**Production state.** Worker MCP `919caec` was built from the commit (NAS image
 `sha256:4327f31eb2afc008c2956a74b4dde701461ea25c6bdf157186e4bc49934f8d49`,
-Container `c865f71a…`, healthy, 0 Restarts); CK MCP `d455e6d` läuft als
-NAS-Image `sha256:b36e313a…` (Container `60e03cc9…`, healthy, OAuth
-`[401,200,200]`). Die NAS-Verwaltung wurde mit Update `b08c5579…` (Commit
-`d5ada50`) aktualisiert; `integrity/qualified=true`, `pending=null`. OpenClaw
-blieb unverändert.
+container `c865f71a…`, healthy, 0 restarts); CK MCP `d455e6d` runs as
+NAS image `sha256:b36e313a…` (container `60e03cc9…`, healthy, OAuth
+`[401,200,200]`). NAS management was updated with `b08c5579…` (commit
+`d5ada50`); `integrity/qualified=true`, `pending=null`. OpenClaw remained
+unchanged.
 
-**Provider und Betrieb.** Aktiv sind `qwen` (Basalt, Priorität 10) und `glm`
-(Project Maya, Priorität 10) sowie `openrouter` (Priorität 20, fester Pin
-`deepseek/deepseek-v4.1-flash-1214` über `deepinfra`, ZDR). Qoder ist
-deaktiviert. Budgets: 0,05 USD pro Request, 10 USD Monat; OpenRouter-Key-Limit
-20 USD mit täglichem Reset. Admin-/Precheck-Freischaltung bleibt aus.
+**Providers and operations.** Active providers are `qwen` (Basalt, priority 10)
+and `glm` (Project Maya, priority 10), as well as `openrouter` (priority 20,
+fixed pin `deepseek/deepseek-v4.1-flash-1214` via `deepinfra`, ZDR). Qoder is
+disabled. Budgets: USD 0.05 per request, USD 10 per month; OpenRouter key limit
+USD 20 with a daily reset. Admin/precheck activation remains off.
 
-**Minimalabnahme.** ChatGPT→CK→Worker: Qwen lieferte `QWEN_OK`, GLM `GLM_OK`
-(jeweils ein Versuch, 0 USD); der Wechsel Qwen→GLM erfolgte ohne Worker-/CK-
-Neustart. OpenRouter lieferte `CLOUD_OK` (`status=ok`, `complete`, DeepInfra,
-1 Versuch, `cost_usd=0.000014308`, OpenRouter-Usage-Delta identisch). Ein
-Auftrag mit `cloud_allowed=false` ohne lokale Modelle wurde mit
-`NO_ELIGIBLE_MODEL`/`not_sent`/0 Versuchen kontrolliert abgelehnt. Keine
-Doppelabrechnung oder Ersatzinferenz; Ledger `completed 18`, `failed 9`,
-`attempts booked 24 / released 3`, `reservations booked 2` (Monats-/Request-
-Fenster des einen Cloud-Auftrags). Codex-Abnahme ist mangels Credits
-ausstehend.
+**Minimum acceptance.** ChatGPT → CK → Worker: Qwen returned `QWEN_OK`, GLM
+`GLM_OK` (one attempt each, USD 0); the Qwen → GLM switch occurred without a
+Worker/CK restart. OpenRouter returned `CLOUD_OK` (`status=ok`, `complete`,
+DeepInfra, 1 attempt, `cost_usd=0.000014308`, identical OpenRouter usage delta).
+An order with `cloud_allowed=false` and no local models was rejected in a
+controlled manner with `NO_ELIGIBLE_MODEL`/`not_sent`/0 attempts. No duplicate
+billing or replacement inference; ledger `completed 18`, `failed 9`,
+`attempts booked 24 / released 3`, `reservations booked 2` (monthly and
+per-request windows for the single cloud order). Codex acceptance is pending
+due to exhausted credits.
 
-**Bekannte Einschränkungen.** Lokale Antworten sind wegen der konservativen
-`stop`-Semantik formal `OUTPUT_UNCONFIRMED` (Inhalt korrekt); der OpenRouter-
-Modell-Pin ist fest; Qoder und administrative ChatGPT-Steuerung bleiben
-deaktiviert; eine reale Codex-Credit-Einsparung ist nicht nachgewiesen;
-befristete CK-Sicherheitsrisikoakzeptanz (47 HIGH/0 CRITICAL/0 Secrets im
-NAS-Image, kein neues HIGH gegenüber der lokalen Referenz) und die
-Token-Rotation vor dem 12.01.2027 bleiben dokumentierte Betriebspunkte.
+**Known limitations.** Local responses are formally `OUTPUT_UNCONFIRMED` due to
+conservative `stop` semantics (content correct); OpenRouter's model pin is fixed;
+Qoder and administrative ChatGPT control remain disabled; actual Codex credit
+savings have not been proven; time-limited CK security risk acceptance
+(47 HIGH/0 CRITICAL/0 secrets in the NAS image, no new HIGH compared with the
+local reference) and token rotation before January 12, 2027 remain documented
+operational items.
 [DEPLOYMENT.md](DEPLOYMENT.md) · [HANDOFF.md](HANDOFF.md) · [ROADMAP.md](ROADMAP.md)
 
-## v0.0.6 Endkandidat — freie Provider-Reihenfolge und Laufzeitsteuerung (historischer Arbeitszweigstand vor Produktivsetzung, 16.12.2026)
+## v0.0.6 final candidate — configurable provider ordering and runtime control (historical working branch state before deployment, December 16, 2026)
 
-Historischer Zwischenstand; produktiv gesetzt und abgenommen ist der Stand im
-Abschnitt oben. [Final-Review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md);
-[Admin-Aktivierung](docs/reviews/V0_0_6_ADMIN_ACTIVATION_QUALIFICATION.md);
-[Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md);
-[Abschlussbericht](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
-Endkandidat Worker `919caec` (Image `sha256:e39c0aac…`, Config-Digest
-`sha256:f08c7960…`, Payload `2ae11011…`/98 Dateien, Dockerfile `05ea2026…`
-unverändert, Labels `revision=919caec…`, `version=git-919caec2b692`,
-`worker-mcp.ledger-downgrade=3-to-2`); CK unverändert `d455e6d`/`834087b4…`.
-Der bisherige Worker-Kandidat `ec4abac`/`ba361dbb…` ist überholt.
+Historical intermediate state; the deployed and accepted state is described
+in the section above. [Final review](docs/reviews/V0_0_6_FINAL_RELEASE_REVIEW.md);
+[Admin activation](docs/reviews/V0_0_6_ADMIN_ACTIVATION_QUALIFICATION.md);
+[Provider ordering qualification](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md);
+[Completion report](docs/reviews/V0_0_6_FINAL_COMPLETION_REPORT.md).
+Final candidate Worker `919caec` (image `sha256:e39c0aac…`, config digest
+`sha256:f08c7960…`, payload `2ae11011…`/98 files, Dockerfile `05ea2026…`
+unchanged, labels `revision=919caec…`, `version=git-919caec2b692`,
+`worker-mcp.ledger-downgrade=3-to-2`); CK unchanged at
+`d455e6d`/`834087b4…`. Previous Worker candidate `ec4abac`/`ba361dbb…`
+has been superseded.
 
-**Freie Provider-Reihenfolge.** Die harte Lokal-vor-Cloud-Stufe in
-`SelectOrder`/`Suitability` ist entfernt; lokale, OpenRouter- und Qoder-Routen
-bilden eine Kandidatenliste, sortiert nach `PRIORITY` aufsteigend, `COST_RANK`
-aufsteigend, Qualität absteigend und Name. Im Loader gelten ohne explizite
-`WORKER_ROUTE_<NAME>_PRIORITY` die Standardprioritäten lokal 10, OpenRouter 20,
-Qoder 30; jede explizite Priorität überschreibt sie frei, Cloud-first ist reine
-Konfiguration. Cloud-Gates (`ENABLED=true` + `POOL=true`, `cloud_allowed=true`,
-explizite `data_class`), Budget/Kontingent, Capability-Filter, Blöcke und
-`operator_release` bleiben unverändert; höhere Priorität umgeht
-`cloud_allowed=false` nie. Je Auftrag genau eine Auswahl vor dem Dispatch; keine
-Ersatzinferenz, kein Retry und keine Doppelbuchung nach erfolgtem oder unklarem
-Dispatch. `Suitability`, Precheck und Execute nutzen denselben Kandidatenraum
-und dieselbe Sortierung.
+**Configurable provider ordering.** The hard local-before-cloud tier in
+`SelectOrder`/`Suitability` has been removed; local, OpenRouter and Qoder routes
+form one candidate list sorted by ascending `PRIORITY`, ascending
+`COST_RANK`, descending quality and name. Without explicit
+`WORKER_ROUTE_<NAME>_PRIORITY`, the loader uses default priorities
+local 10, OpenRouter 20, Qoder 30; any explicit priority freely overrides
+them, and cloud-first is configuration only. Cloud gates (`ENABLED=true` +
+`POOL=true`, `cloud_allowed=true`, explicit `data_class`), budget/quota,
+capability filters, route blocks and `operator_release` remain unchanged;
+higher priority never bypasses `cloud_allowed=false`. Exactly one selection
+per order before dispatch; no replacement inference, retry or duplicate booking
+after confirmed or uncertain dispatch. `Suitability`, precheck and execute
+use the same candidate set and ordering.
 
-**Laufzeitsteuerung.** Über die bestehende Admin-API (keine neuen Tools) sind
-einzelne Routen zu deaktivieren/reaktivieren, alle Routen zu deaktivieren, aus
-vollständig deaktiviertem Zustand zu reaktivieren und beliebige Reihenfolgen
-inkl. Cloud-first zu setzen; dynamische Felder wirken ohne Neustart. Mit
-gesetztem, beschreibbarem `WORKER_CONFIG_FILE` sind Änderungen über Neustart
-persistent (`persisted:true`), sonst `persisted:false`. Bei allen Routen aus
-bleiben MCP/Status/Admin funktionsfähig; `worker_execute` endet vor dem Dispatch
-mit `NO_ELIGIBLE_MODEL`. Qoder bleibt im ersten Deployment aus; vorbestehendes
-W-P2-8 (Qoder-Probe `unavailable` im echten Prozess) ist dokumentierte
-Laufzeitgrenze, nicht Teil des Patches.
+**Runtime control.** The existing admin API (no new tools) allows individual
+routes to be disabled/reactivated, all routes disabled, reactivation from
+the all-disabled state, and arbitrary ordering including cloud-first;
+dynamic fields take effect without restart. With a configured writable
+`WORKER_CONFIG_FILE`, changes persist across restarts (`persisted:true`),
+otherwise `persisted:false`. With all routes disabled, MCP/status/admin remain
+functional; `worker_execute` ends before dispatch with `NO_ELIGIBLE_MODEL`.
+Qoder remains off in the first deployment; pre-existing W-P2-8 (Qoder probe
+`unavailable` in the real process) is a documented runtime limitation,
+not part of this patch.
 
-**Tests und Scan.** `go test ./...`: 23 Pakete ok, 2 ohne Tests, 0 Fehler. Neue
-Pool-/Config-/Execute-Szenarien (Standard 10/20/30, OpenRouter→lokal→Qoder,
-Qoder→OpenRouter→lokal, Cloud-first, Cloud-Gate ohne `cloud_allowed`, alle
-Routen aus, Precheck/Execute-Konsistenz, kein Fallback/keine Doppelbuchung) sind
-grün. Linux-Race-Suite (voller kanonischer Export `919caec`, Docker
-`golang:1.27.5`, `--network none`): 23 Pakete ok, davon 2 ohne Tests;
-526 Top-Level- + 470 Subtest-Prüfungen bestanden, 0 Fehler,
-**0 Race-Warnungen** (47,36 s). Ungefilterter Trivy-Scan des neuen Images
-`e39c0aac…`: **0 Vulnerabilities / 0 Secrets**; CycloneDX-SBOM 38 Komponenten;
-Worker-Docker-Smoke 10/10. Der Docker-Downgrade-Test mit dem neuen Image ist
-bestanden (Schema 3→2, Backup/Integrität, v0.0.5 liest Schema 2, `held` Exit 1
-ohne Backup/Änderung); Ledger-/Downgrade-Code unverändert, 17/17-Proofs gelten
-weiter. Laufzeitqualifikation über den echten Worker-Prozess und die bestehende
-Admin-API: [Provider-Order-Qualifikation](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md)
-— GREEN gegen `919caec` **23/23 Checks bestanden** (Exit 0, 8,6 s), RED gegen
-`136a9c9` **14/23 mit 9 erwarteten Rot-Checks**; Loopback-Stubs, zwei echte
-Neustarts, keine bezahlten Aufrufe.
+**Tests and scan.** `go test ./...`: 23 packages OK, 2 without tests, 0 errors.
+New pool/config/execute scenarios (defaults 10/20/30, OpenRouter → local →
+Qoder, Qoder → OpenRouter → local, cloud-first, cloud gate without
+`cloud_allowed`, all routes off, precheck/execute consistency, no fallback or
+duplicate booking) passed. Linux race suite (full canonical export
+`919caec`, Docker `golang:1.27.5`, `--network none`): 23 packages OK, with 2
+without tests; 526 top-level + 470 subtest checks passed, 0 failures,
+**0 race warnings** (47.36 s). Unfiltered Trivy scan of new image `e39c0aac…`:
+**0 vulnerabilities / 0 secrets**; CycloneDX SBOM 38 components;
+Worker Docker smoke 10/10. Docker downgrade test passed with the new image
+(schema 3 → 2, backup/integrity, v0.0.5 reads schema 2, `held` exit 1 without
+backup/change); ledger/downgrade code unchanged, 17/17 proofs remain valid.
+Runtime qualification through the actual Worker process and existing admin API:
+[Provider ordering qualification](docs/reviews/V0_0_6_PROVIDER_ORDER_QUALIFICATION.md)
+— GREEN against `919caec` **23/23 checks passed** (exit 0, 8.6 s), RED against
+`136a9c9` **14/23 with 9 expected red checks**; loopback stubs, two actual
+restarts, no paid calls.
 
-**Admin und Abgrenzung.** Die administrative Freischaltung (ChatGPT
-Admin-Read/Write, Codex nur Ausführung/Precheck) ist **vorbereitet, nicht
-ausgeführt**; Admin-Write bleibt aus; Konfigurationsweg für CK-Secret-Mounts/Env
-und OAuth-Admin-Grant-Fähigkeit des ChatGPT-Connectors sind offen. Keine
-Aufweichung der OAuth-/Sicherheitsgrenzen. **Reduzierte Lieferung:**
-Qoder-/OpenRouter-Live-Qualifikation und reale Codex-Credit-Einsparung sind
-nicht geliefert; v0.0.5 bleibt produktiv, Deployment und reale Abnahme stehen
-aus.
+**Administration and scope.** Administrative activation (ChatGPT admin
+read/write, Codex execution/precheck only) is **prepared, not executed**;
+admin write stays off; configuration path for CK secret mounts/environment
+and the ChatGPT connector's OAuth admin grant capability remain open.
+No weakening of OAuth/security boundaries. **Reduced delivery scope:**
+Qoder/OpenRouter live qualification and actual Codex credit savings are
+not delivered; v0.0.5 remains in production, deployment and real acceptance
+are pending.
 
-**Dokumentationskorrekturen (Final-Review §3.2).** In [DEPLOYMENT.md](DEPLOYMENT.md)
-verbindlich zusammengeführt: H_w/H_prom_w ist Schema-2-Backup; fehlendes
-Downgrade-Label überspringt die Wandlung (nur abweichender Labelwert bricht ab);
-Backup prüft nur `sent`/`reserved` (separate lesende Ledger-Prüfung Pflicht);
-Stage-0-Abnahme über Exit 0 + `nas status`; Precheck im ersten Deployment
-`NOT_CONFIGURED`; Container-Labels erben vom Vorgänger; Evidenz-Staleness
-(`555b4192…`, 62-stelliger Hash, überholter Snapshot). Die AP-E-/AP-D-Berichte
-tragen klar markierte Addenda; die historischen Berichte bleiben erhalten.
+**Documentation corrections (Final Review §3.2).** Consolidated in
+[DEPLOYMENT.md](DEPLOYMENT.md) as the authoritative source: H_w/H_prom_w is a
+schema 2 backup; a missing downgrade label skips conversion (only a different
+label value causes an abort); backup checks only `sent`/`reserved` (separate
+read-only ledger check mandatory); Stage 0 acceptance via exit 0 + `nas status`;
+precheck in first deployment `NOT_CONFIGURED`; container labels inherit from
+predecessor; stale evidence (`555b4192…`, 62-character hash, obsolete snapshot).
+AP E/AP D reports contain clearly marked addenda; historical reports remain
+preserved.
 
-## v0.0.6 Finale Remediation — Arbeitspaket E (Arbeitszweig, 16.12.2026)
+## v0.0.6 final remediation — Work package E (working branch, December 16, 2026)
 
-Nicht produktiv gesetzt; [AP-E-Bericht](docs/reviews/V0_0_6_AP_E_REPORT.md).
-Der tatsächliche Produktionsstand wurde ausschließlich lesend über die zentrale
-NAS-Verwaltung erfasst (Worker `07063f3`/`5b412765…`, CK aktuell
-`b5701f14…` mit unattraktivem Vorgänger `f03c96e5…`, Modellstatus
-`unavailable`, Backup `3bd2ef92…`). Rezepte sind in aktuelle und archivierte
-v0.0.5-Bindungen getrennt; CK trägt Revisionslabels; `status` weist installierte
-Artefakthashes aus; `build`/`deploy`/`promote`/`rollback` verweigern veraltete
-Verwaltung. Das einmalige NAS-Verwaltungsupdate `19d2c4e3…` (vorherige
-Installation `492195ea…`) ist mit Backup, Integritätsbaseline und automatischem
-Rückweg vorbereitet, aber **nicht ausgeführt**. Finale Images wurden aus
-kanonischen LF-Git-Exporten gebaut: Worker `ec4abac` = `ba361dbb…`, CK
-`d455e6d` = `834087b4…`; CK 16/16 App-Dateien bytegleich. Ungefilterte Scans:
-Worker 0 HIGH/CRITICAL/Secrets; CK **48 HIGH** (47 aus Phase 5c + CVE-2026-91094
-in `dpkg`), 0 CRITICAL, 0 Secrets, 0 Fixes. 81 NAS-Tests, 695 CK-Tests (3
-Plattform-Skips), Worker-Go-Suite und Linux-Race-Suite, Docker-Smokes 26/26 und
-10/10, Gateway-E2E 150/150, 17/17 Ledger-Proofs und 3/3 Rollback-Simulationen
-grün. **GO für Arbeitspaket E; keine Produktionsfreigabe**: v0.0.5 bleibt
-produktiv; NAS-Update, Betreiberfreigaben, Modellstatus `available`,
-Risikoentscheidung zu den 48 ungepatchten HIGH und erneute Prüfung der
-tatsächlich gebauten NAS-Images stehen aus. Kein Push, kein Deployment, keine
-NAS-Schreiboperation, keine kostenpflichtigen Aufrufe; Arbeitspaket F nicht
-begonnen.
+Not deployed to production; [AP E report](docs/reviews/V0_0_6_AP_E_REPORT.md).
+Actual production state was recorded exclusively through read-only central NAS
+management (Worker `07063f3`/`5b412765…`, current CK `b5701f14…` with
+unsuitable predecessor `f03c96e5…`, model status `unavailable`,
+backup `3bd2ef92…`). Recipes are separated into current and archived v0.0.5
+bindings; CK carries revision labels; `status` reports installed artifact
+hashes; `build`/`deploy`/`promote`/`rollback` refuse outdated management.
+The one-time NAS management update `19d2c4e3…` (previous installation
+`492195ea…`) is prepared with backup, integrity baseline and automatic rollback,
+but **not executed**. Final images were built from canonical LF Git exports:
+Worker `ec4abac` = `ba361dbb…`, CK `d455e6d` = `834087b4…`; CK 16/16
+application files byte-identical. Unfiltered scans: Worker 0 HIGH/CRITICAL/secrets;
+CK **48 HIGH** (47 from Phase 5c + CVE-2026-91094 in `dpkg`), 0 CRITICAL,
+0 secrets, 0 fixes. 81 NAS tests, 695 CK tests (3 platform skips), Worker Go
+suite and Linux race suite, Docker smoke tests 26/26 and 10/10, gateway E2E
+150/150, 17/17 ledger proofs and 3/3 rollback simulations passed. **GO for
+work package E; no production approval**: v0.0.5 remains in production; NAS
+update, operator approvals, model status `available`, risk decision for the
+48 unpatched HIGH findings and another scan of the actual NAS-built images
+are pending. No push, deployment, NAS write operation or paid calls;
+work package F not started.
 
-## v0.0.6 Finale Remediation — Arbeitspakete A, B und C (Arbeitszweig, 15.12.2026)
+## v0.0.6 final remediation — Work packages A, B and C (working branch, December 15, 2026)
 
-Nicht produktiv gesetzt; [AP-A-Bericht](docs/reviews/V0_0_6_FINALE_REMEDIATION_REPORT.md),
-[AP-B-Bericht](docs/reviews/V0_0_6_AP_B_REPORT.md),
-[AP-C-Bericht](docs/reviews/V0_0_6_AP_C_REPORT.md),
-[P2-Triage](docs/reviews/V0_0_6_FINALE_P2_TRIAGE.md). Strict feature freeze;
-alle bekannten Worker-seitigen P1-Befunde W-P1-1..W-P1-8 sind geschlossen; der
-Gesamtrelease v0.0.6 bleibt NO-GO.
+Not deployed to production; [AP A report](docs/reviews/V0_0_6_FINALE_REMEDIATION_REPORT.md),
+[AP B report](docs/reviews/V0_0_6_AP_B_REPORT.md),
+[AP C report](docs/reviews/V0_0_6_AP_C_REPORT.md),
+[P2 triage](docs/reviews/V0_0_6_FINALE_P2_TRIAGE.md). Strict feature freeze;
+all known Worker-side P1 findings W-P1-1..W-P1-8 are closed; the overall
+v0.0.6 release remains NO-GO.
 
-**Arbeitspaket A — Audit, Revisionen, Fremdkonfiguration (W-P1-1..W-P1-3).**
-Konfigurationsänderungen laufen als durabler Versuch mit eindeutiger
-`attempt_id`, Absicht vor der ersten Zustandsänderung und Abschluss nach Datei
-und Runtime; eine Start-Reconciliation löst offene Versuche gegen die Datei
-auf. Die Dateirevision ist die Konkurrenzbasis und wird von Antwort, Audit,
-`ConfigGet` und Status geteilt; fehlgeschlagene Versuche verbrauchen keine
-Revision. Fremde Overrides werden vor der Übernahme klassifiziert; unbekannte,
-Neustart- und Secret-Schlüssel werden verworfen und nicht persistiert.
+**Work package A — Audit, revisions, external configuration (W-P1-1..W-P1-3).**
+Configuration changes run as a durable attempt with a unique `attempt_id`,
+intent recorded before the first state change and completion after file and
+runtime updates; startup reconciliation resolves open attempts against the
+file. The file revision is the concurrency baseline shared by the response,
+audit, `ConfigGet` and status; failed attempts consume no revision. External
+overrides are classified before adoption; unknown, restart-required and
+secret keys are discarded and not persisted.
 
-**Arbeitspaket B — Profilqualität, Eignung, Outputlimits (W-P1-4..W-P1-6).**
-`WORKER_PROFILE_QUALITY` wird im Routenmodus ausdrücklich abgelehnt
-(`INVALID_FIELD`), statt still überschrieben zu werden; ein geerbter
-Single-Provider-Override wird beim Start gezählt verworfen und vom nächsten
-Apply bereinigt. Gepinnte und dynamische Eignung nutzen denselben Filter für
-Qualität, Effort, Kontext, Outputlimit, Verfügbarkeit, Sperren und
-Cloud-Autorisierung; die Kontextprüfung fragt den Adapter nach demselben
-serialisierten Bedarf, den er vor dem Draht durchsetzt. Nach dem Dispatch wird
-das konkrete Auftragslimit und das Routenlimit gegen die gemeldete
-Output-Tokenzahl geprüft; fehlende Output-Usage führt zu
-`result_status: unconfirmed` mit Draft statt `complete`, Vertragsverletzungen
-nie zu `complete`. Gültige gemeldete Tokens und Kosten werden auch bei Fehler
-oder Unconfirmed einmalig gebucht; negative Werte werden verworfen und nie
-negativ gebucht. Kein Resend, keine Ersatzinferenz, keine Doppelbuchung.
+**Work package B — Profile quality, suitability, output limits (W-P1-4..W-P1-6).**
+`WORKER_PROFILE_QUALITY` is explicitly rejected in route mode
+(`INVALID_FIELD`) instead of being silently overridden; an inherited
+single-provider override is counted and discarded at startup and cleaned
+up by the next apply. Pinned and dynamic suitability use the same filter
+for quality, effort, context, output limit, availability, route blocks and
+cloud authorization; context checking queries the adapter for the same
+serialized requirement it enforces before sending. After dispatch, the
+specific order limit and route limit are checked against the reported
+output token count; missing output usage leads to `result_status: unconfirmed`
+with a draft rather than `complete`; contract violations never yield
+`complete`. Valid reported tokens and costs are booked exactly once,
+even for errors or unconfirmed results; negative values are discarded and
+never booked negatively. No resend, replacement inference or duplicate booking.
 
-**Arbeitspaket C — Worker History und wirtschaftliche A/B-Auswertung
-(W-P1-7, W-P1-8).** `worker_history` scheitert nicht mehr an
-`duration_ms IS NULL` offener (`reserved`/`sent`) und nach `Recover`
-geschlossener (`released`/`held`) Versuche; unbekannte Dauer wird ausdrücklich
-als `null` serialisiert, eine gemessene Dauer `0` bleibt `0`. Nullable-Felder
-wurden geprüft, Filterung (inkl. `status=in_progress`) und Limit-Paginierung
-funktionieren mit offenen Buchungen, die Ergebnis-Sperre und der
-`request_id`/`client`-Vertrag gelten im Ledger; keine Schema- oder
-Abrechnungsdatenänderung. Der A/B-Auswerter behauptet eine wirtschaftlich
-gültige Einsparung je Metrik (Master-Tokens und Codex-Credits getrennt) nur bei
-vollständigen vergleichbaren Paaren, bekannten Master-Werten, paarweise
-akzeptierten Ergebnissen, bestandenem Qualitäts-Gate ohne Verschlechterung,
-paarweise sinnvoller Delegation, positiver Nettoeinsparung und explizit sauberer
-Integritäts-Evidenz (keine unautorisierten Cloud-Aufrufe, keine
-Doppelbuchungen). Arithmetik, Vergleichbarkeit, Qualität, Integrität und
-wirtschaftliche Gültigkeit werden getrennt ausgewiesen; negative Werte bleiben
-sichtbar; Credits werden nie aus Tokens oder Worker-Werten abgeleitet.
-Implementierung `06dfd65`; Qualifikation, unabhängige Gegenprüfungen und
-Restgrenzen im [AP-C-Bericht](docs/reviews/V0_0_6_AP_C_REPORT.md). **GO für
-Arbeitspaket C**; **Gesamtrelease v0.0.6 weiter NO-GO** (CK-/NAS-/Deployment-
-Punkte, fehlende reale Credit-Messung, P2-Reste, ausstehender `-race`-Nachweis
-des finalen Stands). Kein Push, kein Deployment, keine NAS-Arbeit, keine
-kostenpflichtigen Aufrufe; Arbeitspaket D nicht begonnen.
+**Work package C — Worker history and economic A/B evaluation
+(W-P1-7, W-P1-8).** `worker_history` no longer fails on `duration_ms IS NULL`
+for open (`reserved`/`sent`) attempts and attempts closed after `Recover`
+(`released`/`held`); unknown duration is explicitly serialized as `null`,
+a measured duration of `0` remains `0`. Nullable fields were audited,
+filtering (including `status=in_progress`) and limit-based pagination work
+with open bookings, the result access restriction and `request_id`/`client`
+contract are enforced in the ledger; no schema or accounting data change.
+The A/B evaluator reports economically valid savings per metric (master
+tokens and Codex credits separately) only for complete comparable pairs,
+known master values, pairwise accepted results, passed quality gate without
+degradation, pairwise meaningful delegation, positive net savings and
+explicit clean integrity evidence (no unauthorized cloud calls or duplicate
+bookings). Arithmetic, comparability, quality, integrity and economic
+validity are reported separately; negative values remain visible; credits
+are never derived from tokens or Worker values. Implementation `06dfd65`;
+qualification, independent cross-checks and residual limitations in the
+[AP C report](docs/reviews/V0_0_6_AP_C_REPORT.md). **GO for work package C**;
+**overall v0.0.6 release still NO-GO** (CK/NAS/deployment items, missing
+real credit measurement, P2 residual findings, pending `-race` evidence for
+the final state). No push, deployment, NAS work or paid calls; work package D
+not started.
 
-**Arbeitspaket D — CK-Autorisierung und Gateway-Verträge (P0-2, P0-4, F8).**
-CK-Implementierung `1a06517`, Folgekorrekturen `b5ef943` (Admin-Autorisierung vor
-Write-Gate) und `3e84be1` (Timeout-Unwind-Klassifikation, Execute-Resend-Warnung),
-CK-Dokumentation `deb59f5`; [AP-D-Bericht](docs/reviews/V0_0_6_AP_D_REPORT.md).
-`worker_execute` füllt keine `data_class` mehr per Gateway-Default; eine
-ausgelassene Klasse bleibt implizit und wird nicht als explizit an Worker MCP
-gemeldet, explizite Cloud-Freigabe und Datenklasse werden unverändert übertragen,
-die bisherige Replay-Identität bleibt erhalten. Administrative Worker-Tools
-erfordern eigene, nicht beworbene OAuth-Scopes `mcp:admin:read`/`mcp:admin:write`,
-die nur zusammen mit `mcp:read` ausgegeben werden; reguläre `mcp:read`/`mcp:write`-
-Grants vermitteln keine Admin-Rechte, normale Master-Clients sehen nur
-`worker_execute` und `worker_status` (Precheck). Admin-Read/-Write sind über Scope,
-Token und Allowlist getrennt; Admin-Write bleibt standardmäßig deaktiviert und
-braucht `WORKER_MCP_ALLOW_ADMIN_WRITE=true`. Die Identität stammt nur aus
-verifizierten Claims; Grants desselben `(sub, client_id)` werden über ihre
-tatsächliche Scope-Grenze bewertet (Restgrenze dokumentiert). P0-4(2) war auf dem
-Ausgangsstand bereits behoben und wurde um den Timeout-Unwind-Randfall gehärtet.
-Gateway-Verträge der neun Tool-Namen wurden gegen Worker `46d19aa` geprüft;
-nullable `duration_ms`, `status=in_progress`, Fehlerklassifikation und Timeouts
-passen. CK-Suite 685 Tests grün (3 Plattform-Skips), Docker-Smoke 26/26, E2E mit
-echten Sockets 150/150 Prüfungen; unabhängige Gegenprüfungen: **GO**. **GO für
-Arbeitspaket D**; **Gesamtrelease v0.0.6 bleibt NO-GO** (CK-/NAS-/Deployment-
-Punkte, reale Cloud-/Qoder-Laufzeit, reale Codex-Credit-Messung, P2-Reste). Kein
-Push, kein Deployment, keine NAS-Arbeit, keine kostenpflichtigen Aufrufe;
-Arbeitspaket E nicht begonnen.
+**Work package D — CK authorization and gateway contracts (P0-2, P0-4, F8).**
+CK implementation `1a06517`, follow-up fixes `b5ef943` (admin authorization
+before write gate) and `3e84be1` (timeout-unwind classification, execute
+resend warning), CK documentation `deb59f5`;
+[AP D report](docs/reviews/V0_0_6_AP_D_REPORT.md).
+`worker_execute` no longer fills `data_class` with a gateway default;
+an omitted class remains implicit and is not reported as explicit to Worker
+MCP, explicit cloud consent and data class are forwarded unchanged,
+previous replay identity is retained. Administrative Worker tools require
+dedicated, unadvertised OAuth scopes `mcp:admin:read`/`mcp:admin:write`,
+issued only with `mcp:read`; regular `mcp:read`/`mcp:write` grants confer
+no admin permissions, ordinary master clients see only `worker_execute`
+and `worker_status` (precheck). Admin read/write are separated by scope, token
+and allowlist; admin write remains disabled by default and requires
+`WORKER_MCP_ALLOW_ADMIN_WRITE=true`. Identity comes exclusively from
+verified claims; grants for the same `(sub, client_id)` are assessed according
+to their actual scope boundary (residual limitation documented). P0-4(2) was
+already fixed on the baseline and hardened for the timeout-unwind edge case.
+Gateway contracts for the nine tool names were checked against Worker
+`46d19aa`; nullable `duration_ms`, `status=in_progress`, error classification
+and timeouts match. CK suite 685 tests passed (3 platform skips), Docker
+smoke 26/26, E2E with actual sockets 150/150 checks; independent
+cross-checks: **GO**. **GO for work package D**; **overall v0.0.6 release
+remains NO-GO** (CK/NAS/deployment items, actual cloud/Qoder runtime, real
+Codex credit measurement, P2 residual findings). No push, deployment, NAS
+work or paid calls; work package E not started.
 
-## v0.0.6 Phase 1 — Pool und Capability-Vertrag (Arbeitszweig, 14.12.2026)
+## v0.0.6 Phase 1 — Pool and capability contract (working branch, December 14, 2026)
 
-Nicht produktiv gesetzt; [Phase-1-Bericht](docs/reviews/V0_0_6_PHASE1_REPORT.md).
+Not deployed to production; [Phase 1 report](docs/reviews/V0_0_6_PHASE1_REPORT.md).
 
-**Generischer Provider-Capability-Vertrag.** Adapter können
-Abschlussgründe mit Semantik (eindeutig oder mehrdeutig), Kontext- und
-Ausgabegrenzen, Reasoning-Level und Usage-Felder bestätigt ausweisen; nicht
-bestätigte Fähigkeiten erscheinen namentlich als unbekannt. Ein mehrdeutiges
-`stop` (Basalt-Befund) lässt eine leere Antwort als Abschneiden statt als
-leeres Ergebnis klassifizieren; nicht leere Antworten bleiben nutzbar
-(`status: ok`, v0.0.5-kompatibel), tragen aber die ausdrückliche Unsicherheit,
-dass ein Abbruch nicht ausgeschlossen ist. Routen ohne Vertrag behalten das
-v0.0.5-Verhalten. Der lokale Adapter legt `stop` standardmäßig als mehrdeutig
-aus.
+**Generic provider capability contract.** Adapters can declare confirmed
+finish reasons with semantics (unambiguous or ambiguous), context and
+output limits, reasoning levels and usage fields; unconfirmed capabilities
+are explicitly named as unknown. An ambiguous `stop` (Basalt finding) makes
+an empty response classify as truncation rather than an empty result;
+non-empty responses remain usable (`status: ok`, v0.0.5-compatible) but
+carry explicit uncertainty that interruption cannot be ruled out. Routes
+without a contract retain the v0.0.5 behavior. The local adapter treats
+`stop` as ambiguous by default.
 
-**Dynamisches Routing über mehrere Endpunkte.** Neuer Routenmodus über
-`WORKER_ROUTES`: mehrere lokale Endpunkte mit je eigenem Profil, Priorität,
-Kostenrang und Qualität; die Auswahl ist eine deterministische Funktion aus
-Auftrag und Pool-Snapshot (100 Wiederholungen im Test). Modell-Allowlisten
-unterstützen wechselnde Engines am selben Endpoint, insbesondere Basalt und
-Maya; die Probe wählt das geladene erlaubte Modell, die Inferenz prüft die
-Antwort gegen die Allowliste. Im Allowlisten-Modus bindet der kleinere der
-konfigurierten und des vom Katalog gemeldeten Kontexts. Hintergrundproben und
-Fail-fast erkennen ausgeschaltete Rechner und gestoppte Engines; veraltete
-„verfügbar“-Stände blockieren die Auswahl nicht, der Preflight des Auftrags
-bricht vor dem Versand ab. Ledger-Routensperren werden im Pool beachtet und
-nach der Freigabe wieder freigegeben. Cloud-Routen (OpenRouter, Qoder) sind im
-Routenmodus erkennbar, aber nicht aktivierbar und niemals im dynamischen Pool.
-Der v0.0.5-Einzelprovider bleibt als eine gepinnte Route erhalten und
-unverändert. Die Race-Qualifikation lief im lokalen Linux-Docker-Testcontainer
-(`-race`, alle 20 Pakete grün) und fand ein reales Datenrennen in der
-Pool-Auswahl, das behoben ist.
+**Dynamic routing across multiple endpoints.** New route mode through
+`WORKER_ROUTES`: multiple local endpoints with individual profiles, priorities,
+cost ranks and quality levels; selection is a deterministic function of
+the order and pool snapshot (100 repetitions in the test). Model allowlists
+support changing engines at the same endpoint, particularly Basalt and
+Maya; the probe selects the loaded permitted model, inference checks the
+response against the allowlist. In allowlist mode, the smaller of the configured
+context and catalog-reported context is binding. Background probes and
+fail-fast detect powered-off computers and stopped engines; stale
+“available” states do not block selection, the order's preflight aborts
+before sending. Ledger route blocks are respected by the pool and released
+again after clearance. Cloud routes (OpenRouter, Qoder) are recognized in
+route mode but cannot be activated and are never in the dynamic pool.
+The v0.0.5 single provider remains as one pinned, unchanged route. Race
+qualification ran in the local Linux Docker test container (`-race`, all 20
+packages passed) and found a real data race in pool selection, which was fixed.
 
-## v0.0.5 — 13.12.2026
+## v0.0.5 — December 13, 2026
 
-Dienststand nach dem Umschalten: Quelle `07063f3`, Image
-`sha256:5b4127650ffa…`, produktiver Lauf `v005-20261213-184006-c3`. CK MCP gleichzeitig
-auf Quelle `55fccc7`, Image `sha256:f03c96e5d00b…`. [Umschaltung und Rückweg](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
+Service state after cutover: source `07063f3`, image
+`sha256:5b4127650ffa…`, production run `v005-20261213-184006-c3`. CK MCP
+simultaneously on source `55fccc7`, image `sha256:f03c96e5d00b…`.
+[Cutover and rollback](DEPLOYMENT.md#produktivumstieg-auf-v005-13122026).
 
-**Phase 1 — Ergebnisvertrag.** `status: ok` verlangt ein vollständiges Ergebnis mit
-bestätigtem Abschluss; `format: json` verlangt zusätzlich gültige Syntax. Unbrauchbare
-Modellergebnisse erscheinen maschinenlesbar als `truncated`, `invalid` oder `unconfirmed`,
-ohne Teiltext und mit `status: error`. `provider_dispatch` unterscheidet `not_sent`,
-`possibly_sent`, `sent` und `unknown`. Berichteter Verbrauch bleibt verbucht, und dieselbe
-Auftrags-ID löst bei einem verbuchten Ergebnis keinen zweiten Versuch aus.
-[Ergebnisvertrag](README.md#ergebnisvertrag-ab-v005-phase-1) · Commit `d031b67`
+**Phase 1 — Result contract.** `status: ok` requires a complete result with
+confirmed completion; `format: json` additionally requires valid syntax.
+Unusable model results appear in machine-readable form as `truncated`,
+`invalid` or `unconfirmed`, without partial text and with `status: error`.
+`provider_dispatch` distinguishes `not_sent`, `possibly_sent`, `sent` and
+`unknown`. Reported usage remains booked, and the same order ID triggers
+no second attempt for a booked result.
+[Result contract](README.md#ergebnisvertrag-ab-v005-phase-1) · commit `d031b67`
 
-**Phase 2 — Budgets und Reasoning.** Lokaler Standard ist 8.192 Gesamtausgabetokens,
-Höchstwert 16.384, beides konfigurierbar; kleinere Budgets bleiben ausdrücklich wählbar.
-Der Reasoning-Aufwand ist je Auftrag setzbar. CK übernimmt gültige Worker-Defaults aus der
-Discovery, verhandelt kleinere Grenzen und lässt ausdrücklich gesetzte Werte unverändert
-oder lehnt sie vor dem Versand ab. Ohne gültigen Schema-Default bleiben 2.000 Tokens und
-60.000 ms als Rückfall innerhalb der bekannten Obergrenzen. Der Ledger-Fingerprint umfasst
-die aufgelösten Werte; geänderte Werte unter derselben ID ergeben
-`DUPLICATE_REQUEST_MISMATCH` ohne zweite Inferenz. Commits `dcc5609`, `07063f3`
+**Phase 2 — Budgets and reasoning.** Local default is 8,192 total output
+tokens, maximum 16,384, both configurable; smaller budgets remain explicitly
+selectable. Reasoning effort can be set per order. CK adopts valid Worker
+defaults from discovery, negotiates smaller limits and forwards explicitly
+set values unchanged or rejects them before sending. Without a valid schema
+default, 2,000 tokens and 60,000 ms remain the fallback within the known upper
+limits. The ledger fingerprint includes resolved values; changed values
+under the same ID yield `DUPLICATE_REQUEST_MISMATCH` without second inference.
+Commits `dcc5609`, `07063f3`
 
-**Abrechnung auf der lokalen Route.** Keine Providermessung und keine
-USD-Kostenreservierung bei deklarierter Null. Token-, Kontext-, Zeit-, Größen- und
-Ratenlimits bleiben wirksam; Cloud- und Credit-Grenzen sind unverändert.
+**Accounting on the local route.** No provider measurement or USD cost
+reservation when zero is declared. Token, context, time, size and rate
+limits remain effective; cloud and credit limits are unchanged.
 
-**Qualifikation.** Gesamtreview ohne kritischen Befund gemeldet. Regression: 665 Go-Tests
-und Subtests in 19 Paketen, 534 CK-Tests, `go vet` und CK-Schemaabgleich bestanden; fünf
-Go- und drei CK-Prüfungen auf diesem Host plattformbedingt übersprungen. Isolierte
-Laborsimulation mit Modellstubs für Wechsel und Rückbau, Nachweise zu 210/240/270 s
-Fristkette, Duplikatsschutz über beide Dienste und `integrity_check=ok`.
-[Gesamtreview](docs/reviews/V0_0_5_RELEASE_REVIEW.md) ·
-[Paket- und Rückbauplan](docs/runbooks/V0_0_5_PACKAGES.md) ·
-[Phase-2-Protokoll](docs/benchmarks/V0_0_5_PHASE2.md)
+**Qualification.** Overall review reported no critical findings. Regression:
+665 Go tests and subtests in 19 packages, 534 CK tests, `go vet` and CK schema
+comparison passed; five Go and three CK checks skipped on this host due to
+platform limitations. Isolated laboratory simulation with model stubs for
+cutover and rollback, evidence for the 210/240/270 s deadline chain,
+duplicate protection across both services and `integrity_check=ok`.
+[Overall review](docs/reviews/V0_0_5_RELEASE_REVIEW.md) ·
+[Package and rollback plan](docs/runbooks/V0_0_5_PACKAGES.md) ·
+[Phase 2 protocol](docs/benchmarks/V0_0_5_PHASE2.md)
 
-**Deployment.** Erstmals produktive Umschaltung über vorbereitete Pakete mit
-Wiederherstellungsprobe, gesicherten Datenvolumes und erhaltenen Vorgängerimages. Beide
-Container nach dem Wechsel `healthy`. Rückbau über die festgehaltenen Bilder
-`worker-mcp:0.0.4` (`sha256:682279990e91…`) und `mcp-server-mcp-server:12543c426842`
-(`sha256:e7c2b2f53316…`). Launcher, Nachweise und Rückbauanleitungen liegen dauerhaft
-außerhalb der Repositories unter `D:\worker-ck-deployment\v0.0.5`.
+**Deployment.** First production cutover through prepared packages with a
+restore rehearsal, backed-up data volumes and retained predecessor images.
+Both containers `healthy` after cutover. Rollback through recorded images
+`worker-mcp:0.0.4` (`sha256:682279990e91…`) and
+`mcp-server-mcp-server:12543c426842` (`sha256:e7c2b2f53316…`). Launchers,
+evidence and rollback instructions are retained permanently outside the
+repositories in the operator's private v0.0.5 deployment storage.
 
-**Clientprofil.** Für verwaltete Clients gilt konservativ 2.000 Ausgabetokens und
-30 Sekunden als ausdrückliche Auftragsvorgabe; Budgets werden nie ausgelassen. Das größere
-Worker-Fenster bleibt die bewusste Wahl für umfangreiche Aufträge.
+**Client profile.** Managed clients use a conservative explicit order
+limit of 2,000 output tokens and 30 seconds; budgets are never omitted.
+The larger Worker window remains a deliberate choice for extensive orders.
 
-**Offen nach dieser Stufe.** Basalts mehrdeutiger Abschlussgrund `stop` und der generische
-Provider-Capability-Vertrag gehen in v0.0.6. Beide Worker-Client-Tokens vor dem
-12. Januar 2027 rotieren.
+**Open after this stage.** Basalt's ambiguous finish reason `stop` and
+the generic provider capability contract move into v0.0.6. Rotate both Worker
+client tokens before January 12, 2027.
 
-## v0.0.4 — 13.12.2026
+## v0.0.4 — December 13, 2026
 
-Erstes Synology-Deployment auf der DS423+: eigener Container im Dauerbetrieb, eigene
-persistente Ledger-Datenbank, eigene Bearer-Tokens, Bindung `127.0.0.1:18082`, keine
-öffentliche Adresse und keine zweite Reverse-Proxy-Regel. Gemeinsamer Zugang über CK MCP
-(Variante B): CK MCP wird interner MCP-Client des Workers über das Netz
-`ck-worker-internal`, mit eigenem Klienten und dem einzigen Scope `worker:execute`. Erste
-produktive Delegation aus ChatGPT über CK MCP an Basalt: ein Versuch, 216 Eingabe- und
-2.000 Ausgabetokens, 14.309 ms, 0 USD, kein Cloud-Fallback. Korrektur der
-Ressourcenbindung: die DS423+ kann keine CPU-Quota und keine Prozessgrenze setzen
-(`646e819`). [Erstinstallation](DEPLOYMENT.md#erstinstallation-auf-der-ds423-v004) ·
-[Gemeinsamer Zugang](DEPLOYMENT.md#gemeinsamer-zugang-über-ck-mcp-v004) ·
-[Betriebsnachweis](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt)
+First Synology deployment on the DS423+: separate container in continuous
+operation, own persistent ledger database, own bearer tokens, binding
+`127.0.0.1:18082`, no public address and no second reverse proxy rule.
+Shared access through CK MCP (variant B): CK MCP becomes the internal MCP
+client of Worker on network `ck-worker-internal`, with its own client identity
+and sole scope `worker:execute`. First production delegation from ChatGPT
+through CK MCP to Basalt: one attempt, 216 input and 2,000 output tokens,
+14,309 ms, USD 0, no cloud fallback. Resource binding correction: DS423+
+cannot set CPU quota or process limit (`646e819`).
+[Initial installation](DEPLOYMENT.md#erstinstallation-auf-der-ds423-v004) ·
+[Shared access](DEPLOYMENT.md#gemeinsamer-zugang-über-ck-mcp-v004) ·
+[Operational evidence](DEPLOYMENT.md#erste-produktive-delegation-aus-chatgpt)
 
-## v0.0.3 — 13.12.2026
+## v0.0.3 — December 13, 2026
 
-Lokale Modellintegration über einen statischen OpenAI-kompatiblen Endpunkt je Instanz
-(`/v1/models` und `/v1/chat/completions`), Modellidentität aus der Antwort bestätigt, ohne
-Abrechnung in USD oder Credits, ohne Retry, ohne Fallback, ohne Modellumschaltung.
-SSRF-Absicherung auf den konfigurierten Ursprung, Metadaten-Range gesperrt. Eine
-synthetische Delegation lief nativ unter Windows gegen Basalt. Zwei Engines gleichzeitig
-brauchen zwei Instanzen.
-[Implementierungsbericht](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) ·
-[Nachprüfung](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md)
+Local model integration through one static OpenAI-compatible endpoint per
+instance (`/v1/models` and `/v1/chat/completions`), model identity confirmed
+from response, without USD or credit accounting, retry, fallback or model
+switching. SSRF protection restricted to the configured origin, metadata
+range blocked. A synthetic delegation ran natively on Windows against
+Basalt. Two engines running simultaneously require two instances.
+[Implementation report](docs/reviews/V0_0_3_IMPLEMENTATION_REPORT.md) ·
+[Follow-up review](docs/reviews/V0_0_3_LOCAL_FOLLOWUP_REVIEW.md)
 
-## v0.0.2 — 13.12.2026
+## v0.0.2 — December 13, 2026
 
-Credits, Qoder-Adapter und der isolierte Adaptercontainer mit Unix-Domain-Socket als
-eigener Container; Offline-Qualifikation mit 193 von 193 Prüfungen. Die Qoder-Route bleibt
-standardmäßig deaktiviert: Egress-Nachweis, Aussage über die echte Laufzeit und Stufe B
-stehen aus. [Implementierung](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md) ·
+Credits, Qoder adapter and isolated adapter container with Unix domain
+socket as a separate container; offline qualification with 193 of 193
+checks. The Qoder route remains disabled by default: egress evidence,
+confirmation of the actual runtime and stage B are pending.
+[Implementation](docs/reviews/V0_0_2_IMPLEMENTATION_REPORT.md) ·
 [Remediation](docs/reviews/V0_0_2_REMEDIATION_REPORT.md) ·
 [Isolation](docs/reviews/V0_0_2_ISOLATION_REPORT.md)
 
-## v0.0.1 — 12.12.2026
+## v0.0.1 — December 12, 2026
 
-Kern mit genau einem Werkzeug `worker_execute`: Streamable HTTP unter `/mcp`,
-Host- und Origin-Prüfung, kurzlebige Client-Bearer mit Scope und Ablauf, ein serieller
-Versuch je Auftrag, SQLite-Ledger mit Kostenrahmen, Container als UID 10001 mit
-schreibgeschütztem Rootfs. Crash-, Restore-, Shutdown- und Siedlungstests bestanden;
-Befund N-1 behoben. [Implementierung](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) ·
+Core with exactly one tool `worker_execute`: Streamable HTTP at `/mcp`,
+Host and Origin checks, short-lived client bearer tokens with scope and expiry,
+one serial attempt per order, SQLite ledger with cost limit, container as
+UID 10001 with read-only root filesystem. Crash, restore, shutdown and
+settlement tests passed; finding N-1 fixed.
+[Implementation](docs/reviews/V0_0_1_IMPLEMENTATION_REPORT.md) ·
 [Remediation](docs/reviews/V0_0_1_REMEDIATION_REPORT.md) ·
-[Nachprüfung](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md)
+[Follow-up review](docs/reviews/V0_0_1_DEEPSEEK_FOLLOWUP_REVIEW.md)
