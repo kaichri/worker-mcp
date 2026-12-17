@@ -1,46 +1,46 @@
 #!/usr/bin/env python3
-"""Laufzeit-Qualifikation der freien Provider-Reihenfolge fuer Worker MCP.
+"""Runtime qualification of configurable provider ordering for Worker MCP.
 
-Der Harness startet den ECHTEN Worker-Prozess (aus dem Arbeitsbaum, aus einem
-Git-Commit oder ein vorgegebenes Binary) und steuert ihn ausschliesslich ueber
-die bestehende MCP-Verwaltungs-API:
+The harness starts the ACTUAL Worker process (from the working tree, a Git
+commit or a supplied binary) and controls it exclusively through the existing
+MCP management API:
 
     worker_provider_update, worker_config_update, worker_status,
     worker_providers_list, worker_config_get, worker_execute,
     worker_precheck, worker_usage_get, worker_history.
 
-Alle Provider-Endpunkte sind Loopback-Stubs, die ein eingebetteter Go-Helfer
-baut (nur Standardbibliothek, im Temp-Verzeichnis gebaut, nicht in Git):
-  * lokaler OpenAI-kompatibler Stub (GET /v1/models, POST /v1/chat/completions),
-  * OpenRouter-kompatibler Stub (GET /api/v1/key, POST /api/v1/chat/completions),
-  * Fake-Qoder-Adapter auf einem Unix-Domain-Socket (GET /v1/hello,
+All provider endpoints are loopback stubs built by an embedded Go helper
+(standard library only, built in a temporary directory, not in Git):
+  * local OpenAI-compatible stub (GET /v1/models, POST /v1/chat/completions),
+  * OpenRouter-compatible stub (GET /api/v1/key, POST /api/v1/chat/completions),
+  * fake Qoder adapter on a Unix domain socket (GET /v1/hello,
     POST /v1/infer),
-  * Loopback-Kontrollendpunkt fuer Dispatch-Zaehler und injizierbare Fehler.
+  * loopback control endpoint for dispatch counters and injectable failures.
 
-Es gibt keine echten Cloud-, Qoder- oder NAS-Verbindungen und keine bezahlten
-Aufrufe. Tokens und Secrets werden pro Lauf zufaellig erzeugt, nur als Hash
-gespeichert und nie geloggt. Die Qoder-Route ist ueber die Admin-API
-konfigurierbar, priorisierbar, deaktivierbar und reaktivierbar; im echten
-Prozess meldet der Qoder-Client jedoch kein Headless-Quota-Interface, sodass
-der Pool die Route nach der Probe als `unavailable` ueberspringt (vorbestehender
-Befund W-P2-8). Die Qoder-Auswahl selbst ist daher nicht Teil des echten
-Dispatcher-Nachweises; der Harness belegt die Qoder-Reihenfolge ueber Status,
-Prioritaet und Persistenz und dokumentiert die Grenze.
+There are no actual cloud, Qoder or NAS connections and no paid calls.
+Tokens and secrets are generated randomly per run, stored only as hashes
+and never logged. The Qoder route can be configured, prioritized,
+disabled and reactivated through the admin API; however, in the actual
+process the Qoder client reports no headless quota interface, so the pool
+skips the route as `unavailable` after probing (pre-existing finding W-P2-8).
+Qoder selection itself is therefore not part of the actual dispatcher
+proof; the harness demonstrates Qoder ordering through status, priority
+and persistence and documents this limitation.
 
-Aufruf (RED gegen den Stand vor der Pool-Aenderung):
+Invocation (RED against the state before the pool change):
     python scripts/provider_order_runtime_qual.py --build-from-ref 136a9c9 \
         --label red \
         --evidence-dir D:\\worker-ck-deployment\\v0.0.6\\evidence\\qualification\\provider-order-runtime
 
-Aufruf (GREEN gegen den aktuellen Arbeitsbaum bzw. einen Commit):
+Invocation (GREEN against the current working tree or a commit):
     python scripts/provider_order_runtime_qual.py --label green \
         --evidence-dir D:\\worker-ck-deployment\\v0.0.6\\evidence\\qualification\\provider-order-runtime
     python scripts/provider_order_runtime_qual.py --build-from-ref 919caec \
         --label green-ref --evidence-dir ...
 
-Exit-Code 0 nur, wenn alle Pruefungen bestanden sind. Stdout enthaelt genau
-ein maschinenlesbares JSON-Dokument; der menschenlesbare Verlauf geht nach
-stderr und in die Evidenzdateien.
+Exit code 0 only if all checks pass. Stdout contains exactly one
+machine-readable JSON document; human-readable progress goes to stderr
+and the evidence files.
 """
 
 from __future__ import annotations
