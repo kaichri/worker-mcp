@@ -1,56 +1,57 @@
-# Qualifikationswerkzeug: Ressourcen- und Recovery-Messung
+# Qualification Tool: Resource and Recovery Measurement
 
-Reproduzierbarer Aufbau für die Ressourcenmessung und die Crash-Recovery-Prüfung
-des echten Linux-Binaries mit dem eingebauten Mock-Provider. Referenzmessung:
-[Phase-3-Bericht](../../docs/reviews/V0_0_6_PHASE3_REPORT.md), Abschnitt 9 und 4.
-Das Werkzeug läuft offline und synthetisch: keine echte Inferenz, keine
-kostenpflichtigen Provider, keine Netzadresse außerhalb des Containers.
+Reproducible setup for measuring resources and testing crash recovery of the
+actual Linux binary with its built-in mock provider. Reference measurement:
+[Phase 3 report](../../docs/reviews/V0_0_6_PHASE3_REPORT.md), Sections 9 and 4.
+The tool runs offline with synthetic data: no real inference, no paid
+providers, no network address outside the container.
 
-## Baustand
+## Build
 
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o worker-mcp ./cmd/worker-mcp
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o driver-bin ./tools/qual
 
-## Token erzeugen
+## Generate a Token
 
-Das Werkzeug braucht ein Kliententoken mit dem Scope `worker:execute`. Ein
-Testtoken entsteht mit dem `token`-Unterbefehl des Workers; der Inline-Eintrag
-hat die Form `klient|<sha256-hex>|worker:execute|<RFC3339-Ablauf>`. Zugangsdaten
-gehören nicht in dieses Repository.
+The tool requires a client token with the scope `worker:execute`. Generate a
+test token using the worker's `token` subcommand; the inline entry has the
+form `klient|<sha256-hex>|worker:execute|<RFC3339-Ablauf>`. Credentials do
+not belong in this repository.
 
-## Ressourcenmessung (ein Container)
+## Resource Measurement (One Container)
 
     docker run --rm -v "$PWD":/m:ro --entrypoint sh golang:1-alpine -c '
       cp /m/worker-mcp /worker-mcp && cp /m/driver-bin /driver-bin &&
       chmod +x /worker-mcp /driver-bin &&
       WORKER_TOKENS="..." LOAD_TOKEN="..." sh /m/tools/qual/measure.sh'
 
-Ablauf: Start, Warten auf `/ready`, 30 Sekunden RSS-Proben im Leerlauf, dann
-60 Sekunden Last mit 8 parallelen MCP-Sitzungen (`IDLE_SECONDS`,
-`LOAD_SECONDS`, `CONCURRENCY` überschreibbar). Ausgabe: IDLE_RSS, LOAD_RSS und
-die Zeile `DRIVER_RESULT` mit Aufträgen, Fehlern, Durchsatz und Latenzperzentilen.
-Beim Treiber ist ein Fehlerbestand ein Exit-Code ungleich 0 (3), damit Harnesses
-failen können.
+Procedure: start, wait for `/ready`, sample idle RSS for 30 seconds, then
+60 seconds of load with 8 concurrent MCP sessions (`IDLE_SECONDS`,
+`LOAD_SECONDS`, `CONCURRENCY` can be overridden). Output: IDLE_RSS,
+LOAD_RSS and the `DRIVER_RESULT` line with orders, errors, throughput and
+latency percentiles. The driver returns a nonzero exit code (3) if errors
+occur, allowing harnesses to fail.
 
-## Crash-Recovery-Prüfung (zwei Container, gemeinsamer Datenbankpfad)
+## Crash Recovery Test (Two Containers, Shared Database Path)
 
-1. Worker detached starten (`docker run -d`, Datenbank auf einem Bind-Mount),
-   auf `/ready` warten, Lasttreiber laufen lassen.
-2. `docker kill -s KILL` **während** Aufträge in der Luft sind.
-3. Mit demselben Datenbankpfad neu starten und prüfen:
-   - Logzeile `recovered interrupted attempts` mit `held >= 1` und `released=0`
-     (Reservierung bleibt held: keine stille Freigabe, keine Doppelbuchung),
-   - `worker-mcp verify <db>` meldet `integrity=ok` und die gebuchten Summen,
-   - weitere Aufträge laufen danach normal.
+1. Start the worker detached (`docker run -d`, database on a bind mount),
+   wait for `/ready`, run the load driver.
+2. Run `docker kill -s KILL` **while** orders are in flight.
+3. Restart with the same database path and verify:
+   - log line `recovered interrupted attempts` with `held >= 1` and
+     `released=0` (reservation remains held: no silent release, no double
+     booking),
+   - `worker-mcp verify <db>` reports `integrity=ok` and the booked totals,
+   - further orders run normally afterwards.
 
-## Referenzwerte vom 15.12.2026 (Phase 3, 8 parallele Sitzungen, 60 s)
+## Reference Values from 2026-12-15 (Phase 3, 8 Concurrent Sessions, 60 s)
 
-| Messung | Wert |
+| Measurement | Value |
 | --- | --- |
-| RSS Leerlauf | 14.940 kB, stabil |
-| RSS unter Last | Ø 26.182 kB, Spitze 28.092 kB |
-| Durchsatz | 72,7 Aufträge/s, 0 Fehler |
-| Latenz | Ø 110,1 ms, p95 119,5 ms |
+| Idle RSS | 14,940 kB, stable |
+| RSS under load | mean 26,182 kB, peak 28,092 kB |
+| Throughput | 72.7 orders/s, 0 errors |
+| Latency | mean 110.1 ms, p95 119.5 ms |
 
-Die Latenz ist vom Mock-Provider geprägt; die Messung belegt Stabilität und
-Speicherverhalten, nicht echte Inferenzlatenz.
+Latency is dominated by the mock provider; the measurement demonstrates
+stability and memory behavior, not real inference latency.
